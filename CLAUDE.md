@@ -20,6 +20,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
 | `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
 | `android/.../AlfredoService.java` | Foreground service with one long-poll thread per paired computer (`/api/events`) into notifications (subtext = computer name when several; approve from the shade goes to that computer; tapping opens the app on it), boot receiver, Quick Settings tile, home widget |
+| Phone: local network | Android 17+ blocks apps from the VPN's own subnet (the Mac at 192.168.100.199 beside the phone's .200) without `ACCESS_LOCAL_NETWORK`; the app declares and requests it at start. Computers behind the router (172.20.x) never needed it |
 | Phone: several computers | Config `{computers: [{id, name, server, token}], current, server, token}`; `server`/`token` are always the one in use. Menu: Computers (use, rename, remove, Add a computer = pairing form in add mode). `/api/health` gives `host` to name it |
 | `ui/` | The one interface, used by both apps. `drop.js` is the mercury drop (canvas). No build step. |
 | `android/` | Java WebView shell: serves `ui/` from the APK at `http://alfredo.local/`, adds native speech, TTS, vibration through `window.AlfredoNative` |

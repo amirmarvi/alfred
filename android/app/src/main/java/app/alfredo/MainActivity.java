@@ -60,6 +60,7 @@ import java.util.Locale;
 public class MainActivity extends Activity implements SensorEventListener {
     static volatile boolean visible;
     private static final int NOTIFY_REQUEST = 8;
+    private static final String LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
     private boolean pageReady, listenOnLoad;
     private long lastShake;
     private static final String HOST = "alfredo.local";
@@ -135,8 +136,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         listenOnLoad = getIntent().getBooleanExtra("listen", false);
         AlfredoService.useComputer(this, getIntent().getStringExtra("computer")); // opened from a notification
         web.loadUrl("http://" + HOST + "/index.html");
+        // Notifications, and on Android 17+ the local network: without it the app can't reach a computer
+        // on the VPN's own subnet (a Mac at 192.168.100.199 next to this phone's 192.168.100.200).
+        ArrayList<String> ask = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
+            ask.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
+            ask.add(LOCAL_NETWORK);
+        if (!ask.isEmpty()) requestPermissions(ask.toArray(new String[0]), NOTIFY_REQUEST);
         AlfredoService.start(this);
 
         tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
@@ -245,7 +252,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-        if (code != MIC_REQUEST) return; // the notification answer needs no follow-up
+        if (code == NOTIFY_REQUEST) { AlfredoService.start(this); web.reload(); return; } // reconnect with what was allowed
+        if (code != MIC_REQUEST) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) listen(pendingLang);
         else voice("error", JSONObject.quote("Alfred needs the microphone to hear you. Allow it in Settings, or type instead."));
         pendingLang = null;
