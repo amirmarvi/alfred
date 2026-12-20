@@ -14,11 +14,15 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import Auth
 from .brain import Butler
+from .gate import vpn_state
+from .login import Login
+from .usage import Usage
+from .accounts import label as account_label
 from .records import Records
 from .watch import Watchdog, projects
 
@@ -56,6 +60,9 @@ async def broadcast(ev: dict) -> None:
 
 
 butler = Butler(HOME, WORKDIR, USER, broadcast, records)
+login = Login(butler.accounts)
+usage = Usage(butler.accounts)
+USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
 
 
@@ -63,13 +70,109 @@ watchdog = Watchdog(WORKDIR, butler.alert)
 async def lifespan(_app: FastAPI):
     await butler.start()
     task = asyncio.create_task(watchdog.run())
+    gate = asyncio.create_task(_gate_loop())
+    watch_usage = asyncio.create_task(_usage_loop())
     yield
+    watch_usage.cancel()
+    gate.cancel()
     task.cancel()
+    login.cancel()
     await butler.stop()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 # Token-in-header auth, no cookies: any origin may call (the Android app's pages load from its own host).
+@app.middleware("http")
+async def vpn_gate(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        st = vpn_state()
+        if not st["ok"]:
+            return JSONResponse({"detail": st["why"], "vpn": st}, status_code=503)
+    return await call_next(request)
+
+
+_me: dict = {}  # this computer's own login: email and plan, asked once
+
+
+def _whoami() -> dict:
+    from .login import newest_claude
+    import subprocess
+    try:
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}
+        st = json.loads(subprocess.run([newest_claude(), "auth", "status", "--json"], capture_output=True, text=True, timeout=30, env=env).stdout or "{}")
+        return {"email": st.get("email", ""), "plan": st.get("subscriptionType") or st.get("planTier") or ""}
+    except Exception:
+        return {}
+
+
+async def usage_view(force: bool = False) -> dict:
+    """Every account with its usage, for the screens."""
+    if not _me:
+        _me.update(await asyncio.to_thread(_whoami) or {"email": ""})
+    reports = await usage.all(force)
+    pub = butler.accounts.public()
+    for a in pub["accounts"]:
+        a["usage"] = reports.get(a["name"])
+        if a["name"] == "default":
+            a["email"], a["plan"] = _me.get("email", ""), _me.get("plan", "")
+    return pub
+
+
+_alerted: dict[str, int] = {}  # account -> highest warning level already raised (0, 75, 90, 100)
+
+
+async def _usage_loop() -> None:
+    """Every few minutes: refresh every account's usage, update the screens, warn when one runs low."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            if vpn_state()["ok"]:
+                view = await usage_view(force=True)
+                await broadcast({"type": "usage", **view})
+                reports = {a["name"]: a["usage"] for a in view["accounts"]}
+                for a in view["accounts"]:
+                    u = a["usage"]
+                    if not u or not u.get("ok") or u.get("stale"):
+                        continue
+                    worst = max((m for m in u["meters"] if m["key"] in ("five_hour", "seven_day")), key=lambda m: m["pct"], default=None)
+                    if not worst:
+                        continue
+                    level = 100 if worst["pct"] >= 100 else 90 if worst["pct"] >= 90 else 75 if worst["pct"] >= 75 else 0
+                    if level > _alerted.get(a["name"], 0):
+                        other = butler.accounts.best_other(reports) if a["active"] else None
+                        hint = f" Switch to {account_label(other)} from the menu: Account." if other else ""
+                        what = "is out of" if level == 100 else f"has used {round(worst['pct'])}% of"
+                        await butler.alert("bad" if level >= 90 else "warn",
+                                           f"The {account_label(a['name'])} account {what} its {worst['label'].lower()} limit.{hint}",
+                                           kind="account")
+                    _alerted[a["name"]] = level
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # never let the watch die
+            print(f"[alfred usage] {e!r}", flush=True)
+        await asyncio.sleep(USAGE_EVERY)
+
+
+async def _gate_loop() -> None:
+    """When the VPN drops: stop whatever Alfred is doing and close every screen."""
+    was_ok = True
+    while True:
+        ok = vpn_state()["ok"]
+        if was_ok and not ok:
+            try:
+                await butler.interrupt()
+            except Exception:
+                pass
+            for ws in list(sockets):
+                try:
+                    await ws.close(code=4503)
+                except Exception:
+                    pass
+                sockets.pop(ws, None)
+        was_ok = ok
+        await asyncio.sleep(3)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type", "X-Filename"])
 
 
@@ -102,7 +205,7 @@ def _addresses() -> list[str]:
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "name": "Alfred", "busy": butler.busy}
+    return {"ok": True, "name": "Alfred", "busy": butler.busy, "vpn": vpn_state()}
 
 
 # ---- pairing and devices ----
@@ -166,6 +269,94 @@ async def brief(request: Request):
 async def list_projects(request: Request):
     _device(request)
     return await projects(WORKDIR)
+
+
+@app.get("/api/accounts")
+async def get_accounts(request: Request):
+    _device(request)
+    return butler.accounts.public()
+
+
+@app.post("/api/accounts/active")
+async def set_account(body: dict, request: Request):
+    _device(request)
+    try:
+        await butler.switch_account(str(body.get("name", "")))
+    except KeyError:
+        raise HTTPException(404, "No such account")
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return butler.accounts.public()
+
+
+# Adding an account from the app: Alfred runs `claude setup-token`, the screen gets only the link,
+# the person pastes back the code from the sign-in page, the token goes straight to accounts.json.
+@app.get("/api/usage")
+async def get_usage(request: Request, force: int = 0):
+    _device(request)
+    return await usage_view(force=bool(force))
+
+
+@app.get("/api/accounts/login")
+async def login_status(request: Request):
+    _device(request)
+    st = login.status()
+    if st["state"] == "done":
+        await broadcast({"type": "account", **butler.accounts.public()})
+    return st
+
+
+@app.post("/api/accounts/login")
+async def login_start(body: dict, request: Request):
+    _device(request)
+    name = str(body.get("name", "")).strip()
+    if name in butler.accounts.names() and butler.accounts.get(name)["kind"] != "token":
+        raise HTTPException(409, f"There's already an account called {name}. Pick another name or remove it first.")
+    if name and name == butler.accounts.active():
+        raise HTTPException(409, "Switch to another account first, then sign in to this one again.")
+    try:
+        return await login.start(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/accounts/login/code")
+async def login_code(body: dict, request: Request):
+    _device(request)
+    try:
+        st = await login.submit(str(body.get("code", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    if st["state"] == "done":
+        usage.forget(st["name"])
+        await broadcast({"type": "account", **butler.accounts.public()})
+        await butler.alert("good", f"Added the {st['name']} account. Switch to it from the menu: Account.", kind="account")
+    return st
+
+
+@app.post("/api/accounts/login/cancel")
+async def login_cancel(request: Request):
+    _device(request)
+    login.cancel()
+    return login.status()
+
+
+@app.post("/api/accounts/remove")
+async def remove_account(body: dict, request: Request):
+    _device(request, desktop=True)
+    name = str(body.get("name", ""))
+    if name == butler.accounts.active():
+        raise HTTPException(409, "Switch to another account before removing this one.")
+    try:
+        butler.accounts.remove(name)
+    except KeyError:
+        raise HTTPException(404, "No such account")
+    usage.forget(name)
+    _alerted.pop(name, None)
+    await broadcast({"type": "account", **butler.accounts.public()})
+    return butler.accounts.public()
 
 
 @app.get("/api/access")
@@ -273,6 +464,9 @@ async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     if not dev:
         await ws.close(code=4401)
+        return
+    if not vpn_state()["ok"]:
+        await ws.close(code=4503)
         return
     sockets[ws] = dev["id"]
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}

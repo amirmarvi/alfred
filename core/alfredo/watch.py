@@ -16,6 +16,8 @@ from typing import Awaitable, Callable
 
 INTERVAL = int(os.environ.get("ALFREDO_WATCH_SECONDS", "180"))
 BRIEF_AT = os.environ.get("ALFREDO_BRIEF_AT", "08:30")
+# Watch a Kubernetes cluster? "on", "off", or "auto": only if kubectl is installed and has a current context.
+WATCH_CLUSTER = os.environ.get("ALFREDO_WATCH_CLUSTER", "auto").strip().lower()
 BAD_WAITING = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "InvalidImageName"}
 
 
@@ -26,6 +28,17 @@ async def _run(*args: str, timeout: int = 25) -> tuple[int, str]:
         return p.returncode or 0, out.decode(errors="replace")
     except (OSError, asyncio.TimeoutError):
         return 1, ""
+
+
+async def cluster_enabled() -> bool:
+    if WATCH_CLUSTER in ("off", "0", "no", "false"):
+        return False
+    if WATCH_CLUSTER in ("on", "1", "yes", "true"):
+        return True
+    if not shutil.which("kubectl"):
+        return False
+    code, out = await _run("kubectl", "config", "current-context", timeout=10)
+    return code == 0 and bool(out.strip())
 
 
 async def cluster_issues() -> tuple[dict[str, str], dict]:
@@ -122,7 +135,10 @@ class Watchdog:
         return {"health": self.health, "issues": list(self.issues.values()), "summary": self.summary, "checked_at": self.checked_at}
 
     async def check(self) -> None:
-        issues, summary = await cluster_issues()
+        if await cluster_enabled():
+            issues, summary = await cluster_issues()
+        else:  # no cluster on this computer: nothing to check, nothing to alarm about
+            issues, summary = {}, {"enabled": False}
         issues |= disk_issues()
         new = {k: v for k, v in issues.items() if k not in self.issues}
         gone = {k: v for k, v in self.issues.items() if k not in issues}
@@ -149,7 +165,7 @@ class Watchdog:
         if self.issues:
             parts.append(f"{len(self.issues)} thing(s) need a look: " + " ".join(list(self.issues.values())[:4]))
         else:
-            parts.append("Nothing in the cluster or on the disks needs you.")
+            parts.append("Nothing in the cluster or on the disks needs you." if s.get("enabled", True) else "Nothing on this computer's disks needs you.")
         dirty = [p for p in await projects(self.workdir) if p["changed"] or p["ahead"]]
         if dirty:
             parts.append("Unsaved work in " + ", ".join(f"{p['name']} ({p['changed']} changed{', ' + str(p['ahead']) + ' unpushed' if p['ahead'] else ''})" for p in dirty[:5]) + ".")

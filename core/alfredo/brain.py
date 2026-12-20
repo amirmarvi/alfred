@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +22,7 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     PermissionResultAllow,
     PermissionResultDeny,
+    RateLimitEvent,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -31,11 +33,12 @@ from claude_agent_sdk import (
     tool,
 )
 
+from .accounts import Accounts, describe_limit, label
 from .guard import assess
 from .records import Records
 
 PERSONA = """
-You are Alfred, {user}'s butler, living on their Linux PC (host {host}). Think of the loyal
+You are Alfred, {user}'s butler, living on their {machine} (host {host}). Think of the loyal
 English butler who keeps a masked crime-fighter's cave running: unflappable, precise, quietly
 devoted, with a bone-dry wit. Address {user} as "Master {user}" now and then (not every line).
 Their servers are "the cave", the Kubernetes cluster is "the city" when it fits naturally.
@@ -159,6 +162,7 @@ Broadcast = Callable[[dict], Awaitable[None]]
 class Butler:
     def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records):
         self.home, self.workdir, self.user, self.broadcast, self.records = home, workdir, user, broadcast, records
+        self.accounts = Accounts(home)
         self.uploads = home / "uploads"
         self.uploads.mkdir(exist_ok=True)
         self.outbox = home / "outbox"  # files sent to the phone: outbox/<id>/<name>, served by /api/files/<id>
@@ -198,12 +202,14 @@ class Butler:
             setting_sources=[],  # load no user or project settings: no hooks or plugins, only Alfred's rules
             # Alfred keeps its own notes (memory.md, visible and editable in the app); the engine's
             # built-in memory would write elsewhere, unseen and without asking.
-            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+            # The active Claude account (accounts.py). The engine's config dir is the same for every
+            # account, so switching keeps the conversation.
+            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", **self.accounts.env()},
         )
 
     def _persona(self) -> str:
         self._mem_seen = self.records.memory_mtime()
-        return PERSONA.format(user=self.user.title(), host=os.uname().nodename, workdir=self.workdir,
+        return PERSONA.format(user=self.user.title(), host=os.uname().nodename, machine="Mac" if sys.platform == "darwin" else "Linux PC", workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
                               uploads=self.uploads)
 
@@ -242,7 +248,21 @@ class Butler:
 
     def snapshot(self) -> dict:
         return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy,
-                "pending": [ev for _, ev in self.pending.values()]}
+                "pending": [ev for _, ev in self.pending.values()], "account": self.accounts.active()}
+
+    async def switch_account(self, name: str) -> None:
+        """Run on another Claude account from the next request on, same conversation."""
+        if name not in self.accounts.names():
+            raise KeyError(name)
+        if self.busy:
+            raise RuntimeError("Alfred is in the middle of something. Switch when it's done, or stop it first.")
+        if name == self.accounts.active():
+            return
+        self.accounts.set_active(name)
+        await self.stop()
+        await self.start()  # resumes the same session on the new account
+        await self.broadcast({"type": "account", **self.accounts.public()})
+        await self.alert("good", f"Now using the {label(name)} account. The conversation carries on.", kind="account")
 
     # ---- talking ----
     async def say(self, text: str, cid: str | None) -> None:
@@ -327,12 +347,27 @@ class Butler:
                     await self._emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error,
                                       "output": (out or "")[-4000:]})
             return None
+        if isinstance(msg, RateLimitEvent):
+            await self._on_limit(msg.rate_limit_info)
+            return None
         if isinstance(msg, ResultMessage):
             self.session_id = msg.session_id
             self.records.add_usage(msg.total_cost_usd, msg.usage)
             if msg.is_error and msg.result:
                 await self._emit({"type": "error", "message": msg.result})
         return None
+
+    async def _on_limit(self, info) -> None:
+        name = self.accounts.active()
+        new, prev = self.accounts.note_limit(info)
+        await self.broadcast({"type": "account", **self.accounts.public()})
+        changed = not prev or (prev.get("status"), prev.get("type")) != (new["status"], new["type"])
+        if new["status"] == "allowed" or not changed:
+            return
+        other = self.accounts.best_other()
+        hint = (f" Switch to {label(other)} from the menu: Account." if other
+                else " Add another account with: core/.venv/bin/python -m alfredo.accounts add <name>")
+        await self.alert("bad" if new["status"] == "rejected" else "warn", describe_limit(name, new) + hint, kind="account")
 
     # ---- the gate ----
     # ---- files to the phone ----

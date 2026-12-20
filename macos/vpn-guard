@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Keeps OpenVPN Connect on the live server, and tells Alfred whether it is.
+#   vpn-guard check   exit 0 if the tunnel to the live server is up right now
+#   vpn-guard watch   run forever (launchd agent com.alfredo.vpn): keeps the Mac awake,
+#                     writes ~/.config/alfredo/vpn.json every few seconds, and brings
+#                     OpenVPN Connect back (it connects the latest profile) when the tunnel drops.
+# Alfred's core and Alfred.app read vpn.json and refuse to work unless it is fresh and "up".
+set -uo pipefail
+HOST="${ALFREDO_VPN_HOST:-live.vayudev.ir}"
+PORT="${ALFREDO_VPN_PORT:-1209}"
+STATE="$HOME/.config/alfredo"
+STATUS="$STATE/vpn.json"
+IPCACHE="$STATE/vpn-ips"
+OVPN_APP="OpenVPN Connect"
+OVPN_BIN="/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"
+EVERY=5          # seconds between checks
+GRACE=60         # down this long (Connect retries by itself first) before we restart it
+COOLDOWN=180     # at most one restart per this many seconds
+
+server_ips() {
+  local ips
+  ips=$(dig +short +time=2 +tries=1 "$HOST" A 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$')
+  if [ -n "$ips" ]; then echo "$ips" > "$IPCACHE"; echo "$ips"; else cat "$IPCACHE" 2>/dev/null; fi
+}
+
+check() {
+  # 1. OpenVPN Connect holds a live connection to the live server ...
+  local ip up=1
+  for ip in $(server_ips); do
+    lsof -nP -a -c OpenVPN -iTCP@"$ip":"$PORT" -sTCP:ESTABLISHED >/dev/null 2>&1 && { up=0; break; }
+  done
+  [ $up -eq 0 ] || return 1
+  # 2. ... and traffic actually goes through the tunnel.
+  route -n get 1.1.1.1 2>/dev/null | grep -q 'interface: utun' || return 1
+  return 0
+}
+
+write_status() {  # atomic, so readers never see half a file
+  mkdir -p "$STATE"
+  printf '{"up": %s, "host": "%s", "checked": %s}\n' "$1" "$HOST" "$(date +%s)" > "$STATUS.tmp" && mv "$STATUS.tmp" "$STATUS"
+}
+
+restart_connect() {
+  echo "$(date '+%F %T') tunnel to $HOST down; restarting $OVPN_APP"
+  if pgrep -xq "$OVPN_APP"; then "$OVPN_BIN" --quit >/dev/null 2>&1; sleep 4; fi
+  open -g -a "$OVPN_APP" --args --minimize   # launch-options=connect-latest reconnects
+}
+
+watch() {
+  # Keep the Mac awake while the screen is off or locked (on battery too), so the tunnel and Alfred stay up.
+  caffeinate -i -m -s -w $$ &
+  local down_since=0 last_restart=0 was=""
+  while :; do
+    now=$(date +%s)
+    if check; then
+      write_status true; down_since=0
+      [ "$was" = up ] || echo "$(date '+%F %T') tunnel to $HOST is up"; was=up
+    else
+      write_status false
+      [ "$was" = down ] || echo "$(date '+%F %T') tunnel to $HOST is DOWN"; was=down
+      [ $down_since -gt 0 ] || down_since=$now
+      if ! pgrep -xq "$OVPN_APP"; then
+        open -g -a "$OVPN_APP" --args --minimize; last_restart=$now
+      elif [ $((now - down_since)) -ge $GRACE ] && [ $((now - last_restart)) -ge $COOLDOWN ]; then
+        restart_connect; last_restart=$now
+      fi
+    fi
+    sleep $EVERY
+  done
+}
+
+case "${1:-check}" in
+  check) check ;;
+  watch) watch ;;
+  *) echo "usage: $0 check|watch" >&2; exit 2 ;;
+esac

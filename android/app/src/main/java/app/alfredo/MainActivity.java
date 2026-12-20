@@ -121,7 +121,15 @@ public class MainActivity extends Activity implements SensorEventListener {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                return !HOST.equals(req.getUrl().getHost()); // never wander off to other sites
+                Uri u = req.getUrl();
+                if (HOST.equals(u.getHost())) return false;
+                // Never wander off to other sites inside the app. Claude's sign-in page (adding an
+                // account) opens in the phone's browser instead.
+                String h = u.getHost() == null ? "" : u.getHost();
+                if ("https".equals(u.getScheme()) && (h.equals("claude.ai") || h.endsWith(".claude.ai") || h.equals("claude.com") || h.endsWith(".claude.com"))) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
+                }
+                return true;
             }
         });
         listenOnLoad = getIntent().getBooleanExtra("listen", false);

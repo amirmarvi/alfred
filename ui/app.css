@@ -390,6 +390,25 @@ body.is-empty .rituals::before { display: none; }
 .row .what small, .row-btn .what small { color: var(--mute); font-size: 13px; margin-inline-start: 6px; }
 .row.denied .how, .row.timeout .how { color: var(--bad); }
 .row .what[dir="ltr"] { font-family: ui-monospace, monospace; font-size: 13.5px; }
+.accts { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.acct { padding: 14px 16px; background: var(--surface); border: 1px solid var(--hair); clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+.acct.in-use { border-color: var(--lens); box-shadow: inset 0 0 24px -16px var(--lens); }
+.acct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.acct-head .how { font-size: 13px; color: var(--mute); margin-top: 2px; }
+.acct-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; }
+.pill { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--lens); border: 1px solid var(--lens); padding: 1px 6px; margin-inline-start: 6px; }
+.meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 18px; }
+.meter-head { display: flex; justify-content: space-between; font-size: 13px; color: var(--mute); }
+.meter-head b { font: 300 16px var(--display); color: var(--ink); }
+.meter-bar { height: 8px; margin: 6px 0 4px; background: var(--hair); overflow: hidden; }
+.meter-bar i { display: block; height: 100%; background: var(--lens); box-shadow: 0 0 10px var(--lens); transition: width .6s ease; }
+.meter.warn .meter-bar i { background: color-mix(in srgb, var(--bad) 65%, var(--lens)); box-shadow: none; }
+.meter.crit .meter-bar i { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+.meter.warn .meter-head b, .meter.crit .meter-head b { color: var(--bad); }
+.meter-foot { font-size: 12px; color: var(--mute); }
+.steps { margin: 0 0 12px; padding-inline-start: 20px; display: grid; gap: 12px; }
+.steps .btn.solid { display: inline-flex; align-items: center; width: auto; height: 40px; margin: 8px 12px 0 0; text-decoration: none; }
+#acc-code { font-family: ui-monospace, monospace; font-size: 14px; }
 .ritual-edit { grid-template-columns: 1fr auto; }
 .ritual-edit input { grid-column: 1; height: 40px; margin: 0; font-size: 15px; }
 .ritual-edit textarea { grid-column: 1; font-size: 14px; }

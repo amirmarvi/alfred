@@ -90,6 +90,141 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     }));
   }
 
+  // Claude accounts: a usage dashboard. One card per account, a bar per limit, one tap to switch.
+  const until = (iso) => {
+    if (!iso) return "";
+    const m = Math.round((new Date(iso) - Date.now()) / 60000);
+    if (m <= 0) return "resets now";
+    const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+    return "resets in " + (d ? `${d} d ${h} h` : h ? `${h} h ${mm} min` : `${mm} min`);
+  };
+  const level = (pct) => (pct >= 90 ? "crit" : pct >= 75 ? "warn" : "ok");
+  function meter(m) {
+    const pct = Math.max(0, Math.min(100, m.pct));
+    return `<div class="meter ${level(m.pct)}">
+        <div class="meter-head"><span>${esc(m.label)}</span><b>${Math.round(m.pct)}%</b></div>
+        <div class="meter-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}" aria-label="${esc(m.label)}"><i style="width:${pct}%"></i></div>
+        <div class="meter-foot">${esc(until(m.resets_at))}</div>
+      </div>`;
+  }
+  function card(a) {
+    const u = a.usage || {};
+    const who = [a.email, a.plan && a.plan[0].toUpperCase() + a.plan.slice(1)].filter(Boolean).join(" · ");
+    const body = u.ok || u.stale
+      ? `<div class="meters">${(u.meters || []).map(meter).join("")}</div>
+         ${u.extra ? `<p class="hint">Extra usage: ${u.extra.used ?? 0} of ${u.extra.limit ?? "?"} ${esc(u.extra.currency)} (${Math.round(u.extra.pct)}%)</p>` : ""}
+         ${u.stale ? `<p class="hint">Last known numbers. ${esc(u.why)}</p>` : ""}`
+      : `<p class="hint">${esc(u.why || "Checking…")}</p>`;
+    const reSign = a.kind === "token" ? `<button class="link" data-resign="${esc(a.name)}" type="button">Sign in again for usage</button>` : "";
+    return `<li class="acct ${a.active ? "in-use" : ""}">
+        <div class="acct-head">
+          <div><span class="what">${esc(a.label)}</span>${a.active ? ` <small class="pill">in use</small>` : ""}
+            ${who ? `<div class="how" dir="ltr">${esc(who)}</div>` : ""}</div>
+          <div class="acct-actions">
+            ${a.active ? "" : `<button class="link" data-use="${esc(a.name)}" type="button">Use this</button>`}
+            ${reSign}
+            ${isDesktop && !a.active && a.name !== "default" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
+          </div>
+        </div>
+        ${body}
+      </li>`;
+  }
+  let accountsOpen = false, lastView = null;
+  function drawAccounts(view, msg = "") {
+    lastView = view;
+    open("Accounts and usage", `
+      <p class="hint">Alfred runs on one of your Claude accounts. Switch when one runs low; the conversation carries on.</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      <ul class="accts">${view.accounts.map(card).join("")}</ul>
+      <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button></div>`);
+    accountsOpen = true;
+    $("acc-add").onclick = () => addAccount();
+    $("acc-refresh").onclick = () => accounts("", true);
+    body.querySelectorAll("[data-use]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = "Switching…";
+      const res = await api("/api/accounts/active", { method: "POST", body: JSON.stringify({ name: b.dataset.use }) });
+      accounts(res.ok ? "" : await detail(res, "Couldn't switch."));
+    }));
+    body.querySelectorAll("[data-resign]").forEach((b) => (b.onclick = () => addAccount("", b.dataset.resign)));
+    body.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
+      const res = await api("/api/accounts/remove", { method: "POST", body: JSON.stringify({ name: b.dataset.remove }) });
+      accounts(res.ok ? "" : await detail(res, "Couldn't remove it."));
+    }));
+  }
+  async function accounts(msg = "", force = false) {
+    if (lastView && !force) drawAccounts(lastView, msg); // show at once, then fresh numbers
+    else open("Accounts and usage", `<p class="hint">Checking every account's usage…</p>`);
+    const r = await api("/api/usage" + (force ? "?force=1" : "")).catch(() => null);
+    if (!r || !r.ok) return fail("Accounts and usage");
+    drawAccounts(await r.json(), msg);
+  }
+  // Live: the core pushes fresh usage every few minutes.
+  function onUsage(view) {
+    lastView = view;
+    if (accountsOpen && !drawer.hidden && $("acc-add")) drawAccounts(view);
+  }
+  // Adding an account: name it, sign in on claude.ai with the link, paste the code back.
+  let loginPoll = 0;
+  const detail = async (res, fallback) => (await res.json().catch(() => ({}))).detail || fallback;
+  function addAccount(msg = "", preset = "") {
+    clearInterval(loginPoll); accountsOpen = false;
+    open("Add an account", `
+      <p class="hint">Give it a name you'll recognise, like "personal" or "work".</p>
+      ${msg ? `<p class="hint" role="alert">${esc(msg)}</p>` : ""}
+      <input id="acc-name" dir="ltr" maxlength="40" placeholder="Name" aria-label="Account name" autocomplete="off" value="${esc(preset)}">
+      <div class="panel-actions"><button class="btn ghost" id="acc-back" type="button">Back</button><button class="btn solid" id="acc-go" type="button">Continue</button></div>`);
+    const name = $("acc-name"); name.focus();
+    $("acc-back").onclick = () => accounts();
+    const go = async () => {
+      if (!name.value.trim()) return name.focus();
+      $("acc-go").disabled = true; $("acc-go").textContent = "Getting the sign-in link…";
+      const res = await api("/api/accounts/login", { method: "POST", body: JSON.stringify({ name: name.value.trim() }) });
+      if (!res.ok) return addAccount(await detail(res, "Couldn't start the sign-in."));
+      const st = await res.json();
+      st.state === "waiting" ? signIn(st) : addAccount(st.error || "Couldn't start the sign-in.");
+    };
+    $("acc-go").onclick = go;
+    name.onkeydown = (e) => { if (e.key === "Enter") go(); };
+  }
+  function signIn(st, msg = "") {
+    accountsOpen = false;
+    open("Add an account", `
+      <ol class="steps">
+        <li>Open the sign-in page and sign in with the Claude account you want as <b>${esc(st.name)}</b>.<br>
+          <a class="btn solid" href="${esc(st.url)}" target="_blank" rel="noopener">Open sign-in page</a>
+          <button class="link" id="acc-copy" type="button">Copy link</button></li>
+        <li>Claude shows a code. Copy it and paste it here.</li>
+      </ol>
+      ${msg ? `<p class="hint" role="alert">${esc(msg)}</p>` : ""}
+      <input id="acc-code" dir="ltr" placeholder="Paste the code" aria-label="Code from the sign-in page" autocomplete="off" spellcheck="false">
+      <div class="panel-actions"><button class="btn ghost" id="acc-cancel" type="button">Cancel</button><button class="btn solid" id="acc-save" type="button">Add account</button></div>`);
+    $("acc-copy").onclick = async () => { try { await navigator.clipboard.writeText(st.url); $("acc-copy").textContent = "Copied"; } catch { $("acc-copy").textContent = "Couldn't copy"; } };
+    $("acc-cancel").onclick = async () => { clearInterval(loginPoll); await api("/api/accounts/login/cancel", { method: "POST" }); accounts(); };
+    const save = async () => {
+      const code = $("acc-code").value.trim(); if (!code) return $("acc-code").focus();
+      clearInterval(loginPoll);
+      $("acc-save").disabled = true; $("acc-save").textContent = "Checking…";
+      const res = await api("/api/accounts/login/code", { method: "POST", body: JSON.stringify({ code }) });
+      if (!res.ok) return signIn(st, await detail(res, "Couldn't check that code."));
+      finished(await res.json());
+    };
+    $("acc-save").onclick = save;
+    $("acc-code").onkeydown = (e) => { if (e.key === "Enter") save(); };
+    // Signing in with a browser on the computer itself may finish without a code.
+    clearInterval(loginPoll);
+    loginPoll = setInterval(async () => {
+      if (drawer.hidden) return clearInterval(loginPoll);
+      const r = await api("/api/accounts/login").catch(() => null);
+      const s = r && r.ok && (await r.json());
+      if (s && s.state !== "waiting") { clearInterval(loginPoll); finished(s); }
+    }, 2500);
+  }
+  function finished(st) {
+    if (st.state === "done") return accounts(`Added ${st.name}. Tap "Use this" to switch to it.`, true);
+    addAccount(st.error || "The sign-in didn't finish. Try again.");
+  }
+
   function rituals(list) {
     const rows = list.map((r, i) => `
       <li class="row ritual-edit">
@@ -113,5 +248,5 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     };
   }
 
-  return { activity, projects, memory, devices, rituals, close };
+  return { activity, projects, memory, devices, accounts, onUsage, rituals, close };
 }

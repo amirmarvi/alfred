@@ -13,6 +13,9 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/auth.py` | Device tokens (only SHA-256 digests stored), one-time 6-digit pairing codes, revoke |
 | `core/alfredo/guard.py` | Risk of an action (`high` for kubectl/helm/rm -rf/sudo/...) and the current kube context |
 | `core/alfredo/brain.py` `send_to_phone` | In-process MCP tool: copies a file to `~/.config/alfredo/outbox/<id>/`, emits a `file` event (card in the chat). `/api/files/<id>` serves it to paired devices; Android saves it to Downloads/Alfred via MediaStore and opens it. Refuses Alfred's own config dir. Tests: `core/tests/test_send_file.py` |
+| `core/alfredo/accounts.py` | Claude accounts: `default` (this computer's login), `login` (full `claude auth login` into `~/.config/alfredo/accounts/<id>/` = `CLAUDE_CONFIG_DIR`; its `projects` links to `~/.claude/projects` so switching resumes the same session), legacy `token` (setup-token, can't read usage). `accounts.json` 0600, never sent to screens. CLI: `python -m alfredo.accounts list|use|remove`. Tests: `test_accounts.py`, `test_usage.py` |
+| `core/alfredo/login.py` | Add an account from the app: `claude auth login --claudeai` in a pty with a fresh config dir, screens get only the link, Alfred types the pasted code then Enter separately (a long code is a paste; an Enter in the same burst is lost). Success = exit 0; notes the new keychain item (diff of `security dump-keychain` names). Uses the newest `claude` on PATH. Tests: `test_login.py` |
+| `core/alfredo/usage.py` | Usage per account from `api.anthropic.com/api/oauth/usage` (same as `/usage`), reading each sign-in from the keychain or `.credentials.json`. Renews only Alfred's own non-active sign-ins (`platform.claude.com/v1/oauth/token`, written back). `/api/usage`, pushed as `usage` events every `ALFREDO_USAGE_SECONDS` (300) with alerts at 75/90/100%. Menu: Accounts and usage |
 | `core/alfredo/records.py` | `audit.jsonl`, `usage.json` (daily cap `ALFREDO_DAILY_USD`), `memory.md`, `rituals.json` |
 | `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
 | `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
@@ -20,6 +23,8 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `ui/` | The one interface, used by both apps. `drop.js` is the mercury drop (canvas). No build step. |
 | `android/` | Java WebView shell: serves `ui/` from the APK at `http://alfredo.local/`, adds native speech, TTS, vibration through `window.AlfredoNative` |
 | `linux/` | `install.sh`, the systemd user unit, the app window launcher, the `.desktop` entry |
+| `macos/` | `install.sh`, the launchd agent (`com.alfredo.core`), `Alfred.swift`: native app (AppKit + WKWebView, desktop mode; replaces the page's `SpeechRecognition` with Apple's speech recognizer). Install compiles it with `swiftc` into `~/Applications/Alfred.app`. `alfredo-window` is a Chrome fallback |
+| `macos/vpn-guard` + `core/alfredo/gate.py` | VPN gate (Mac): agent `com.alfredo.vpn` keeps the Mac awake (`caffeinate`), checks OpenVPN Connect holds a tunnel to `live.vayudev.ir:1209`, restarts Connect if it stays down, writes `~/.config/alfredo/vpn.json`. With `ALFREDO_VPN_STATUS` set, the core fails closed (503 on `/api/*`, WS close 4503, interrupts the turn) and Alfred.app covers itself. Tests: `core/tests/test_gate.py` |
 
 ## Rules that matter
 
@@ -33,6 +38,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
   high-risk actions, `ask` asks for every change. Everything is audited either way.
 - High-risk approvals need press-and-hold in the app and can't be approved from a notification.
   Notification actions require an unlocked phone.
+- On the Mac, Alfred works only while OpenVPN is connected to the live server. Keep the gate fail-closed.
 - State lives in `~/.config/alfredo/` (`devices.json`, `desktop.token` 0600, `state.json`).
 - Design: a heads-up display in a dark workshop (inspired by film AI HUDs, original artwork only).
   Deep glass `#03070C`, text `#E3F5FF`, HUD cyan `--lens #4FD8FF` for rings, focus and live states,
@@ -54,6 +60,8 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 
 - Core: `systemctl --user restart alfredo` (logs: `journalctl --user -u alfredo -f`).
 - Window: `linux/alfredo-window`.
+- macOS: `macos/install.sh`; restart with `launchctl kickstart -k gui/$(id -u)/com.alfredo.core`,
+  logs in `~/Library/Logs/alfredo.log`; rerun `install.sh` after changing `Alfred.swift`.
 - Android: `cd android && JAVA_HOME=~/.local/jdk/jdk-21* ./gradlew --offline assembleDebug`,
   then `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 - Phone over USB for testing: `adb reverse tcp:47900 tcp:47900` and use `http://127.0.0.1:47900`.
@@ -62,8 +70,8 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 
 Client → core: `say {text, cid, voice}`, `approve {id, allow}`, `interrupt`, `reset`.
 Core → clients: `hello`, `user`, `delta`, `text`, `tool`, `tool_result`, `approval {risk, context}`,
-`approval_closed {by}`, `status`, `turn_end {text, cid}`, `alert {level, text, kind}`, `error`, `cleared`.
+`approval_closed {by}`, `status`, `turn_end {text, cid}`, `alert {level, text, kind}`, `account {active, accounts}`, `usage {active, accounts[].usage}`, `error`, `cleared`.
 
 HTTP (Bearer token): `/api/events?since=&wait=` (long-poll of approval/turn_end/alert), `/api/approve`,
 `/api/say`, `/api/activity`, `/api/status`, `/api/brief`, `/api/projects`, `/api/memory` GET/PUT,
-`/api/rituals` GET/PUT, `/api/upload` (raw body, `X-Filename`, 15 MB), `/api/devices`, `/api/devices/{id}/revoke` (PC only).
+`/api/rituals` GET/PUT, `/api/usage?force=1`, `/api/accounts`, `/api/accounts/active` POST `{name}`, `/api/accounts/login` GET/POST `{name}`, `/api/accounts/login/code` `{code}`, `/api/accounts/login/cancel`, `/api/accounts/remove` (PC only), `/api/upload` (raw body, `X-Filename`, 15 MB), `/api/devices`, `/api/devices/{id}/revoke` (PC only).

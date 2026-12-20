@@ -12,7 +12,10 @@ function loadConfig() {
   let c = {};
   try { c = JSON.parse(native ? native.getConfig() : localStorage.getItem("alfredo") || "{}"); } catch {}
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get("t")) { c.token = h.get("t"); history.replaceState(null, "", location.pathname); }
+  if (h.get("t")) {  // the computer's window is handed its token in the address; keep it, so a reload stays signed in
+    c.token = h.get("t"); history.replaceState(null, "", location.pathname);
+    if (!native) { try { localStorage.setItem("alfredo", JSON.stringify({ ...c, server: undefined })); } catch {} }
+  }
   if (!native) c.server = location.origin;
   c.lang = c.lang || "en-US";
   c.speak = c.speak !== false;
@@ -157,6 +160,7 @@ function handle(ev, replay = false) {
     case "hello":
       userName = ev.user; greet(ev.user);
       if (ev.watch) applyWatch(ev.watch);
+      api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
       log.replaceChildren(); acts.clear(); current = null;
       document.body.classList.toggle("is-empty", !ev.history.length);
       ev.history.forEach((e) => handle(e, true));
@@ -225,6 +229,8 @@ function handle(ev, replay = false) {
     }
     case "file": fileCard(ev, replay); break;
     case "access": setAccess(ev.access); break;
+    case "account": setAccount(ev); break;
+    case "usage": setAccount(ev); panels.onUsage(ev); break;
     case "cleared": log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty"); break;
     case "error": note(ev.message, true); busy = false; break;
   }
@@ -283,6 +289,7 @@ function connect() {
   ws.onmessage = (m) => handle(JSON.parse(m.data));
   ws.onclose = (e) => {
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
+    if (e.code === 4503) { conn("off", "VPN down"); setState("Alfred is closed: the VPN to the live server is down."); return setTimeout(connect, 5000); }
     conn("off", "Offline");
     setTimeout(connect, Math.min(15000, 800 * 2 ** retry++));
   };
@@ -479,6 +486,7 @@ menu.onclick = async (e) => {
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
   if (a === "devices") panels.devices();
+  if (a === "account") panels.accounts();
   if (a === "desk") setDesk(true);
   if (a === "server") showSetup();
   if (a === "pair") {
@@ -524,6 +532,20 @@ function setAccess(a) {
 }
 api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
 
+let lastUsage = {};
+function setAccount(pub) {
+  const a = pub.accounts?.find((x) => x.active);
+  if (!a) return;
+  if (a.usage) lastUsage[a.name] = a.usage;
+  const u = lastUsage[a.name];
+  const worst = u?.meters?.filter((m) => m.key === "five_hour" || m.key === "seven_day").sort((x, y) => y.pct - x.pct)[0];
+  const pct = worst ? ` (${Math.round(worst.pct)}%)`
+    : a.limit && a.limit.utilization != null && !(a.limit.resets_at * 1000 < Date.now()) ? ` (${Math.round(a.limit.utilization * 100)}%)` : "";
+  menu.querySelector('[data-act="account"]').textContent = (fa() ? "حساب: " : "Account: ") + a.label + pct;
+}
+api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
+api("/api/usage").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
+
 // ---------- quick buttons ----------
 let ritualList = [];
 function renderRituals(list) {
@@ -564,7 +586,7 @@ let watch = null;
 function applyWatch(w) {
   watch = w; drop.setHealth(w.health);
   const s = w.summary || {};
-  $("hud-cluster").textContent = s.reachable ? `${s.ready}/${s.nodes} nodes · ${s.pods} pods` : (w.health === "ok" ? "Quiet" : "Unreachable");
+  $("hud-cluster").textContent = s.enabled === false ? "No cluster" : s.reachable ? `${s.ready}/${s.nodes} nodes · ${s.pods} pods` : (w.health === "ok" ? "Quiet" : "Unreachable");
   $("hud-cluster").dataset.health = w.health;
   $("hud-checked").textContent = w.checked_at || "—";
   if (deskOn) renderDesk();

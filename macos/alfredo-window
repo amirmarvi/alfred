@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Opens Alfred in its own app window (no tabs, no address bar), already signed in.
+set -euo pipefail
+PORT="${ALFREDO_PORT:-47900}"
+TOKEN_FILE="$HOME/.config/alfredo/desktop.token"
+for _ in $(seq 30); do curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null && break; sleep 1; done
+if [ ! -r "$TOKEN_FILE" ]; then
+  osascript -e 'display notification "Alfred'\''s core isn'\''t running. Start it: launchctl kickstart gui/'"$(id -u)"'/com.alfredo.core" with title "Alfred"' 2>/dev/null || true
+  exit 1
+fi
+BROWSER=""
+for app in "Google Chrome" "Chromium" "Brave Browser" "Microsoft Edge"; do
+  for dir in /Applications "$HOME/Applications"; do
+    [ -x "$dir/$app.app/Contents/MacOS/$app" ] && { BROWSER="$dir/$app.app/Contents/MacOS/$app"; break 2; }
+  done
+done
+[ -n "$BROWSER" ] || { osascript -e 'display notification "Alfred needs Google Chrome, Chromium, Brave or Edge." with title "Alfred"'; exit 1; }
+exec "$BROWSER" --app="http://127.0.0.1:$PORT/#t=$(cat "$TOKEN_FILE")" \
+  --user-data-dir="$HOME/.config/alfredo/window" --window-size=1280,860 \
+  --no-first-run --no-default-browser-check >/dev/null 2>&1
