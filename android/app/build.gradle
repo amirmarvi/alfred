@@ -14,13 +14,13 @@ android {
         applicationId = "app.alfredo"
         minSdk = 30
         targetSdk = 37
-        // GitHub builds count up, so every new APK installs over the last one.
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger() + 1
-        versionName = "0.2." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        // Counts up with every build (minutes since 1970), so each new APK installs over the last one.
+        versionCode = (int) (System.currentTimeMillis() / 60000)
+        versionName = "0.2"
     }
     sourceSets { main { assets.srcDirs += [uiAssets.get().asFile] } }
-    // The release key never lives in the repo: GitHub passes it in from the repo's secrets
-    // (see .github/workflows/android.yml); a local release build reads the same variables.
+    // Optional release signing; the key never lives in the repo. Without it, build the debug APK
+    // (signed with the building computer's debug key, as the installed app is).
     def ks = System.getenv("ALFREDO_KEYSTORE")
     signingConfigs {
         if (ks) {

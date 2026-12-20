@@ -65,7 +65,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
   logs in `~/Library/Logs/alfredo.log`; rerun `install.sh` after changing `Alfred.swift`.
 - Android: `cd android && JAVA_HOME=~/.local/jdk/jdk-21* ./gradlew --offline assembleDebug`,
   then `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`.
-- Android from GitHub: `.github/workflows/android.yml` builds a signed release on every push to master touching `android/` or `ui/` and publishes it as the latest release (`releases/latest/download/alfred.apk`). Signing key only in repo secrets `ALFREDO_KEYSTORE_B64` + `ALFREDO_KEYSTORE_PASSWORD`; locally set `ALFREDO_KEYSTORE`/`ALFREDO_KEYSTORE_PASSWORD` for `assembleRelease`.
+- Phone app updates: the Linux PC pulls, builds `assembleDebug` (same debug key as the installed app, so it installs over it) and Alfred sends `app-debug.apk` to the phone with `send_to_phone`. `versionCode` counts up per build.
 - Phone over USB for testing: `adb reverse tcp:47900 tcp:47900` and use `http://127.0.0.1:47900`.
 
 ## WebSocket protocol
