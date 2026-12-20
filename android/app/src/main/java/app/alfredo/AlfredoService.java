@@ -246,10 +246,10 @@ public class AlfredoService extends Service {
                 String text = ev.optString("text", "").trim();
                 if (text.isEmpty()) return;
                 b = new Notification.Builder(this, CH_REPLIES)
-                        .setContentTitle("Alfred")
+                        .setContentTitle(ev.optString("rule").isEmpty() ? "Alfred" : ev.optString("rule"))
                         .setContentText(text)
                         .setStyle(new Notification.BigTextStyle().bigText(text.length() > 1200 ? text.substring(0, 1200) + "…" : text));
-                id = "reply";
+                id = ev.optString("rule").isEmpty() ? "reply" : "rule-" + ev.optLong("seq"); // each daily report stays
                 break;
             }
             case "file": {

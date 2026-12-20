@@ -179,7 +179,12 @@ function handle(ev, replay = false) {
       (ev.pending || []).forEach((p) => handle(p, true));
       toBottom();
       break;
-    case "user": current = null; userMsg(ev.text); break;
+    case "user":
+      current = null;
+      if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
+      else userMsg(ev.text);
+      break;
+    case "rituals": if (!replay) renderRituals(ev.items); break;
     case "delta": {
       if (!current) current = alfredoMsg();
       const s = stick();
@@ -594,6 +599,7 @@ function renderRituals(list) {
   bar.replaceChildren(...ritualList.map((r) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "chip"; b.textContent = r.name; b.dir = "auto";
+    if (r.at) { const t = document.createElement("small"); t.className = "chip-at"; t.textContent = r.at; b.append(t); b.title = `Runs by itself at ${r.at}`; }
     b.onclick = () => { haptic(10); sayText(r.prompt); };
     return b;
   }));

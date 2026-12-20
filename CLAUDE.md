@@ -17,6 +17,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/login.py` | Add an account from the app: `claude auth login --claudeai` in a pty with a fresh config dir, screens get only the link, Alfred types the pasted code then Enter separately (a long code is a paste; an Enter in the same burst is lost). Success = exit 0; notes the new keychain item (diff of `security dump-keychain` names). Uses the newest `claude` on PATH. Tests: `test_login.py` |
 | `core/alfredo/usage.py` | Usage per account from `api.anthropic.com/api/oauth/usage` (same as `/usage`), reading each sign-in from the keychain or `.credentials.json`. Renews only Alfred's own non-active sign-ins (`platform.claude.com/v1/oauth/token`, written back). `/api/usage`, pushed as `usage` events every `ALFREDO_USAGE_SECONDS` (300) with alerts at 75/90/100%. Menu: Accounts and usage |
 | `core/alfredo/records.py` | `audit.jsonl`, `usage.json` (daily cap `ALFREDO_DAILY_USD`), `memory.md`, `rituals.json` |
+| `core/alfredo/schedule.py` | Daily rules: a quick button with `at` (`HH:MM`, local) and optional `days` (`mon`..`sun`) runs by itself once a day (`schedule.json` remembers runs; a rule saved after its time waits for tomorrow; up to `ALFREDO_RULE_GRACE_HOURS` (3) late still runs). Per computer: each core has its own `rituals.json`. A rule's turn is read-only whatever the access setting (`Butler.rule`): reads, read-only shell, `send_to_phone`, and Write only into `$TMPDIR/alfredo-reports`. Alfred edits `rituals.json` by voice without asking. Edits broadcast `rituals {items}`; `user`/`turn_end` carry `rule`. Tests: `test_schedule.py` |
 | `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
 | `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
 | `android/.../AlfredoService.java` | Foreground service with one long-poll thread per paired computer (`/api/events`) into notifications (subtext = computer name when several; approve from the shade goes to that computer; tapping opens the app on it), boot receiver, Quick Settings tile, home widget |
@@ -73,7 +74,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 
 Client → core: `say {text, cid, voice}`, `approve {id, allow}`, `interrupt`, `reset`.
 Core → clients: `hello`, `user`, `delta`, `text`, `tool`, `tool_result`, `approval {risk, context}`,
-`approval_closed {by}`, `status`, `turn_end {text, cid}`, `alert {level, text, kind}`, `account {active, accounts}`, `usage {active, accounts[].usage}`, `error`, `cleared`.
+`approval_closed {by}`, `status`, `turn_end {text, cid, rule?}`, `rituals {items}`, `alert {level, text, kind}`, `account {active, accounts}`, `usage {active, accounts[].usage}`, `error`, `cleared`.
 
 HTTP (Bearer token): `/api/events?since=&wait=` (long-poll of approval/turn_end/alert), `/api/approve`,
 `/api/say`, `/api/activity`, `/api/status`, `/api/brief`, `/api/projects`, `/api/memory` GET/PUT,

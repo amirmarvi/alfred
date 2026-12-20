@@ -297,6 +297,7 @@ body:not(.is-empty) .composer { grid-row: 5; }
 .alert i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); transform: translateY(-1px); }
 .alert.warn i { background: var(--amber); }
 .alert.bad i { background: var(--bad); }
+.alert.rule-run i { background: var(--lens); }
 .alert.briefing { border-color: transparent; background: none; padding-inline: 0; }
 
 /* ---- quick buttons ---- */
@@ -413,6 +414,14 @@ body.is-empty .rituals::before { display: none; }
 .ritual-edit input { grid-column: 1; height: 40px; margin: 0; font-size: 15px; }
 .ritual-edit textarea { grid-column: 1; font-size: 14px; }
 .ritual-edit .link { grid-column: 2; grid-row: 1; }
+.ritual-edit .rule { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px; }
+.rule-at { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mute); }
+.ritual-edit .rule-at input { width: auto; height: 36px; margin: 0; padding: 0 10px; font-size: 15px; color-scheme: dark; }
+.rule-days { display: flex; gap: 4px; }
+.rule-days[hidden] { display: none; }
+.day { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--hair); background: none; color: var(--mute); font-size: 12px; cursor: pointer; }
+.day.on { border-color: var(--lens); color: var(--lens); box-shadow: inset 0 0 8px -2px var(--lens); }
+.chip-at { margin-inline-start: 6px; font-size: 11px; color: var(--lens); font-variant-numeric: tabular-nums; }
 .link.danger { color: var(--bad); }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 6px 0 4px; }
 .stats div { background: var(--surface); border-radius: 14px; padding: 12px; }

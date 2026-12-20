@@ -8,12 +8,14 @@ Files in ~/.config/alfredo/:
                  "decision": "auto|allowed|denied|timeout", "by": "SAMSUNG SM-S731B" | null}
   usage.json    {"2026-12-20": {"turns": 4, "cost_usd": 0.31, "input": 51200, "output": 3100}}
   memory.md     plain lines, one fact each
-  rituals.json  [{"name": "Cluster health", "prompt": "Give me a one-paragraph cluster health check."}]
+  rituals.json  [{"name": "Cluster health", "prompt": "Give me a one-paragraph cluster health check.",
+                  "at": "08:00", "days": ["mon", "tue"]}]   "at"/"days" optional: a daily rule (schedule.py)
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 from collections import deque
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -114,11 +116,41 @@ class Records:
 
     def rituals(self) -> list[dict]:
         try:
-            return json.loads(self.rituals_file.read_text())
+            raw = json.loads(self.rituals_file.read_text())
         except (OSError, ValueError):
             return list(DEFAULT_RITUALS)
+        return clean_rituals(raw) if isinstance(raw, list) else list(DEFAULT_RITUALS)
 
     def set_rituals(self, items: list[dict]) -> None:
-        clean = [{"name": str(i["name"])[:40], "prompt": str(i["prompt"])[:2000]} for i in items if i.get("name") and i.get("prompt")]
-        _write_json(self.rituals_file, clean[:24])
+        _write_json(self.rituals_file, clean_rituals(items))
+
+    def rituals_mtime(self) -> float:
+        try:
+            return self.rituals_file.stat().st_mtime
+        except OSError:
+            return 0.0
+
+
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def clean_rituals(items: list) -> list[dict]:
+    """Quick buttons, each optionally a daily rule: {"name", "prompt", "at": "HH:MM", "days": ["mon", ...]}.
+    No "days" (or all seven) means every day. Anything malformed is dropped, not guessed at."""
+    out = []
+    for i in items:
+        if not isinstance(i, dict) or not str(i.get("name", "")).strip() or not str(i.get("prompt", "")).strip():
+            continue
+        r = {"name": str(i["name"]).strip()[:40], "prompt": str(i["prompt"]).strip()[:2000]}
+        at = str(i.get("at") or "").strip()
+        if len(at) == 4 and at[1] == ":":
+            at = "0" + at
+        if _HHMM.match(at):
+            r["at"] = at
+            days = [d for d in DAYS if d in {str(x).strip().lower()[:3] for x in (i.get("days") or [])}]
+            if days and len(days) < 7:
+                r["days"] = days
+        out.append(r)
+    return out[:24]
 

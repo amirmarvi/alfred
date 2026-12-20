@@ -225,21 +225,36 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     addAccount(st.error || "The sign-in didn't finish. Try again.");
   }
 
+  const DAYS = [["mon", "M"], ["tue", "T"], ["wed", "W"], ["thu", "T"], ["fri", "F"], ["sat", "S"], ["sun", "S"]];
   function rituals(list) {
-    const rows = list.map((r, i) => `
+    const rows = list.map((r, i) => {
+      const on = new Set(r.days && r.days.length ? r.days : DAYS.map(([d]) => d));
+      return `
       <li class="row ritual-edit">
         <input value="${esc(r.name)}" data-i="${i}" data-k="name" aria-label="Button label" placeholder="Button label">
         <textarea data-i="${i}" data-k="prompt" rows="2" dir="auto" aria-label="What Alfred should do" placeholder="What Alfred should do">${esc(r.prompt)}</textarea>
+        <div class="rule" data-i="${i}">
+          <label class="rule-at"><span>Daily at</span><input type="time" data-i="${i}" data-k="at" value="${esc(r.at || "")}" aria-label="Run by itself every day at"></label>
+          <span class="rule-days" ${r.at ? "" : "hidden"}>${DAYS.map(([d, l]) => `<button type="button" class="day${on.has(d) ? " on" : ""}" data-day="${d}" aria-pressed="${on.has(d)}" aria-label="${d}">${l}</button>`).join("")}</span>
+        </div>
         <button class="link danger" data-del="${i}" type="button">Remove</button>
-      </li>`).join("");
+      </li>`;
+    }).join("");
     open("Quick buttons", `
-      <p class="hint">Each button sends its request to Alfred with one tap.</p>
+      <p class="hint">Each button sends its request to Alfred with one tap. Give it a time and it also runs by itself on those days, read-only, and the answer comes to your phone. These belong to this computer only.</p>
       <ul class="rows">${rows}</ul>
       <div class="panel-actions"><button class="btn ghost" id="rit-add" type="button">Add a button</button><button class="btn solid" id="rit-save" type="button">Save buttons</button></div>`);
-    const read = () => list.map((r, i) => ({
-      name: body.querySelector(`[data-i="${i}"][data-k="name"]`)?.value ?? r.name,
-      prompt: body.querySelector(`[data-i="${i}"][data-k="prompt"]`)?.value ?? r.prompt,
-    }));
+    const read = () => list.map((r, i) => {
+      const at = body.querySelector(`[data-i="${i}"][data-k="at"]`)?.value ?? r.at ?? "";
+      const days = [...body.querySelectorAll(`.rule[data-i="${i}"] .day.on`)].map((b) => b.dataset.day);
+      return {
+        name: body.querySelector(`[data-i="${i}"][data-k="name"]`)?.value ?? r.name,
+        prompt: body.querySelector(`[data-i="${i}"][data-k="prompt"]`)?.value ?? r.prompt,
+        ...(at ? { at, days: days.length ? days : DAYS.map(([d]) => d) } : {}),
+      };
+    });
+    body.querySelectorAll(".day").forEach((b) => (b.onclick = () => { b.classList.toggle("on"); b.setAttribute("aria-pressed", b.classList.contains("on")); }));
+    body.querySelectorAll('[data-k="at"]').forEach((t) => (t.oninput = () => { t.closest(".rule").querySelector(".rule-days").hidden = !t.value; }));
     body.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { const cur = read(); cur.splice(+b.dataset.del, 1); rituals(cur); }));
     $("rit-add").onclick = () => rituals([...read(), { name: "", prompt: "" }]);
     $("rit-save").onclick = async () => {

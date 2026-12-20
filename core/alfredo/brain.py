@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -78,6 +79,13 @@ Files {user} sends you from the phone arrive in {uploads}. Read them with the Re
 To give {user} a file (a PDF you made, an image, an export, a log), call the send_to_phone tool with
 its absolute path. It appears in the app as a card they tap to save and open it on the phone. Do this
 whenever they ask for a file or you've made one for them; a path on this computer is no use on a phone.
+
+Daily rules: the quick buttons live in {rules} (JSON list) and belong to this computer only; other
+computers keep their own. A button with "at" runs by itself every day at that local time:
+{{"name": "Cluster report", "prompt": "what to do", "at": "08:00", "days": ["mon","tue","wed","thu","fri"]}}
+("days" optional, omit for every day). When {user} asks for something daily or at a fixed time, add or
+change a rule there with Edit or Write (no approval needed), then confirm the time and days in one line.
+Scheduled runs are read-only: they can look, write files only into {reports}, and send them with send_to_phone.
 """
 
 MAX_SEND = 200 * 1024 * 1024
@@ -172,8 +180,10 @@ class Butler:
         self.state_file = home / "state.json"
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
-        self.queue: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[str, str | None, dict | None]] = asyncio.Queue()
         self.busy = False
+        self.rule: dict | None = None  # the daily rule this turn is running for, if any (read-only turn)
+        self.reports = Path(tempfile.gettempdir()) / "alfredo-reports"  # where scheduled runs may write
         self.client: ClaudeSDKClient | None = None
         self.session_id: str | None = None
         self._worker: asyncio.Task | None = None
@@ -211,7 +221,7 @@ class Butler:
         self._mem_seen = self.records.memory_mtime()
         return PERSONA.format(user=self.user.title(), host=os.uname().nodename, machine="Mac" if sys.platform == "darwin" else "Linux PC", workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
-                              uploads=self.uploads)
+                              uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports)
 
     async def alert(self, level: str, text: str, kind: str = "watch") -> None:
         """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
@@ -266,7 +276,11 @@ class Butler:
 
     # ---- talking ----
     async def say(self, text: str, cid: str | None) -> None:
-        await self.queue.put((text, cid))
+        await self.queue.put((text, cid, None))
+
+    async def run_rule(self, rule: dict) -> None:
+        """A daily rule's time has come: queue it like a request, but as a read-only turn."""
+        await self.queue.put((rule["prompt"], None, rule))
 
     async def interrupt(self) -> None:
         if self.client and self.busy:
@@ -291,17 +305,23 @@ class Butler:
 
     async def _run(self) -> None:
         while True:
-            text, cid = await self.queue.get()
+            text, cid, rule = await self.queue.get()
+            shown = {"type": "user", "text": text, **({"rule": rule["name"], "at": rule["at"]} if rule else {})}
             if self.records.over_cap():
-                await self._emit({"type": "user", "text": text})
+                await self._emit(shown)
                 await self._emit({"type": "error", "message": f"Today's spending cap of ${self.records.daily_cap:.2f} is reached. Raise ALFREDO_DAILY_USD to keep going."})
                 await self._emit({"type": "turn_end", "text": "", "cid": cid}, keep=False)
                 continue
-            self.busy = True
-            await self._emit({"type": "user", "text": text})
+            self.busy, self.rule = True, rule
+            await self._emit(shown)
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
             final = ""
             prompt = text
+            if rule:
+                self.reports.mkdir(mode=0o700, exist_ok=True)
+                prompt = (f"(Daily rule \"{rule['name']}\", running by itself at {rule['at']}. Nobody is watching, so this "
+                          f"run is read-only: look and report; write files only into {self.reports} and send them "
+                          f"with send_to_phone. Keep the reply short, it arrives as a notification.)\n\n{text}")
             if self.records.memory_mtime() != self._mem_seen:
                 self._mem_seen = self.records.memory_mtime()
                 prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{text}"
@@ -314,8 +334,8 @@ class Butler:
             except Exception as exc:  # report, keep serving
                 await self._emit({"type": "error", "message": f"Something broke on the computer: {exc}"})
             finally:
-                self.busy = False
-                await self._emit({"type": "turn_end", "text": final, "cid": cid}, keep=False)
+                self.busy, self.rule = False, None
+                await self._emit({"type": "turn_end", "text": final, "cid": cid, **({"rule": rule["name"]} if rule else {})}, keep=False)
                 self._save()
 
     async def _on_message(self, msg: Any) -> str | None:
@@ -436,7 +456,15 @@ class Butler:
         if name == "Bash" and is_read_only_command(data.get("command", "")):
             self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
-        if name in ("Edit", "Write", "MultiEdit") and Path(str(data.get("file_path", ""))).resolve() == self.records.memory_file.resolve():
+        target = Path(str(data.get("file_path", ""))).resolve() if name in ("Edit", "Write", "MultiEdit") else None
+        if self.rule:  # a daily rule running unattended: read-only, whatever the access setting
+            if name == "Write" and target and target.is_relative_to(self.reports.resolve()):
+                self.records.audit(name, summary, "auto", "auto", f"rule: {self.rule['name']}")
+                return PermissionResultAllow()
+            self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
+            return PermissionResultDeny(message=f"This is the scheduled rule \"{self.rule['name']}\": read-only, nobody is watching. "
+                                                f"Don't retry; say in the report what would need {self.user.title()}'s go-ahead.")
+        if target and target in (self.records.memory_file.resolve(), self.records.rituals_file.resolve()):
             self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
         risk, context = await asyncio.to_thread(assess, name, data)

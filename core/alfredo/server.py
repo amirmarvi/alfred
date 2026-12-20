@@ -24,6 +24,7 @@ from .login import Login
 from .usage import Usage
 from .accounts import label as account_label
 from .records import Records
+from .schedule import Scheduler
 from .watch import Watchdog, projects
 
 HOME = Path(os.environ.get("ALFREDO_HOME", Path.home() / ".config" / "alfredo"))
@@ -64,16 +65,19 @@ login = Login(butler.accounts)
 usage = Usage(butler.accounts)
 USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
+scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await butler.start()
     task = asyncio.create_task(watchdog.run())
+    rules = asyncio.create_task(scheduler.loop())
     gate = asyncio.create_task(_gate_loop())
     watch_usage = asyncio.create_task(_usage_loop())
     yield
     watch_usage.cancel()
+    rules.cancel()
     gate.cancel()
     task.cancel()
     login.cancel()
