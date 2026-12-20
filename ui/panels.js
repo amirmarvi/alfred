@@ -164,32 +164,6 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     lastView = view;
     if (accountsOpen && !drawer.hidden && $("acc-add")) drawAccounts(view);
   }
-  // Computers (phone): every computer this phone is paired with; one tap moves to another.
-  function computers({ list, current, use, add, rename, remove }) {
-    accountsOpen = false;
-    open("Computers", `
-      <p class="hint">This phone talks to one computer at a time and hears from all of them: approvals and alerts from every one arrive as notifications.</p>
-      <ul class="accts">${list.map((c) => `
-      <li class="acct ${c.id === current ? "in-use" : ""}">
-        <div class="acct-head">
-          <div><input class="pc-name" data-rename="${esc(c.id)}" value="${esc(c.name)}" aria-label="Name" maxlength="40" dir="auto">
-            <div class="how" dir="ltr">${esc(c.server)}${c.token ? "" : " · not paired"}</div></div>
-          <div class="acct-actions">
-            ${c.id === current ? `<small class="pill">in use</small>` : `<button class="link" data-pc-use="${esc(c.id)}" type="button">Use this</button>`}
-            <button class="link danger" data-pc-remove="${esc(c.id)}" type="button">Remove</button>
-          </div>
-        </div>
-      </li>`).join("")}</ul>
-      <div class="panel-actions"><button class="btn solid" id="pc-add" type="button">Add a computer</button></div>`);
-    $("pc-add").onclick = add;
-    body.querySelectorAll("[data-pc-use]").forEach((b) => (b.onclick = () => use(b.dataset.pcUse)));
-    body.querySelectorAll("[data-rename]").forEach((i) => (i.onchange = () => rename(i.dataset.rename, i.value)));
-    body.querySelectorAll("[data-pc-remove]").forEach((b) => (b.onclick = () => {
-      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
-      remove(b.dataset.pcRemove);
-    }));
-  }
-
   // Adding an account: name it, sign in on claude.ai with the link, paste the code back.
   let loginPoll = 0;
   const detail = async (res, fallback) => (await res.json().catch(() => ({}))).detail || fallback;
@@ -274,5 +248,8 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     };
   }
 
-  return { activity, projects, memory, devices, accounts, onUsage, computers, rituals, close };
+  // Another computer: forget what this one showed.
+  const reset = () => { lastView = null; accountsOpen = false; };
+
+  return { activity, projects, memory, devices, accounts, onUsage, rituals, close, reset };
 }
