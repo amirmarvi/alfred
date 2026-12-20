@@ -2,11 +2,21 @@ package app.alfredo;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -17,6 +27,8 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import android.widget.Toast;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -29,18 +41,27 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Alfredo's phone body: the shared interface in a WebView, plus the parts only a
+ * Alfred's phone body: the shared interface in a WebView, plus the parts only a
  * phone has: on-device speech recognition, a voice, and a buzz in the hand.
  *
  * The interface is served from http://alfredo.local/ out of the APK's assets
  * (intercepted, never touches the network), so ES modules load and calls to the
  * PC over the VPN are plain same-scheme HTTP.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SensorEventListener {
+    static volatile boolean visible;
+    private static final int NOTIFY_REQUEST = 8;
+    private boolean pageReady, listenOnLoad;
+    private long lastShake;
     private static final String HOST = "alfredo.local";
     private static final int MIC_REQUEST = 7;
 
@@ -58,9 +79,12 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         web.setBackgroundColor(0);
-        setContentView(web);
-        // keep the page clear of the status bar, the gesture bar and the keyboard
-        web.setOnApplyWindowInsetsListener((v, insets) -> {
+        // WebView ignores its own padding, so a frame around it takes the insets:
+        // the page then shrinks to the space above the keyboard and below the status bar.
+        FrameLayout root = new FrameLayout(this);
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
             v.setPadding(i.left, i.top, i.right, i.bottom);
             return WindowInsets.CONSUMED;
@@ -90,11 +114,21 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+                if (listenOnLoad) { listenOnLoad = false; view.postDelayed(() -> js("window.__alfredo.listenNow()"), 700); }
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 return !HOST.equals(req.getUrl().getHost()); // never wander off to other sites
             }
         });
+        listenOnLoad = getIntent().getBooleanExtra("listen", false);
         web.loadUrl("http://" + HOST + "/index.html");
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
+        AlfredoService.start(this);
 
         tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -104,6 +138,46 @@ public class MainActivity extends Activity {
         });
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getBooleanExtra("listen", false)) {
+            if (pageReady) js("window.__alfredo.listenNow()"); else listenOnLoad = true;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        SensorManager sm = getSystemService(SensorManager.class);
+        Sensor acc = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+        if (acc != null) sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    @Override
+    protected void onPause() {
+        visible = false;
+        SensorManager sm = getSystemService(SensorManager.class);
+        if (sm != null) sm.unregisterListener(this);
+        super.onPause();
+    }
+
+    // Shake to stop: a firm shake (two jolts within half a second) silences and interrupts Alfred.
+    private long firstJolt;
+    @Override
+    public void onSensorChanged(SensorEvent e) {
+        float g = (float) Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+        if (g < 17f) return;
+        long now = System.currentTimeMillis();
+        if (now - firstJolt > 500) { firstJolt = now; return; }
+        if (now - lastShake < 2000) return;
+        lastShake = now; firstJolt = 0;
+        if (tts != null) tts.stop();
+        js("window.__alfredo.shake()");
+    }
+    @Override public void onAccuracyChanged(Sensor s, int a) {}
+
     private static String mime(String path) {
         if (path.endsWith(".html")) return "text/html";
         if (path.endsWith(".js")) return "text/javascript";
@@ -111,6 +185,16 @@ public class MainActivity extends Activity {
         if (path.endsWith(".svg")) return "image/svg+xml";
         if (path.endsWith(".woff2")) return "font/woff2";
         return "application/octet-stream";
+    }
+
+    private final Map<String, Uri> saved = new HashMap<>();
+
+    private void fileDone(String id, String result) { js("window.__alfredo.fileDone('" + id + "','" + result + "')"); }
+
+    private void open(Uri uri, String mime) {
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(i); }
+        catch (ActivityNotFoundException e) { Toast.makeText(this, "Saved to Downloads/Alfred. No app here opens this kind of file.", Toast.LENGTH_LONG).show(); }
     }
 
     private void js(String code) {
@@ -146,9 +230,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-        if (code != MIC_REQUEST) return;
+        if (code != MIC_REQUEST) return; // the notification answer needs no follow-up
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) listen(pendingLang);
-        else voice("error", JSONObject.quote("Alfredo needs the microphone to hear you. Allow it in Settings, or type instead."));
+        else voice("error", JSONObject.quote("Alfred needs the microphone to hear you. Allow it in Settings, or type instead."));
         pendingLang = null;
     }
 
@@ -180,7 +264,10 @@ public class MainActivity extends Activity {
     // ---- the bridge the page talks to ----
     private class Bridge {
         @JavascriptInterface public String getConfig() { return prefs.getString("config", "{}"); }
-        @JavascriptInterface public void setConfig(String json) { prefs.edit().putString("config", json).apply(); }
+        @JavascriptInterface public void setConfig(String json) {
+            prefs.edit().putString("config", json).commit();
+            AlfredoService.start(MainActivity.this);
+        }
         @JavascriptInterface public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
         @JavascriptInterface public void startListening(String lang) { runOnUiThread(() -> listen(lang)); }
         @JavascriptInterface public void stopListening() { runOnUiThread(() -> { if (recognizer != null) recognizer.stopListening(); }); }
@@ -193,6 +280,51 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void stopSpeaking() { tts.stop(); js("window.__alfredo.tts('end')"); }
+
+        // A file Alfred sent: fetch it from the computer with this phone's token, save it to
+        // Downloads/Alfred (MediaStore, no storage permission needed) and open it.
+        @JavascriptInterface public void download(String id, String name, String mime) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{12,32}")) return;
+            Uri done = saved.get(id);
+            if (done != null) { runOnUiThread(() -> open(done, mime)); fileDone(id, "ok"); return; }
+            new Thread(() -> {
+                String result = "failed";
+                Uri uri = null;
+                ContentResolver cr = getContentResolver();
+                try {
+                    JSONObject c = AlfredoService.config(MainActivity.this);
+                    HttpURLConnection con = (HttpURLConnection) new URL(c.optString("server", "").replaceAll("/$", "") + "/api/files/" + id).openConnection();
+                    con.setConnectTimeout(8000);
+                    con.setReadTimeout(60000);
+                    con.setRequestProperty("Authorization", "Bearer " + c.optString("token", ""));
+                    int code = con.getResponseCode();
+                    if (code == 404) { result = "gone"; throw new IOException("gone"); }
+                    if (code >= 400) throw new IOException("HTTP " + code);
+                    String type = mime == null || mime.isEmpty() ? con.getContentType() : mime;
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, name.replaceAll("[/\\\\:*?\"<>|]", "_"));
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, type);
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Alfred");
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                    if (uri == null) throw new IOException("no space in Downloads");
+                    try (InputStream in = con.getInputStream(); OutputStream out = cr.openOutputStream(uri)) {
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                    }
+                    v.clear();
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    cr.update(uri, v, null, null);
+                    saved.put(id, uri);
+                    result = "ok";
+                    final Uri u = uri;
+                    runOnUiThread(() -> open(u, type));
+                } catch (Exception e) {
+                    if (uri != null) try { cr.delete(uri, null, null); } catch (Exception ignored) { }
+                }
+                fileDone(id, result);
+            }).start();
+        }
 
         @JavascriptInterface public void vibrate(int ms) {
             Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);

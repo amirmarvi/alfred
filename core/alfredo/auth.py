@@ -1,4 +1,4 @@
-"""Who may talk to Alfredo: device tokens and one-time pairing codes.
+"""Who may talk to Alfred: device tokens and one-time pairing codes.
 
 Only SHA-256 digests of tokens are stored. The computer's own window gets a
 token from a 0600 file; a phone gets one by redeeming a six-digit code that the
@@ -58,10 +58,24 @@ class Auth:
     def check(self, token: str | None) -> dict | None:
         if not token:
             return None
-        dev = self.devices.get(_digest(token))
+        digest = _digest(token)
+        dev = self.devices.get(digest)
         if dev:
             dev["seen"] = int(time.time())
+            dev["id"] = digest[:12]
         return dev
+
+    def revoke(self, device_id: str) -> bool:
+        with self._lock:
+            for digest, dev in list(self.devices.items()):
+                if digest.startswith(device_id) and len(device_id) >= 12 and dev.get("kind") != "desktop":
+                    del self.devices[digest]
+                    self._save()
+                    return True
+        return False
+
+    def listing(self) -> list[dict]:
+        return [{"id": d[:12], "name": v["name"], "kind": v["kind"], "paired": v["paired"], "seen": v.get("seen")} for d, v in self.devices.items()]
 
     def new_code(self) -> str:
         with self._lock:

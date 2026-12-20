@@ -1,0 +1,4 @@
+<resources>
+    <string name="widget_desc">Tap the drop and Alfred is listening.</string>
+    <string name="tile_label">Talk to Alfred</string>
+</resources>

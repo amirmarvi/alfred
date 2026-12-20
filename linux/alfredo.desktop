@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Alfredo
+Name=Alfred
 Comment=Your butler from the next century
 Exec=%h/projects/myjarvis/linux/alfredo-window
 Icon=alfredo
-StartupWMClass=Alfredo
+StartupWMClass=Alfred
 Categories=Utility;

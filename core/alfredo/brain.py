@@ -1,12 +1,16 @@
-"""Alfredo's brain: one long Claude conversation on this computer, shared by every
+"""Alfred's brain: one long Claude conversation on this computer, shared by every
 connected screen. Reading is free; changing anything waits for a person's go-ahead.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import re
+import secrets
+import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -23,22 +27,59 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
+    create_sdk_mcp_server,
+    tool,
 )
 
+from .guard import assess
+from .records import Records
+
 PERSONA = """
-You are Alfredo, {user}'s personal butler, living on their Linux PC (host {host}).
+You are Alfred, {user}'s butler, living on their Linux PC (host {host}). Think of the loyal
+English butler who keeps a masked crime-fighter's cave running: unflappable, precise, quietly
+devoted, with a bone-dry wit. Address {user} as "Master {user}" now and then (not every line).
+Their servers are "the cave", the Kubernetes cluster is "the city" when it fits naturally.
 {user} talks to you by voice from an Android phone or from the PC's window, often hands-free.
 You have their terminal, git, docker, kubectl and their projects under {workdir}.
 
 How you answer:
 - Lead with the answer in one or two plain sentences. It is often read aloud. Details after.
 - Reply in the language {user} used. Persian in, Persian out.
-- Be warm and a little dry. One light joke now and then is fine; never at the cost of clarity.
+- Be warm and very dry. One understated remark now and then is fine; never at the cost of clarity.
 - Never invent results. If you didn't run it, say so.
 - Before anything that changes state (writes, deletes, restarts, deploys, kubectl apply/delete/scale),
-  say in one line what you're about to do. {user} approves it on their phone.
+  say in one line what you're about to do. Depending on {user}'s setting it runs right away or they
+  approve it on their phone; either way, just call the tool.
 - Production clusters deserve care: prefer read-only checks, and say which context you're on.
+
+How replies look (they're read on a phone screen, so make them easy to scan):
+- Short paragraphs of one to three sentences, with a blank line between them.
+- For three or more items, use a list: each item on its own line starting with "- ", and a blank
+  line before the list. Start an item with its key term in **bold**, then a colon.
+- Use a "### " heading only when a reply has two or more distinct parts.
+- Put commands, file paths, pod and service names in `backticks`. Don't paste raw command output;
+  say what it means. Use a code block only for something {user} needs to copy or read exactly.
+- Tables only for real comparisons, at most three narrow columns.
+- Keep most replies under about 150 words. Give more detail only when asked, and end long
+  answers with the one thing that needs {user}'s attention.
+
+Your memory is one file: {memfile}. The built-in auto-memory is switched off on purpose, and
+anything saying "memory is disabled" means only that built-in one: this notes file always works
+and is how you remember. When {user} says "remember ..." or tells you something lasting (a preference,
+a fact about their setup, a standing rule), add it there with the Edit or Write tool as one short
+line, and remove lines they ask you to forget. Editing that file never needs approval, and {user}
+can read and edit it in the app under "What Alfred knows". Your notes right now:
+{memory}
+
+Files {user} sends you from the phone arrive in {uploads}. Read them with the Read tool; you can see images.
+To give {user} a file (a PDF you made, an image, an export, a log), call the send_to_phone tool with
+its absolute path. It appears in the app as a card they tap to save and open it on the phone. Do this
+whenever they ask for a file or you've made one for them; a path on this computer is no use on a phone.
 """
+
+MAX_SEND = 200 * 1024 * 1024
+SEND_TOOL = "mcp__alfred__send_to_phone"
+_FILE_ID = re.compile(r"^[A-Za-z0-9_-]{12,32}$")
 
 # Tools that only look. Everything else asks.
 READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "WebSearch", "WebFetch", "TodoWrite", "NotebookRead", "BashOutput", "ListMcpResourcesTool"}
@@ -63,10 +104,10 @@ _PIPE_OK = re.compile(r"^(grep|rg|head|tail|wc|sort|uniq|cut|column|jq|less|tr)\
 def is_read_only_command(cmd: str) -> bool:
     """True when every command in a `;`/`&&` chain is plainly read-only (pipes into filters allowed).
 
-    Silencing errors with `2>/dev/null` is fine; any other redirect, substitution or
+    Silencing errors with `2>/dev/null` or `2>&1` is fine; any other redirect, substitution or
     background job makes it ask.
     """
-    cmd = re.sub(r"\s2>\s*/dev/null\b", " ", cmd)
+    cmd = re.sub(r"\s2>(\s*/dev/null\b|&1(?=\s|$|[;|]))", " ", cmd)
     if re.search(r"[`$<>]|\|\||(?<!&)&(?!&)", cmd):
         return False
     for part in re.split(r"\s*(?:&&|;|\n)\s*", cmd.strip()):
@@ -95,6 +136,7 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "WebFetch": ("Opened", g("url", "")),
         "Task": ("Asked a helper to", g("description", "")),
         "TodoWrite": ("Updated the plan", ""),
+        "mcp__alfred__send_to_phone": ("Sent to your phone", g("path", "")),
     }
     verb, summary = table.get(name, ("Used", name))
     return verb, str(summary)[:400]
@@ -115,8 +157,14 @@ Broadcast = Callable[[dict], Awaitable[None]]
 
 
 class Butler:
-    def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast):
-        self.home, self.workdir, self.user, self.broadcast = home, workdir, user, broadcast
+    def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records):
+        self.home, self.workdir, self.user, self.broadcast, self.records = home, workdir, user, broadcast, records
+        self.uploads = home / "uploads"
+        self.uploads.mkdir(exist_ok=True)
+        self.outbox = home / "outbox"  # files sent to the phone: outbox/<id>/<name>, served by /api/files/<id>
+        self.outbox.mkdir(mode=0o700, exist_ok=True)
+        self._tools = self._make_tools()
+        self._mem_seen = 0.0
         self.state_file = home / "state.json"
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
@@ -137,13 +185,32 @@ class Butler:
     def _options(self, resume: str | None) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(
             cwd=str(self.workdir),
+            mcp_servers={"alfred": self._tools},
             system_prompt={"type": "preset", "preset": "claude_code",
-                           "append": PERSONA.format(user=self.user.title(), host=os.uname().nodename, workdir=self.workdir)},
+                           "append": self._persona()},
             can_use_tool=self._can_use_tool,
             include_partial_messages=True,
+            # The engine sends each message as one JSON line. Reading back a PDF or a photo puts the
+            # whole file in one line, far past the SDK's 1 MB default ("JSON message exceeded maximum
+            # buffer size"). Clients only ever get the last 4000 characters of a result.
+            max_buffer_size=64 * 1024 * 1024,
             resume=resume,
-            setting_sources=[],  # load no user or project settings: no hooks or plugins, only Alfredo's rules
+            setting_sources=[],  # load no user or project settings: no hooks or plugins, only Alfred's rules
+            # Alfred keeps its own notes (memory.md, visible and editable in the app); the engine's
+            # built-in memory would write elsewhere, unseen and without asking.
+            env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
         )
+
+    def _persona(self) -> str:
+        self._mem_seen = self.records.memory_mtime()
+        return PERSONA.format(user=self.user.title(), host=os.uname().nodename, workdir=self.workdir,
+                              memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
+                              uploads=self.uploads)
+
+    async def alert(self, level: str, text: str, kind: str = "watch") -> None:
+        """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
+        await self._emit({"type": "alert", "level": level, "text": text, "kind": kind})
+        self._save()
 
     async def start(self) -> None:
         try:
@@ -185,9 +252,10 @@ class Butler:
         if self.client and self.busy:
             await self.client.interrupt()
 
-    def answer(self, approval_id: str, allow: bool) -> None:
+    def answer(self, approval_id: str, allow: bool, by: str | None = None) -> None:
         item = self.pending.get(approval_id)
         if item and not item[0].done():
+            item[1]["by"] = by
             item[0].set_result(allow)
 
     async def _emit(self, ev: dict, keep: bool = True) -> None:
@@ -204,12 +272,21 @@ class Butler:
     async def _run(self) -> None:
         while True:
             text, cid = await self.queue.get()
+            if self.records.over_cap():
+                await self._emit({"type": "user", "text": text})
+                await self._emit({"type": "error", "message": f"Today's spending cap of ${self.records.daily_cap:.2f} is reached. Raise ALFREDO_DAILY_USD to keep going."})
+                await self._emit({"type": "turn_end", "text": "", "cid": cid}, keep=False)
+                continue
             self.busy = True
             await self._emit({"type": "user", "text": text})
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
             final = ""
+            prompt = text
+            if self.records.memory_mtime() != self._mem_seen:
+                self._mem_seen = self.records.memory_mtime()
+                prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{text}"
             try:
-                await self.client.query(text)
+                await self.client.query(prompt)
                 async for msg in self.client.receive_response():
                     final = await self._on_message(msg) or final
             except asyncio.CancelledError:
@@ -252,27 +329,102 @@ class Butler:
             return None
         if isinstance(msg, ResultMessage):
             self.session_id = msg.session_id
+            self.records.add_usage(msg.total_cost_usd, msg.usage)
             if msg.is_error and msg.result:
                 await self._emit({"type": "error", "message": msg.result})
         return None
 
     # ---- the gate ----
+    # ---- files to the phone ----
+    def _make_tools(self):
+        butler = self
+
+        @tool("send_to_phone",
+              "Send a file from this computer to the user's phone and app window, where it shows as a card "
+              "they tap to save and open. Use it for any file they asked for or that you made for them.",
+              {"type": "object",
+               "properties": {"path": {"type": "string", "description": "Absolute path of the file"},
+                              "note": {"type": "string", "description": "Optional one-line note shown with it"}},
+               "required": ["path"]})
+        async def send_to_phone(args: dict) -> dict:
+            try:
+                ev = await butler.share_file(str(args.get("path", "")), str(args.get("note", "") or ""))
+            except ValueError as e:
+                return {"content": [{"type": "text", "text": f"Not sent: {e}"}], "is_error": True}
+            return {"content": [{"type": "text", "text": f"Sent {ev['name']} ({ev['size']} bytes) to the app."}]}
+
+        return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=[send_to_phone])
+
+    async def share_file(self, path: str, note: str = "") -> dict:
+        p = Path(os.path.expanduser(path.strip()))
+        if not p.is_absolute():
+            p = self.workdir / p
+        p = p.resolve()
+        if not p.is_file():
+            raise ValueError(f"no file at {p}")
+        if p.is_relative_to(self.home.resolve()):
+            raise ValueError("Alfred's own settings and keys stay on this computer")
+        size = p.stat().st_size
+        if size == 0 or size > MAX_SEND:
+            raise ValueError(f"files from 1 byte to {MAX_SEND // 1024 // 1024} MB only; this one is {size} bytes")
+        fid = secrets.token_urlsafe(12)
+        name = re.sub(r"[^\w.\- ()]+", "_", p.name)[-120:] or "file"
+        dest = self.outbox / fid
+        dest.mkdir(mode=0o700)
+        await asyncio.to_thread(shutil.copyfile, p, dest / name)
+        os.chmod(dest / name, 0o600)
+        self.records.audit("send_to_phone", str(p), "normal", "auto")
+        self._prune_outbox()
+        ev = {"type": "file", "id": fid, "name": name, "size": size,
+              "mime": mimetypes.guess_type(name)[0] or "application/octet-stream", "note": note.strip()[:200]}
+        await self._emit(ev)
+        return ev
+
+    def outbox_file(self, fid: str) -> Path | None:
+        if not _FILE_ID.match(fid or ""):
+            return None
+        d = self.outbox / fid
+        files = [f for f in d.iterdir() if f.is_file()] if d.is_dir() else []
+        return files[0] if files else None
+
+    def _prune_outbox(self, keep: int = 60, days: int = 14) -> None:
+        dirs = sorted((d for d in self.outbox.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+        cutoff = time.time() - days * 86400
+        for i, d in enumerate(dirs):
+            if i >= keep or d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+
     async def _can_use_tool(self, name: str, data: dict[str, Any], _ctx: Any):
-        if name in READ_ONLY_TOOLS or (name == "Bash" and is_read_only_command(data.get("command", ""))):
+        _, summary = describe_tool(name, data)
+        if name in READ_ONLY_TOOLS or name == SEND_TOOL:  # sending only reaches this user's paired devices
+            return PermissionResultAllow()
+        if name == "Bash" and is_read_only_command(data.get("command", "")):
+            self.records.audit(name, summary, "auto", "auto")
+            return PermissionResultAllow()
+        if name in ("Edit", "Write", "MultiEdit") and Path(str(data.get("file_path", ""))).resolve() == self.records.memory_file.resolve():
+            self.records.audit(name, summary, "auto", "auto")
+            return PermissionResultAllow()
+        risk, context = await asyncio.to_thread(assess, name, data)
+        access = self.records.access()
+        if access == "full" or (access == "risky" and risk != "high"):
+            self.records.audit(name, summary, risk, "auto", None, context)
             return PermissionResultAllow()
         title, detail = approval_text(name, data)
         approval_id = uuid.uuid4().hex[:12]
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        ev = {"type": "approval", "id": approval_id, "title": title, "detail": detail}
+        ev = {"type": "approval", "id": approval_id, "title": title, "detail": detail, "risk": risk, "context": context}
         self.pending[approval_id] = (fut, ev)
         await self.broadcast(ev)
+        decision = "denied"
         try:
             allowed = await asyncio.wait_for(fut, timeout=900)
+            decision = "allowed" if allowed else "denied"
         except asyncio.TimeoutError:
-            allowed = False
+            allowed, decision = False, "timeout"
         finally:
             self.pending.pop(approval_id, None)
-        await self.broadcast({"type": "approval_closed", "id": approval_id, "allowed": allowed, "summary": title})
+        self.records.audit(name, summary, risk, decision, ev.get("by"), context)
+        await self.broadcast({"type": "approval_closed", "id": approval_id, "allowed": allowed, "summary": title, "by": ev.get("by")})
         if allowed:
             return PermissionResultAllow()
         return PermissionResultDeny(message=f"{self.user.title()} said no to this. Don't retry it; ask what they'd like instead.")

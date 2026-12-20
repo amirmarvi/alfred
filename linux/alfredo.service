@@ -1,5 +1,5 @@
 [Unit]
-Description=Alfredo core (Claude, your butler)
+Description=Alfred core (Claude, your butler)
 After=network-online.target
 
 [Service]

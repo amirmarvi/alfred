@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Alfredo for this user: the core as a service that starts at login, and the app in the launcher.
+# Installs Alfred for this user: the core as a service that starts at login, and the app in the launcher.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/core"
@@ -11,4 +11,4 @@ sed "s#%h/projects/myjarvis#$ROOT#g" "$ROOT/linux/alfredo.desktop" > ~/.local/sh
 cp "$ROOT/ui/icon.svg" ~/.local/share/icons/hicolor/scalable/apps/alfredo.svg
 systemctl --user daemon-reload
 systemctl --user enable --now alfredo.service
-echo "Alfredo is running on port 47900. Open it from your app launcher, or run: $ROOT/linux/alfredo-window"
+echo "Alfred is running on port 47900. Open it from your app launcher, or run: $ROOT/linux/alfredo-window"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Opens Alfredo in its own app window (no tabs, no address bar), already signed in.
+# Opens Alfred in its own app window (no tabs, no address bar), already signed in.
 set -euo pipefail
 PORT="${ALFREDO_PORT:-47900}"
 TOKEN_FILE="$HOME/.config/alfredo/desktop.token"
 for _ in $(seq 30); do curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null && break; sleep 1; done
-[ -r "$TOKEN_FILE" ] || { notify-send "Alfredo" "Alfredo's core isn't running. Start it: systemctl --user start alfredo" 2>/dev/null; exit 1; }
+[ -r "$TOKEN_FILE" ] || { notify-send "Alfred" "Alfred's core isn't running. Start it: systemctl --user start alfredo" 2>/dev/null; exit 1; }
 BROWSER=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
 exec "$BROWSER" --app="http://127.0.0.1:$PORT/#t=$(cat "$TOKEN_FILE")" \
-  --user-data-dir="$HOME/.config/alfredo/window" --class=Alfredo --window-size=1280,860 \
+  --user-data-dir="$HOME/.config/alfredo/window" --class=Alfred --window-size=1280,860 \
   --no-first-run --no-default-browser-check >/dev/null 2>&1

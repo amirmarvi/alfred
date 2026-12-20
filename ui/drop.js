@@ -1,4 +1,4 @@
-// The Drop: a blob of liquid mercury that is Alfredo's face and its talk button.
+// The Drop: a blob of liquid mercury that is Alfred's face and its talk button.
 // A closed curve of N points on springs, drawn as polished chrome.
 // States: idle (breathes), listening (ripples with voice level), thinking (the
 // reflection swirls), speaking (pulses), attention (amber rim: needs approval).
@@ -19,6 +19,8 @@ export class Drop {
     this.press = 0;          // squish while pressed
     this.pressed = false;
     this.drag = null;        // {angle, pull}
+    this.health = "ok";
+    this._shiver = 0;
     this.onTap = onTap;
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this._bind();
@@ -28,6 +30,9 @@ export class Drop {
   }
 
   setState(s) { this.state = s; if (s !== "listening") this.levelTarget = 0; }
+  // How the world is: "ok" keeps the cool silver film; "warn" warms it; "bad" bruises it red
+  // and sends a slow shiver through the metal every few seconds.
+  setHealth(h) { this.health = h || "ok"; }
   setLevel(v) { this.levelTarget = Math.max(0, Math.min(1, v)); }
 
   // A jolt, for moments worth feeling: a message arriving, an approval granted.
@@ -101,6 +106,7 @@ export class Drop {
     this.level += (this.levelTarget - this.level) * Math.min(1, dt * 12);
     this.amber += ((this.state === "attention" ? 1 : 0) - this.amber) * Math.min(1, dt * 3);
     this.press += ((this.pressed ? 1 : 0) - this.press) * Math.min(1, dt * 14);
+    if (this.health === "bad" && !this.reduced && (this._shiver += dt) > 4.5) { this._shiver = 0; this.ripple(0.05); }
     const spin = this.state === "thinking" ? 2.4 : this.state === "speaking" ? 0.8 : 0.25;
     this.swirl += dt * spin * calm;
 
@@ -138,7 +144,7 @@ export class Drop {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.3;
-    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = true; // Alfred lives at night
 
     const pts = [];
     for (let i = 0; i < N; i++) {
@@ -170,9 +176,11 @@ export class Drop {
     const sw = Math.sin(this.swirl) * 0.35;
     const g = ctx.createLinearGradient(cx - R * sw, cy - R, cx + R * sw, cy + R);
     if (dark) {
-      g.addColorStop(0.00, "#F4F6FB"); g.addColorStop(0.30, "#9AA2B4");
-      g.addColorStop(0.47, "#2A2F3D"); g.addColorStop(0.53, "#11131A");
-      g.addColorStop(0.75, "#5D6577"); g.addColorStop(1.00, "#C8CEDA");
+      // obsidian: black glass with a gunmetal sheen, lit from above by the moon
+      // an energy core: deep glass with cold blue light caught at top and bottom
+      g.addColorStop(0.00, "#C8F4FF"); g.addColorStop(0.24, "#2F7FA3");
+      g.addColorStop(0.46, "#071C2B"); g.addColorStop(0.56, "#02080E");
+      g.addColorStop(0.80, "#0F4561"); g.addColorStop(1.00, "#62D3F2");
     } else {
       g.addColorStop(0.00, "#FFFFFF"); g.addColorStop(0.32, "#C4CAD6");
       g.addColorStop(0.48, "#4A5162"); g.addColorStop(0.54, "#262A36");
@@ -184,10 +192,12 @@ export class Drop {
     // thin-film iridescence near the rim: the only colour the metal has
     if (ctx.createConicGradient) {
       const cg = ctx.createConicGradient(this.swirl * 0.6, cx, cy);
-      const film = ["#9FE3D8", "#B9B4FF", "#F5B8D9", "#9FE3D8"];
+      const film = this.health === "bad" ? ["#FF8A7A", "#F5B8D9", "#FF6B5E", "#FF8A7A"]
+        : this.health === "warn" ? ["#F6D38B", "#B9B4FF", "#F5B8D9", "#F6D38B"]
+        : ["#4FD8FF", "#0B3D5C", "#9AEBFF", "#4FD8FF"]; // the HUD's own cyan
       film.forEach((col, k) => cg.addColorStop(k / (film.length - 1), col));
       ctx.globalCompositeOperation = "soft-light";
-      ctx.globalAlpha = 0.55 + this.level * 0.3;
+      ctx.globalAlpha = 0.45 + this.level * 0.35;
       ctx.fillStyle = cg;
       ctx.fill(path);
       ctx.globalCompositeOperation = "source-over";
@@ -197,17 +207,18 @@ export class Drop {
     // a window reflection: the bright highlight that makes it read as liquid
     const hx = cx - R * 0.38 + Math.cos(this.swirl) * R * 0.08, hy = cy - R * 0.45;
     const hl = ctx.createRadialGradient(hx, hy, 0, hx, hy, R * 0.55);
-    hl.addColorStop(0, "rgba(255,255,255,.95)"); hl.addColorStop(0.35, "rgba(255,255,255,.35)"); hl.addColorStop(1, "rgba(255,255,255,0)");
+    hl.addColorStop(0, "rgba(235,240,250,.78)"); hl.addColorStop(0.35, "rgba(235,240,250,.22)"); hl.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = hl;
     ctx.beginPath(); ctx.ellipse(hx, hy, R * 0.42, R * 0.22, -0.5, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
 
-    // rim: hairline edge; warms to amber when Alfredo needs a decision
+    // rim: hairline edge; warms to amber when Alfred needs a decision
     ctx.save();
     ctx.lineWidth = 1.25;
     const a = this.amber;
-    ctx.strokeStyle = a > 0.01 ? `rgba(232,163,61,${0.25 + 0.65 * a})` : (dark ? "rgba(255,255,255,.18)" : "rgba(28,31,43,.18)");
-    if (a > 0.01) { ctx.shadowColor = "rgba(232,163,61,.6)"; ctx.shadowBlur = 18 * a; ctx.lineWidth = 1.25 + 1.5 * a; }
+    ctx.strokeStyle = a > 0.01 ? `rgba(244,196,48,${0.25 + 0.65 * a})` : (dark ? `rgba(79,216,255,${0.35 + this.level * 0.5})` : "rgba(28,31,43,.18)");
+    if (a > 0.01) { ctx.shadowColor = "rgba(244,196,48,.7)"; ctx.shadowBlur = 18 * a; ctx.lineWidth = 1.25 + 1.5 * a; }
+    else if (dark) { ctx.shadowColor = "rgba(79,216,255,.8)"; ctx.shadowBlur = 10 + this.level * 24; }
     ctx.stroke(path);
     ctx.restore();
   }

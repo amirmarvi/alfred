@@ -1,11 +1,12 @@
 import { Drop } from "./drop.js";
+import { makePanels } from "./panels.js";
 
 const $ = (id) => document.getElementById(id);
 const native = window.AlfredoNative || null;           // present inside the Android app
 if (native) document.body.classList.add("is-native");
 const CID = Math.random().toString(36).slice(2, 10);    // this screen, so only it speaks its own answers
 
-// ---------- config: where Alfredo lives and our key to it ----------
+// ---------- config: where Alfred lives and our key to it ----------
 const cfg = loadConfig();
 function loadConfig() {
   let c = {};
@@ -15,6 +16,7 @@ function loadConfig() {
   if (!native) c.server = location.origin;
   c.lang = c.lang || "en-US";
   c.speak = c.speak !== false;
+  c.followup = c.followup !== false;
   return c;
 }
 function saveConfig() {
@@ -30,15 +32,29 @@ const drop = new Drop($("drop"), { onTap: () => toggleListening() });
 const haptic = (ms = 12) => { native ? native.vibrate(ms) : navigator.vibrate?.(ms); };
 
 // ---------- greeting and state line ----------
+const fa = () => cfg.lang.startsWith("fa");
 function greet(name) {
-  const h = new Date().getHours();
-  const part = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-  $("greeting").textContent = `${part}, ${name}.`;
+  const now = new Date(), h = now.getHours(), d = now.getDay();
+  const master = `Master ${name}`;
+  let line;
+  if (fa()) line = h < 5 ? `هنوز بیدارید، ارباب ${name}؟` : h < 12 ? `صبح بخیر، ارباب ${name}.` : h < 18 ? `عصر بخیر، ارباب ${name}.` : `شب بخیر، ارباب ${name}.`;
+  else {
+    const part = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+    const special = [
+      [now.getMonth() === 11 && now.getDate() === 21, `The longest night, ${master}. I've kept the lamps lit.`],
+      [h >= 23 || h < 5, `Still up, ${master}? The city can spare you for a few hours.`],
+      [d === 5, `Friday, ${master}. Perhaps nothing brave goes to production today.`],
+      [d === 1 && h < 12, `Monday, ${master}. The city stayed quiet in your absence.`],
+      [Math.random() < 0.1, `The cave is in order, ${master}.`],
+    ].find(([when]) => when);
+    line = special ? special[1] : `${part}, ${master}.`;
+  }
+  $("greeting").textContent = line;
 }
 greet("there");
 let busy = false, listening = false, speaking = false;
 const pendingApprovals = [];
-function setState(text) { $("state").textContent = text; }
+function setState(text) { $("state").textContent = (typeof tr === "function" ? tr(text) : text); }
 function refreshState() {
   if (pendingApprovals.length) { drop.setState("attention"); setState("Waiting for your go-ahead."); }
   else if (listening) { drop.setState("listening"); }
@@ -46,37 +62,92 @@ function refreshState() {
   else if (busy) { drop.setState("thinking"); setState("Working on it."); }
   else { drop.setState("idle"); setState(document.body.classList.contains("is-empty") ? "Tap the drop and say what you need." : "Tap the drop to talk."); }
   $("stop").hidden = !busy; $("send").hidden = busy;
+  document.body.classList.toggle("is-busy", busy || listening);
+  document.body.dataset.state = pendingApprovals.length ? "attention" : listening ? "listening" : speaking ? "speaking" : busy ? "thinking" : "idle";
 }
 
 // ---------- conversation rendering ----------
 const log = $("log");
-let current = null;     // the Alfredo message being streamed
+let current = null;     // the Alfred message being streamed
 const acts = new Map(); // tool id -> element
 
 function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+// Markdown, line by line: headings, bullet and numbered lists (nested by indent), tables,
+// code blocks, block quotes, bold, italic and inline code. Everything is escaped first.
+function inline(t) {
+  return t.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+    .replace(/(^|[\s(])_([^_\s][^_\n]*?)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+}
 function md(src) {
   const blocks = [];
-  let s = esc(src).replace(/```[^\n]*\n([\s\S]*?)(```|$)/g, (_, code) => { blocks.push(code); return `\u0000${blocks.length - 1}\u0000`; });
-  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  const text = esc(src).replace(/```[^\n]*\n([\s\S]*?)(```|$)/g, (_, code) => { blocks.push(code.replace(/\n$/, "")); return `\n\u0000${blocks.length - 1}\u0000\n`; });
+  const lines = text.split("\n");
   const out = [];
-  for (const para of s.split(/\n{2,}/)) {
-    const lines = para.split("\n");
-    if (lines.every((l) => /^\s*[-*] /.test(l))) out.push("<ul>" + lines.map((l) => `<li dir="auto">${l.replace(/^\s*[-*] /, "")}</li>`).join("") + "</ul>");
-    else if (lines.every((l) => /^\s*\d+[.)] /.test(l))) out.push("<ol>" + lines.map((l) => `<li dir="auto">${l.replace(/^\s*\d+[.)] /, "")}</li>`).join("") + "</ol>");
-    else if (/^\u0000\d+\u0000$/.test(para.trim())) out.push(para.trim());
-    else out.push(`<p dir="auto">${para.replace(/^#{1,4} /gm, "").replace(/\n/g, "<br>")}</p>`);
+  let para = [], list = null; // list: {type, items: [{depth, html}]}
+  const flushPara = () => { if (para.length) out.push(`<p dir="auto">${inline(para.join("<br>"))}</p>`); para = []; };
+  const flushList = () => {
+    if (!list) return;
+    const t = list.type;
+    let html = "", cur = -1;
+    for (const it of list.items) {
+      if (it.depth > cur) while (cur < it.depth) { html += `<${t}>`; cur++; } // nested list opens inside the open item
+      else { html += "</li>"; while (cur > it.depth) { html += `</${t}></li>`; cur--; } }
+      html += `<li dir="auto">${inline(it.html)}`;
+    }
+    html += "</li>"; while (cur > 0) { html += `</${t}></li>`; cur--; } html += `</${t}>`;
+    out.push(html); list = null;
+  };
+  const flush = () => { flushPara(); flushList(); };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    let m;
+    if (!l.trim()) { flush(); continue; }
+    if ((m = l.trim().match(/^\u0000(\d+)\u0000$/))) { flush(); out.push(`<pre dir="ltr"><code>${blocks[+m[1]]}</code></pre>`); continue; }
+    if (/^\s*\|.*\|\s*$/.test(l)) { // a table: this line and the ones after it
+      flush();
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; }
+      i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(cells);
+      const [head, ...rest] = body;
+      out.push(`<div class="table-wrap"><table><thead><tr>${head.map((c) => `<th dir="auto">${c}</th>`).join("")}</tr></thead><tbody>${rest.map((r) => `<tr>${r.map((c) => `<td dir="auto">${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if ((m = l.match(/^\s*(#{1,4})\s+(.*)$/))) { flush(); out.push(`<h4 dir="auto">${inline(m[2].replace(/\s*#+\s*$/, ""))}</h4>`); continue; }
+    if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(l)) { flush(); out.push("<hr>"); continue; }
+    if ((m = l.match(/^\s*&gt;\s?(.*)$/))) { flush(); out.push(`<blockquote dir="auto">${inline(m[1])}</blockquote>`); continue; }
+    if ((m = l.match(/^(\s*)([-*•]|\d+[.)])\s+(.*)$/))) {
+      flushPara();
+      const type = /\d/.test(m[2]) ? "ol" : "ul";
+      const depth = Math.min(2, Math.floor(m[1].replace(/\t/g, "  ").length / 2));
+      if (!list) list = { type, items: [] };
+      list.items.push({ depth: list.items.length ? depth : 0, html: m[3] });
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(l)) { list.items[list.items.length - 1].html += "<br>" + l.trim(); continue; } // continuation of an item
+    flushList();
+    para.push(l);
   }
-  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre dir="ltr"><code>${blocks[+i]}</code></pre>`);
+  flush();
+  return out.join("");
 }
 function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; }; }
 function add(el) { const s = stick(); log.append(el); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
 function userMsg(text) { const d = document.createElement("div"); d.className = "msg user"; d.innerHTML = `<p dir="auto">${esc(text)}</p>`; return add(d); }
 function note(text, err) { const d = document.createElement("p"); d.className = "note" + (err ? " err" : ""); d.textContent = text; return add(d); }
 function alfredoMsg() { const d = document.createElement("div"); d.className = "msg alfredo streaming"; d._raw = ""; return add(d); }
+// after layout and fonts settle, so a long history opens at its newest line
+function toBottom() {
+  const go = () => (log.scrollTop = log.scrollHeight);
+  go(); requestAnimationFrame(go); document.fonts?.ready.then(go); setTimeout(go, 400);
+}
 function act(ev) {
   const d = document.createElement("details");
-  d.className = "act";
-  d.innerHTML = `<summary>${esc(ev.verb)} <span class="cmd" dir="ltr">${esc(ev.summary)}</span></summary><pre dir="ltr"></pre>`;
+  d.className = "act running";
+  d.innerHTML = `<summary><i class="op" aria-hidden="true"></i><span class="verb">${esc(ev.verb)}</span> <span class="cmd" dir="ltr">${esc(ev.summary)}</span></summary><pre dir="ltr"></pre>`;
   acts.set(ev.id, d);
   return add(d);
 }
@@ -84,13 +155,15 @@ function act(ev) {
 function handle(ev, replay = false) {
   switch (ev.type) {
     case "hello":
-      greet(ev.user);
+      userName = ev.user; greet(ev.user);
+      if (ev.watch) applyWatch(ev.watch);
       log.replaceChildren(); acts.clear(); current = null;
       document.body.classList.toggle("is-empty", !ev.history.length);
       ev.history.forEach((e) => handle(e, true));
+      if (!ev.busy) log.querySelectorAll(".act.running").forEach((d) => { d.classList.remove("running"); d.classList.add("done"); });
       busy = ev.busy; pendingApprovals.length = 0;
       (ev.pending || []).forEach((p) => handle(p, true));
-      log.scrollTop = log.scrollHeight;
+      toBottom();
       break;
     case "user": current = null; userMsg(ev.text); break;
     case "delta": {
@@ -99,7 +172,7 @@ function handle(ev, replay = false) {
       current._raw += ev.text; current.innerHTML = md(current._raw); s();
       break;
     }
-    case "text": // a finished block of Alfredo's words
+    case "text": // a finished block of Alfred's words
       if (!current) current = alfredoMsg();
       current._raw = ev.text; current.innerHTML = md(ev.text); current.classList.remove("streaming");
       current = null;
@@ -108,7 +181,8 @@ function handle(ev, replay = false) {
     case "tool_result": {
       const d = acts.get(ev.id); if (!d) break;
       d.querySelector("pre").textContent = ev.output || "(no output)";
-      if (!ev.ok) d.classList.add("failed");
+      d.classList.remove("running"); d.classList.add(ev.ok ? "done" : "failed");
+      if (!ev.ok) d.querySelector(".verb").textContent = /declined|said no/i.test(ev.output || "") ? "Not run" : "Tried";
       break;
     }
     case "approval":
@@ -130,9 +204,27 @@ function handle(ev, replay = false) {
     case "turn_end":
       busy = false;
       if (current) { current.classList.remove("streaming"); current = null; }
-      if (!replay) { drop.ripple(0.06); if (ev.cid === CID && voiceTurn && cfg.speak) say(ev.text); }
+      if (!replay) {
+        drop.ripple(0.06);
+        if (ev.cid === CID && voiceTurn) { if (cfg.speak && ev.text) { followAfterSpeech = cfg.followup; say(ev.text); } else if (cfg.followup) setTimeout(startListening, 300); }
+      }
       voiceTurn = false;
       break;
+    case "alert": {
+      const d = document.createElement("div");
+      d.className = `alert ${ev.level} ${ev.kind}`;
+      d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.text)}</p>`;
+      add(d);
+      if (!replay) {
+        haptic(ev.level === "bad" ? 60 : 20); drop.ripple(ev.level === "bad" ? 0.16 : 0.08);
+        if (ev.kind === "briefing" && (deskOn || pendingBrief) && cfg.speak) say(ev.text);
+        pendingBrief = false;
+        refreshWatch();
+      }
+      break;
+    }
+    case "file": fileCard(ev, replay); break;
+    case "access": setAccess(ev.access); break;
     case "cleared": log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty"); break;
     case "error": note(ev.message, true); busy = false; break;
   }
@@ -144,9 +236,15 @@ function showSheet() {
   const p = pendingApprovals[0];
   $("sheet").hidden = !p;
   if (!p) return refreshState();
+  const high = p.risk === "high";
+  $("sheet").classList.toggle("high", high);
+  $("sheet-kicker").textContent = high
+    ? (p.context ? `This changes the cluster ${p.context}. Hold to confirm.` : "This one is hard to undo. Hold to confirm.")
+    : "Alfred needs your go-ahead";
   $("sheet-title").textContent = p.title;
   $("sheet-detail").textContent = p.detail;
-  $("allow").focus({ preventScroll: true });
+  $("allow").hidden = high; $("hold").hidden = !high;
+  (high ? $("hold") : $("allow")).focus({ preventScroll: true });
   refreshState();
 }
 function answer(allow) {
@@ -155,6 +253,22 @@ function answer(allow) {
   haptic(allow ? 20 : 10); if (allow) drop.ripple(0.14);
 }
 $("allow").onclick = () => answer(true);
+// press and hold for high-risk actions: the fill takes 1.2 s, letting go early cancels
+(() => {
+  const btn = $("hold"), fill = btn.querySelector(".fill");
+  let t = null, buzz = null;
+  const cancel = () => { clearTimeout(t); clearInterval(buzz); t = null; btn.classList.remove("holding"); fill.style.transitionDuration = "0.2s"; };
+  const start = (e) => {
+    e.preventDefault(); if (t) return;
+    btn.classList.add("holding"); fill.style.transitionDuration = "1.2s";
+    buzz = setInterval(() => haptic(6), 200);
+    t = setTimeout(() => { cancel(); haptic(50); answer(true); }, 1200);
+  };
+  btn.addEventListener("pointerdown", start);
+  ["pointerup", "pointerleave", "pointercancel"].forEach((n) => btn.addEventListener(n, cancel));
+  btn.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !e.repeat) start(e); });
+  btn.addEventListener("keyup", cancel);
+})();
 $("deny").onclick = () => answer(false);
 
 // ---------- connection ----------
@@ -175,7 +289,7 @@ function connect() {
 }
 function send(obj) {
   if (ws?.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
-  note("Alfredo is offline. Check the connection to your computer.", true); return false;
+  note("Alfred is offline. Check the connection to your computer.", true); return false;
 }
 function sayText(text, viaVoice = false) {
   text = text.trim(); if (!text) return;
@@ -186,17 +300,82 @@ function sayText(text, viaVoice = false) {
 // ---------- composer ----------
 const input = $("input");
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; });
+// when the keyboard opens the page gets shorter: keep the latest words in view
+let lastH = innerHeight;
+addEventListener("resize", () => { if (innerHeight < lastH && document.activeElement === input) log.scrollTop = log.scrollHeight; lastH = innerHeight; });
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("composer").onsubmit = (e) => { e.preventDefault(); sayText(input.value); input.value = ""; input.style.height = "auto"; };
 $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
 
 // ---------- voice in ----------
-let voiceTurn = false, recog = null, meter = null;
+let voiceTurn = false, recog = null, meter = null, followAfterSpeech = false, userName = "there", deskOn = false, pendingBrief = false;
 const langLabel = () => (cfg.lang.startsWith("fa") ? "فا" : "EN");
 $("lang").textContent = langLabel();
-$("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa-IR"; $("lang").textContent = langLabel(); saveConfig(); haptic(8); };
+$("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa-IR"; $("lang").textContent = langLabel(); saveConfig(); applyLang(); haptic(8); };
+const FA = {
+  "Tap the drop and say what you need.": "روی قطره بزن و بگو چه می‌خواهی.",
+  "Tap the drop to talk.": "برای صحبت روی قطره بزن.",
+  "Listening…": "گوش می‌دهم…",
+  "Working on it.": "دارم انجامش می‌دهم.",
+  "Waiting for your go-ahead.": "منتظر تأیید تو هستم.",
+  "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
+  "Or type to Alfred": "یا برای آلفرد بنویس",
+  "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
+  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
+  "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
+  "Run it": "اجرا کن", "Don't run": "اجرا نکن", "Hold to run": "برای اجرا نگه دار", "Stop": "توقف",
+};
+const tr = (s) => (fa() && FA[s]) || s;
+function applyLang() {
+  document.documentElement.lang = fa() ? "fa" : "en";
+  document.documentElement.dir = fa() ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = tr(el.dataset.i18n)));
+  $("input").placeholder = tr("Or type to Alfred");
+  $("allow").textContent = tr("Run it"); $("deny").textContent = tr("Don't run");
+  $("hold").querySelector(".label").textContent = tr("Hold to run"); $("stop").textContent = tr("Stop");
+  greet(userName); refreshState();
+}
+
+// ---------- files Alfred sends: a card to save and open ----------
+function fmtSize(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+function fileCard(ev, replay) {
+  const d = document.createElement("div");
+  d.className = "file"; d.dataset.id = ev.id;
+  const ext = (ev.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase();
+  d.innerHTML = `<span class="file-ext" aria-hidden="true">${esc(ext)}</span>
+    <div class="file-meta"><b dir="auto">${esc(ev.name)}</b><span class="file-status">${fmtSize(ev.size)}${ev.note ? " · " + esc(ev.note) : ""}</span></div>
+    <button type="button" class="file-btn">${native ? "Save to phone" : "Download"}</button>`;
+  d.querySelector("button").onclick = () => saveFile(ev, d);
+  add(d);
+  if (!replay) haptic(30);
+}
+async function saveFile(ev, d) {
+  const b = d.querySelector("button");
+  b.disabled = true; b.textContent = "Saving…";
+  if (native && native.download) { native.download(ev.id, ev.name, ev.mime || ""); return; } // answers through fileDone
+  try {
+    const r = await api(`/api/files/${encodeURIComponent(ev.id)}`);
+    if (!r.ok) throw new Error(r.status === 404 ? "gone" : "failed");
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = url; a.download = ev.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    fileDone(ev.id, "ok");
+  } catch (e) { fileDone(ev.id, e.message === "gone" ? "gone" : "failed"); }
+}
+function fileDone(id, result) {
+  const d = [...log.querySelectorAll(".file")].find((x) => x.dataset.id === id);
+  if (!d) return;
+  const b = d.querySelector("button"), st = d.querySelector(".file-status");
+  b.disabled = false;
+  d.classList.toggle("saved", result === "ok");
+  d.classList.toggle("failed", result !== "ok");
+  if (result === "ok") { b.textContent = native ? "Open" : "Download again"; st.textContent = native ? "Saved to Downloads/Alfred" : "Downloaded"; haptic(20); }
+  else if (result === "gone") { b.hidden = true; st.textContent = "No longer on the computer. Ask Alfred to send it again."; }
+  else { b.textContent = "Try again"; st.textContent = "Couldn't save it. Check the connection and try again."; }
+}
 
 window.__alfredo = {
+  fileDone(id, result) { fileDone(id, result); },
   voice(event, payload) {
     if (event === "partial") setState(payload || "Listening…");
     else if (event === "level") drop.setLevel(payload);
@@ -204,7 +383,12 @@ window.__alfredo = {
     else if (event === "end") endListening();
     else if (event === "error") { endListening(); setState(payload || "I didn't catch that. Tap and try again."); }
   },
-  tts(event) { speaking = event === "start"; refreshState(); },
+  tts(event) {
+    speaking = event === "start"; refreshState();
+    if (event === "end" && followAfterSpeech) { followAfterSpeech = false; setTimeout(startListening, 250); }
+  },
+  shake() { send({ type: "interrupt" }); stopSpeaking(); if (listening) stopListening(); haptic(80); drop.ripple(0.2); setState("Stopped."); },
+  listenNow() { if (!listening) startListening(); },
 };
 
 function toggleListening() {
@@ -271,8 +455,12 @@ function stopSpeaking() { native ? native.stopSpeaking() : window.speechSynthesi
 
 // ---------- menu ----------
 const menu = $("menu"), menuBtn = $("menu-btn");
-const speakLabel = () => (menu.querySelector('[data-act="speak"]').textContent = `Read replies aloud: ${cfg.speak ? "on" : "off"}`);
+const speakLabel = () => {
+  menu.querySelector('[data-act="speak"]').textContent = fa() ? `خواندن پاسخ‌ها: ${cfg.speak ? "روشن" : "خاموش"}` : `Read replies aloud: ${cfg.speak ? "on" : "off"}`;
+  menu.querySelector('[data-act="followup"]').textContent = fa() ? `گوش دادن بعد از پاسخ: ${cfg.followup ? "روشن" : "خاموش"}` : `Keep listening after a reply: ${cfg.followup ? "on" : "off"}`;
+};
 speakLabel();
+const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native, onRituals: renderRituals });
 menuBtn.onclick = () => { menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden)); };
 document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) { menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); } });
 menu.onclick = async (e) => {
@@ -280,6 +468,18 @@ menu.onclick = async (e) => {
   menu.hidden = true;
   if (a === "new") send({ type: "reset" });
   if (a === "speak") { cfg.speak = !cfg.speak; saveConfig(); speakLabel(); }
+  if (a === "access") {
+    const next = { full: "risky", risky: "ask", ask: "full" }[access] || "full";
+    api("/api/access", { method: "PUT", body: JSON.stringify({ access: next }) }).then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access));
+    menu.hidden = false; return; // keep the menu open so the choice is visible
+  }
+  if (a === "followup") { cfg.followup = !cfg.followup; saveConfig(); speakLabel(); }
+  if (a === "brief") { pendingBrief = true; setState("Putting your briefing together…"); api("/api/brief", { method: "POST" }).catch(() => {}); }
+  if (a === "projects") panels.projects();
+  if (a === "activity") panels.activity();
+  if (a === "memory") panels.memory();
+  if (a === "devices") panels.devices();
+  if (a === "desk") setDesk(true);
   if (a === "server") showSetup();
   if (a === "pair") {
     const r = await api("/api/pair/code", { method: "POST" });
@@ -315,5 +515,86 @@ $("setup-form").onsubmit = async (e) => {
   }
 };
 
+// ---------- how much Alfred may do without asking ----------
+let access = "risky";
+function setAccess(a) {
+  access = a;
+  const label = { full: ["Full access, never asks", "دسترسی کامل، بدون پرسیدن"], risky: ["Asks only for risky actions", "فقط برای کارهای پرخطر می‌پرسد"], ask: ["Asks before every change", "قبل از هر تغییر می‌پرسد"] }[a];
+  menu.querySelector('[data-act="access"]').textContent = label ? label[fa() ? 1 : 0] : a;
+}
+api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
+
+// ---------- quick buttons ----------
+let ritualList = [];
+function renderRituals(list) {
+  ritualList = list || ritualList;
+  const bar = $("rituals");
+  bar.replaceChildren(...ritualList.map((r) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = r.name; b.dir = "auto";
+    b.onclick = () => { haptic(10); sayText(r.prompt); };
+    return b;
+  }));
+  const edit = document.createElement("button");
+  edit.type = "button"; edit.className = "chip ghost"; edit.textContent = fa() ? "ویرایش" : "Edit";
+  edit.setAttribute("aria-label", "Edit quick buttons");
+  edit.onclick = () => panels.rituals(ritualList.map((r) => ({ ...r })));
+  bar.append(edit);
+}
+async function loadRituals() { try { const r = await api("/api/rituals"); if (r.ok) renderRituals(await r.json()); } catch {} }
+
+// ---------- send a file or photo ----------
+$("attach").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0]; $("file").value = ""; if (!f) return;
+  if (f.size > 15 * 1024 * 1024) return note("Files up to 15 MB.", true);
+  const n = note(`Sending ${f.name}…`);
+  try {
+    const r = await api("/api/upload", { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(f.name) } });
+    if (!r.ok) throw 0;
+    const j = await r.json();
+    n.textContent = `Sent ${f.name}.`;
+    const ask = input.value.trim(); input.value = "";
+    sayText(`I've sent you a file: ${j.path}. ${ask || (f.type.startsWith("image/") ? "Look at it and tell me what matters." : "Have a look and summarise it.")}`);
+  } catch { n.textContent = `Couldn't send ${f.name}. Check the connection.`; n.classList.add("err"); }
+};
+
+// ---------- the world's health, in the drop ----------
+let watch = null;
+function applyWatch(w) {
+  watch = w; drop.setHealth(w.health);
+  const s = w.summary || {};
+  $("hud-cluster").textContent = s.reachable ? `${s.ready}/${s.nodes} nodes · ${s.pods} pods` : (w.health === "ok" ? "Quiet" : "Unreachable");
+  $("hud-cluster").dataset.health = w.health;
+  $("hud-checked").textContent = w.checked_at || "—";
+  if (deskOn) renderDesk();
+}
+async function refreshWatch() { try { const r = await api("/api/status"); if (r.ok) applyWatch(await r.json()); } catch {} }
+setInterval(refreshWatch, 60000);
+function tickClock() { $("hud-time").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+tickClock(); setInterval(tickClock, 15000);
+
+// ---------- desk mode: the window as an ambient object ----------
+function renderDesk() {
+  const now = new Date();
+  $("desk-clock").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (!watch) return;
+  const s = watch.summary || {};
+  $("desk-status").textContent = watch.issues.length
+    ? watch.issues.slice(0, 3).join(" ")
+    : (s.reachable ? `All ${s.ready} of ${s.nodes} nodes Ready. ${s.pods} pods. Nothing needs you.` : "Everything's quiet.");
+}
+let deskTimer = null;
+function setDesk(on) {
+  deskOn = on; document.body.classList.toggle("desk-mode", on); $("desk").hidden = !on;
+  clearInterval(deskTimer);
+  if (on) { renderDesk(); deskTimer = setInterval(renderDesk, 15000); document.documentElement.requestFullscreen?.().catch(() => {}); }
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+addEventListener("keydown", (e) => { if (e.key === "Escape" && deskOn) setDesk(false); });
+
+applyLang();
 refreshState();
 connect();
+loadRituals();
+if (new URLSearchParams(location.search).get("listen") === "1") setTimeout(() => window.__alfredo.listenNow(), 800);

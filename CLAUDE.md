@@ -1,6 +1,6 @@
-# Alfredo
+# Alfred
 
-A voice butler from the next century, named after a pasta sauce. Alfredo runs
+A voice butler in the Batman mood: Alfred, keeper of the cave. Alfred runs
 Claude (through the Claude Agent SDK and the user's Claude Code login) on this
 Linux PC, and the user talks to it from an Android phone or a window on the PC.
 
@@ -10,7 +10,13 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 |---|---|
 | `core/alfredo/server.py` | FastAPI on port 47900: static UI, `/ws` WebSocket, pairing API |
 | `core/alfredo/brain.py` | `Butler`: one long Claude conversation shared by every screen; the approval gate |
-| `core/alfredo/auth.py` | Device tokens (only SHA-256 digests stored) and one-time 6-digit pairing codes |
+| `core/alfredo/auth.py` | Device tokens (only SHA-256 digests stored), one-time 6-digit pairing codes, revoke |
+| `core/alfredo/guard.py` | Risk of an action (`high` for kubectl/helm/rm -rf/sudo/...) and the current kube context |
+| `core/alfredo/brain.py` `send_to_phone` | In-process MCP tool: copies a file to `~/.config/alfredo/outbox/<id>/`, emits a `file` event (card in the chat). `/api/files/<id>` serves it to paired devices; Android saves it to Downloads/Alfred via MediaStore and opens it. Refuses Alfred's own config dir. Tests: `core/tests/test_send_file.py` |
+| `core/alfredo/records.py` | `audit.jsonl`, `usage.json` (daily cap `ALFREDO_DAILY_USD`), `memory.md`, `rituals.json` |
+| `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
+| `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
+| `android/.../AlfredoService.java` | Foreground service long-polling `/api/events` into notifications (approve from the shade), boot receiver, Quick Settings tile, home widget |
 | `ui/` | The one interface, used by both apps. `drop.js` is the mercury drop (canvas). No build step. |
 | `android/` | Java WebView shell: serves `ui/` from the APK at `http://alfredo.local/`, adds native speech, TTS, vibration through `window.AlfredoNative` |
 | `linux/` | `install.sh`, the systemd user unit, the app window launcher, the `.desktop` entry |
@@ -20,11 +26,29 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 - Read-only tools and plainly read-only shell commands run freely (`is_read_only_command` in
   `brain.py`). Everything else waits for a person to tap "Run it". Keep that gate strict; add
   tests for any command pattern you allow.
-- `setting_sources=[]`: Alfredo loads none of the user's Claude Code settings, hooks or plugins.
+- `setting_sources=[]`: Alfred loads none of the user's Claude Code settings, hooks or plugins.
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`: the engine's own memory stays off (it wrote outside Alfred's
+  view without asking). Alfred's memory is `~/.config/alfredo/memory.md`, auto-allowed to edit.
+- Access setting (`settings.json`, menu "Access", `/api/access`): `full` never asks, `risky` asks only for
+  high-risk actions, `ask` asks for every change. Everything is audited either way.
+- High-risk approvals need press-and-hold in the app and can't be approved from a notification.
+  Notification actions require an unlocked phone.
 - State lives in `~/.config/alfredo/` (`devices.json`, `desktop.token` 0600, `state.json`).
-- Design: porcelain fog `#E6E8EE`, graphite `#1C1F2B`, amber `#E8A33D` only for "needs your
-  decision". Unbounded for Alfredo's greeting, Vazirmatn (Latin + Persian) for everything else.
-  The drop is the one bold thing; keep the rest quiet.
+- Design: a heads-up display in a dark workshop (inspired by film AI HUDs, original artwork only).
+  Deep glass `#03070C`, text `#E3F5FF`, HUD cyan `--lens #4FD8FF` for rings, focus and live states,
+  signal yellow `#F4C430` only for "needs your decision" (the core's rings turn amber too).
+  Unbounded (wide) for the wordmark, greeting, readouts and panel titles; Vazirmatn (Latin + Persian)
+  for everything else. The bold thing is the core: the glass drop (`drop.js`) inside SVG rings
+  (`.core` in `index.html`) that turn at their own speeds and react to `body[data-state]`
+  (idle/listening/thinking/speaking/attention). Under it, `.hud` readouts show only real data
+  (time, cluster nodes/pods from `/api/status`, last check). Background: a faint blueprint grid.
+  Ember trim (`--ember #FF5A2C`, `--ember-2 #FF8A3D`): thin red-orange lines only (two core arcs,
+  two frame corners, wordmark underline, bar tab, a readout divider, input corner). Never a fill
+  or a dot, and the core's ember arcs hide in the attention state, so amber/red keep their meaning.
+  On phones the core docks into the top bar as a 38px talk button once a conversation exists.
+  Tool calls are one-line `.act` cards with a status light (`running`/`done`/`failed`, tap to
+  expand); `body.is-busy` runs a light along the bar's hairline; bar and dock are frosted glass.
+- Internal ids stay `alfredo` (paths, package, service).
 
 ## Run and build
 
@@ -37,5 +61,9 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 ## WebSocket protocol
 
 Client → core: `say {text, cid, voice}`, `approve {id, allow}`, `interrupt`, `reset`.
-Core → clients: `hello`, `user`, `delta`, `text`, `tool`, `tool_result`, `approval`,
-`approval_closed`, `status`, `turn_end {text, cid}`, `error`, `cleared`.
+Core → clients: `hello`, `user`, `delta`, `text`, `tool`, `tool_result`, `approval {risk, context}`,
+`approval_closed {by}`, `status`, `turn_end {text, cid}`, `alert {level, text, kind}`, `error`, `cleared`.
+
+HTTP (Bearer token): `/api/events?since=&wait=` (long-poll of approval/turn_end/alert), `/api/approve`,
+`/api/say`, `/api/activity`, `/api/status`, `/api/brief`, `/api/projects`, `/api/memory` GET/PUT,
+`/api/rituals` GET/PUT, `/api/upload` (raw body, `X-Filename`, 15 MB), `/api/devices`, `/api/devices/{id}/revoke` (PC only).
