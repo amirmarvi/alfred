@@ -17,12 +17,21 @@ function loadConfig() {
     if (!native) { try { localStorage.setItem("alfredo", JSON.stringify({ ...c, server: undefined })); } catch {} }
   }
   if (!native) c.server = location.origin;
+  if (native) {  // the phone can be paired with several computers; one is in use (c.server / c.token)
+    if (!Array.isArray(c.computers)) c.computers = c.server && c.token ? [{ id: newId(), name: hostOf(c.server), server: c.server, token: c.token }] : [];
+    const cur = c.computers.find((x) => x.id === c.current) || c.computers[0];
+    c.current = cur?.id || ""; c.server = cur?.server || c.server || ""; c.token = cur?.token || "";
+  }
   c.lang = c.lang || "en-US";
   c.speak = c.speak !== false;
   c.followup = c.followup !== false;
   return c;
 }
+function newId() { return Math.random().toString(36).slice(2, 10); }
+function hostOf(url) { try { return new URL(url).hostname; } catch { return "Computer"; } }
+function currentComputer() { return (cfg.computers || []).find((x) => x.id === cfg.current); }
 function saveConfig() {
+  if (native) { const cur = currentComputer(); if (cur) { cur.server = cfg.server; cur.token = cfg.token; } }
   const s = JSON.stringify(cfg);
   native ? native.setConfig(s) : localStorage.setItem("alfredo", s);
 }
@@ -488,7 +497,7 @@ menu.onclick = async (e) => {
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
   if (a === "desk") setDesk(true);
-  if (a === "server") showSetup();
+  if (a === "computers") showComputers();
   if (a === "pair") {
     const r = await api("/api/pair/code", { method: "POST" });
     if (!r.ok) return note("Couldn't make a pairing code.", true);
@@ -501,25 +510,65 @@ menu.onclick = async (e) => {
 $("pair-close").onclick = () => ($("pair").hidden = true);
 
 // ---------- setup / pairing on this device ----------
-function showSetup(msg = "") {
+let adding = false; // pairing another computer, keeping the ones already paired
+function showSetup(msg = "", add = false) {
+  adding = native && add;
   $("setup").hidden = false;
-  $("server").value = cfg.server || "http://172.20.21.22:47900";
+  $("server").value = adding ? "" : cfg.server || "http://172.20.21.22:47900";
+  $("pc-name").value = adding ? "" : currentComputer()?.name || "";
+  $("code").value = "";
   $("setup-err").textContent = msg;
+  $("setup-cancel").hidden = !(native && (cfg.computers || []).some((x) => x.token));
   (native ? $("server") : $("code")).focus();
+}
+$("setup-cancel").onclick = () => { $("setup").hidden = true; adding = false; };
+
+// ---------- computers (phone): every computer this phone is paired with ----------
+function useComputer(id) {
+  const c = (cfg.computers || []).find((x) => x.id === id); if (!c) return;
+  cfg.current = c.id; cfg.server = c.server; cfg.token = c.token; saveConfig();
+  location.reload(); // a clean start on the other computer: its conversation, approvals and settings
+}
+function showComputers() {
+  panels.computers({
+    list: cfg.computers || [], current: cfg.current,
+    use: useComputer,
+    add: () => { panels.close(); showSetup("", true); },
+    rename: (id, name) => { const c = cfg.computers.find((x) => x.id === id); if (c && name.trim()) { c.name = name.trim().slice(0, 40); saveConfig(); } },
+    remove: (id) => {
+      cfg.computers = cfg.computers.filter((x) => x.id !== id);
+      if (id !== cfg.current) { saveConfig(); return showComputers(); }
+      const next = cfg.computers[0];
+      if (next) return useComputer(next.id);
+      cfg.current = ""; cfg.server = ""; cfg.token = ""; saveConfig(); panels.close(); ws?.close(); showSetup();
+    },
+  });
 }
 $("setup-form").onsubmit = async (e) => {
   e.preventDefault();
-  if (native) cfg.server = $("server").value.trim().replace(/\/$/, "");
+  const server = native ? $("server").value.trim().replace(/\/$/, "") : cfg.server;
   const code = $("code").value.replace(/\D/g, "");
   $("setup-err").textContent = "";
   try {
-    const r = await fetch(cfg.server + "/api/pair/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: native ? native.deviceName() : navigator.platform }) });
+    const r = await fetch(server + "/api/pair/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: native ? native.deviceName() : navigator.platform }) });
     if (!r.ok) throw new Error(r.status === 429 ? "Too many tries. Make a new code on the computer." : "That code didn't work. Codes last 5 minutes and work once.");
-    cfg.token = (await r.json()).token; saveConfig();
+    const token = (await r.json()).token;
+    if (native) {
+      let name = $("pc-name").value.trim();
+      if (!name) { try { name = (await (await fetch(server + "/api/health")).json()).host || ""; } catch {} }
+      name = (name || hostOf(server)).slice(0, 40);
+      const same = (cfg.computers || []).find((x) => x.server === server);
+      const cur = adding ? same : currentComputer() || same;
+      if (cur) Object.assign(cur, { server, token, name: $("pc-name").value.trim() || cur.name || name });
+      else (cfg.computers = cfg.computers || []).push({ id: newId(), name, server, token });
+      const c = cur || cfg.computers[cfg.computers.length - 1];
+      cfg.current = c.id; cfg.server = server; cfg.token = token; saveConfig();
+      if (adding) { adding = false; return location.reload(); }
+    } else { cfg.token = token; saveConfig(); }
     $("setup").hidden = true; haptic(30); drop.ripple(0.15);
     ws?.close(); connect();
   } catch (err) {
-    $("setup-err").textContent = err.message.startsWith("That") || err.message.startsWith("Too") ? err.message : `Can't reach ${cfg.server}. Is the VPN on?`;
+    $("setup-err").textContent = err.message.startsWith("That") || err.message.startsWith("Too") ? err.message : `Can't reach ${server}. Is the VPN on?`;
   }
 };
 

@@ -205,7 +205,7 @@ def _addresses() -> list[str]:
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "name": "Alfred", "busy": butler.busy, "vpn": vpn_state()}
+    return {"ok": True, "name": "Alfred", "host": socket.gethostname().split(".")[0], "busy": butler.busy, "vpn": vpn_state()}
 
 
 # ---- pairing and devices ----

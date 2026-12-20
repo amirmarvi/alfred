@@ -14,10 +14,29 @@ android {
         applicationId = "app.alfredo"
         minSdk = 30
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // GitHub builds count up, so every new APK installs over the last one.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger() + 1
+        versionName = "0.2." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
     }
     sourceSets { main { assets.srcDirs += [uiAssets.get().asFile] } }
-    buildTypes { release { minifyEnabled = false } }
+    // The release key never lives in the repo: GitHub passes it in from the repo's secrets
+    // (see .github/workflows/android.yml); a local release build reads the same variables.
+    def ks = System.getenv("ALFREDO_KEYSTORE")
+    signingConfigs {
+        if (ks) {
+            release {
+                storeFile = file(ks)
+                storePassword = System.getenv("ALFREDO_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ALFREDO_KEY_ALIAS") ?: "alfred"
+                keyPassword = System.getenv("ALFREDO_KEY_PASSWORD") ?: System.getenv("ALFREDO_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled = false
+            if (ks) signingConfig = signingConfigs.release
+        }
+    }
 }
 tasks.named("preBuild") { dependsOn("copyUi") }

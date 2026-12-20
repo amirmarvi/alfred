@@ -406,6 +406,9 @@ body.is-empty .rituals::before { display: none; }
 .meter.crit .meter-bar i { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
 .meter.warn .meter-head b, .meter.crit .meter-head b { color: var(--bad); }
 .meter-foot { font-size: 12px; color: var(--mute); }
+.acct .pc-name { display: inline-block; width: auto; min-width: 10ch; height: 32px; margin: 0; padding: 0 8px; font-size: 16px; background: transparent; border-color: transparent; }
+.acct .pc-name:focus { border-color: var(--lens); background: var(--surface); }
+#setup-cancel { width: 100%; margin-top: 10px; }
 .steps { margin: 0 0 12px; padding-inline-start: 20px; display: grid; gap: 12px; }
 .steps .btn.solid { display: inline-flex; align-items: center; width: auto; height: 40px; margin: 8px 12px 0 0; text-decoration: none; }
 #acc-code { font-family: ui-monospace, monospace; font-size: 14px; }

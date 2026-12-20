@@ -19,7 +19,8 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/records.py` | `audit.jsonl`, `usage.json` (daily cap `ALFREDO_DAILY_USD`), `memory.md`, `rituals.json` |
 | `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
 | `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
-| `android/.../AlfredoService.java` | Foreground service long-polling `/api/events` into notifications (approve from the shade), boot receiver, Quick Settings tile, home widget |
+| `android/.../AlfredoService.java` | Foreground service with one long-poll thread per paired computer (`/api/events`) into notifications (subtext = computer name when several; approve from the shade goes to that computer; tapping opens the app on it), boot receiver, Quick Settings tile, home widget |
+| Phone: several computers | Config `{computers: [{id, name, server, token}], current, server, token}`; `server`/`token` are always the one in use. Menu: Computers (use, rename, remove, Add a computer = pairing form in add mode). `/api/health` gives `host` to name it |
 | `ui/` | The one interface, used by both apps. `drop.js` is the mercury drop (canvas). No build step. |
 | `android/` | Java WebView shell: serves `ui/` from the APK at `http://alfredo.local/`, adds native speech, TTS, vibration through `window.AlfredoNative` |
 | `linux/` | `install.sh`, the systemd user unit, the app window launcher, the `.desktop` entry |
@@ -64,6 +65,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
   logs in `~/Library/Logs/alfredo.log`; rerun `install.sh` after changing `Alfred.swift`.
 - Android: `cd android && JAVA_HOME=~/.local/jdk/jdk-21* ./gradlew --offline assembleDebug`,
   then `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+- Android from GitHub: `.github/workflows/android.yml` builds a signed release on every push to master touching `android/` or `ui/` and publishes it as the latest release (`releases/latest/download/alfred.apk`). Signing key only in repo secrets `ALFREDO_KEYSTORE_B64` + `ALFREDO_KEYSTORE_PASSWORD`; locally set `ALFREDO_KEYSTORE`/`ALFREDO_KEYSTORE_PASSWORD` for `assembleRelease`.
 - Phone over USB for testing: `adb reverse tcp:47900 tcp:47900` and use `http://127.0.0.1:47900`.
 
 ## WebSocket protocol

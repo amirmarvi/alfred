@@ -25,21 +25,67 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Keeps one quiet line open to the PC while the app is closed and turns what arrives into
- * notifications: approvals (Run it / Don't run, phone must be unlocked), finished answers,
- * and things the watchdog noticed. It only long-polls /api/events.
+ * Keeps one quiet line open to every paired computer while the app is closed and turns what
+ * arrives into notifications: approvals (Run it / Don't run, phone must be unlocked), finished
+ * answers, and things the watchdog noticed. One thread per computer, each long-polling /api/events.
+ *
+ * Config (SharedPreferences "alfredo", key "config", written by the page):
+ *   {"computers": [{"id", "name", "server", "token"}], "current": id, "server": .., "token": .., ...}
+ * "server"/"token" are always the computer in use; older single-computer configs have only those.
  */
 public class AlfredoService extends Service {
     static final String CH_SERVICE = "service", CH_APPROVALS = "approvals", CH_REPLIES = "replies", CH_WATCH = "watch";
     private static final int ONGOING_ID = 1;
-    private volatile boolean running;
-    private Thread loop;
+    private final Map<String, Watcher> watchers = new ConcurrentHashMap<>();
 
     public static void start(Context ctx) {
-        if (config(ctx).optString("token").isEmpty()) return;
+        if (computers(ctx).isEmpty()) return;
         try { ctx.startForegroundService(new Intent(ctx, AlfredoService.class)); } catch (Exception ignored) { }
+    }
+
+    /** Every paired computer: {"id", "name", "server", "token"}. */
+    static List<JSONObject> computers(Context ctx) {
+        JSONObject c = config(ctx);
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray list = c.optJSONArray("computers");
+        if (list != null) {
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject pc = list.optJSONObject(i);
+                if (pc != null && !pc.optString("token").isEmpty() && !pc.optString("server").isEmpty()) out.add(pc);
+            }
+        } else if (!c.optString("token").isEmpty() && !c.optString("server").isEmpty()) {
+            try { out.add(new JSONObject().put("id", "main").put("name", "Computer").put("server", c.optString("server")).put("token", c.optString("token"))); }
+            catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    static JSONObject computer(Context ctx, String id) {
+        for (JSONObject pc : computers(ctx)) if (pc.optString("id").equals(id)) return pc;
+        return null;
+    }
+
+    static String currentId(Context ctx) { return config(ctx).optString("current", "main"); }
+
+    /** Make a computer the one in use (a notification for it was tapped). True if it changed. */
+    static boolean useComputer(Context ctx, String id) {
+        if (id == null || id.equals(currentId(ctx))) return false;
+        JSONObject pc = computer(ctx, id);
+        if (pc == null) return false;
+        try {
+            JSONObject c = config(ctx);
+            c.put("current", id).put("server", pc.optString("server")).put("token", pc.optString("token"));
+            ctx.getSharedPreferences("alfredo", MODE_PRIVATE).edit().putString("config", c.toString()).commit();
+            return true;
+        } catch (Exception e) { return false; }
     }
 
     static JSONObject config(Context ctx) {
@@ -48,8 +94,11 @@ public class AlfredoService extends Service {
     }
 
     static String http(Context ctx, String method, String path, String body, int timeoutMs) throws Exception {
-        JSONObject c = config(ctx);
-        String server = c.optString("server", ""), token = c.optString("token", "");
+        return http(config(ctx), method, path, body, timeoutMs);
+    }
+
+    static String http(JSONObject pc, String method, String path, String body, int timeoutMs) throws Exception {
+        String server = pc.optString("server", ""), token = pc.optString("token", "");
         if (server.isEmpty() || token.isEmpty()) throw new SecurityException("not paired");
         HttpURLConnection con = (HttpURLConnection) new URL(server.replaceAll("/$", "") + path).openConnection();
         con.setRequestMethod(method);
@@ -80,11 +129,16 @@ public class AlfredoService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CH_WATCH, "Things Alfred noticed", NotificationManager.IMPORTANCE_HIGH));
     }
 
-    static PendingIntent openApp(Context ctx, boolean listen) {
+    static PendingIntent openApp(Context ctx, boolean listen) { return openApp(ctx, listen, null); }
+
+    /** Opens Alfred; with a computer id, on that computer. */
+    static PendingIntent openApp(Context ctx, boolean listen, String computerId) {
         Intent i = new Intent(ctx, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra("listen", listen);
-        return PendingIntent.getActivity(ctx, listen ? 2 : 1, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        if (computerId != null) i.putExtra("computer", computerId);
+        int code = (listen ? 2 : 1) + (computerId == null ? 0 : 31 * computerId.hashCode());
+        return PendingIntent.getActivity(ctx, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     @Override
@@ -102,51 +156,75 @@ public class AlfredoService extends Service {
         else startForeground(ONGOING_ID, n);
     }
 
+    /** Called whenever the computers change (the page saved its config): one watcher per computer. */
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!running) {
-            running = true;
-            loop = new Thread(this::run, "alfredo-events");
-            loop.start();
+    public synchronized int onStartCommand(Intent intent, int flags, int startId) {
+        List<JSONObject> list = computers(this);
+        Set<String> keep = new HashSet<>();
+        for (JSONObject pc : list) {
+            String key = pc.optString("id") + "|" + pc.optString("server") + "|" + pc.optString("token");
+            keep.add(key);
+            if (!watchers.containsKey(key)) {
+                Watcher w = new Watcher(pc);
+                watchers.put(key, w);
+                w.start();
+            }
         }
+        for (String key : new ArrayList<>(watchers.keySet())) {
+            if (!keep.contains(key)) { Watcher w = watchers.remove(key); if (w != null) w.halt(); }
+        }
+        if (watchers.isEmpty()) stopSelf();
         return START_STICKY;
     }
 
-    private void run() {
-        long since = -1;
-        int backoff = 2000;
-        while (running) {
-            try {
-                if (since < 0) { // first contact: don't replay what already happened
-                    since = new JSONObject(http(this, "GET", "/api/events?since=999999999&wait=0", null, 15000)).optLong("seq", 0);
+    /** One computer's line: long-polls its /api/events and turns them into notifications. */
+    private class Watcher extends Thread {
+        final JSONObject pc;
+        volatile boolean running = true;
+
+        Watcher(JSONObject pc) { super("alfredo-events-" + pc.optString("id")); this.pc = pc; }
+
+        void halt() { running = false; interrupt(); }
+
+        @Override
+        public void run() {
+            long since = -1;
+            int backoff = 2000;
+            while (running) {
+                try {
+                    if (since < 0) { // first contact: don't replay what already happened
+                        since = new JSONObject(http(pc, "GET", "/api/events?since=999999999&wait=0", null, 15000)).optLong("seq", 0);
+                    }
+                    JSONObject r = new JSONObject(http(pc, "GET", "/api/events?since=" + since + "&wait=25", null, 40000));
+                    long seq = r.optLong("seq", since);
+                    if (seq < since) since = 0; // the core restarted
+                    JSONArray evs = r.optJSONArray("events");
+                    for (int i = 0; evs != null && i < evs.length(); i++) {
+                        JSONObject ev = evs.getJSONObject(i);
+                        since = Math.max(since, ev.optLong("seq"));
+                        if (running) handle(pc, ev);
+                    }
+                    since = Math.max(since, seq);
+                    backoff = 2000;
+                } catch (SecurityException unpaired) {
+                    return; // this computer forgot the phone; the others carry on
+                } catch (Exception e) {
+                    try { Thread.sleep(backoff); } catch (InterruptedException ie) { return; }
+                    backoff = Math.min(backoff * 2, 60000);
                 }
-                JSONObject r = new JSONObject(http(this, "GET", "/api/events?since=" + since + "&wait=25", null, 40000));
-                long seq = r.optLong("seq", since);
-                if (seq < since) since = 0; // the core restarted
-                JSONArray evs = r.optJSONArray("events");
-                for (int i = 0; evs != null && i < evs.length(); i++) {
-                    JSONObject ev = evs.getJSONObject(i);
-                    since = Math.max(since, ev.optLong("seq"));
-                    handle(ev);
-                }
-                since = Math.max(since, seq);
-                backoff = 2000;
-            } catch (SecurityException unpaired) {
-                stopSelf();
-                return;
-            } catch (Exception e) {
-                try { Thread.sleep(backoff); } catch (InterruptedException ie) { return; }
-                backoff = Math.min(backoff * 2, 60000);
             }
         }
     }
 
-    private void handle(JSONObject ev) {
+    private void handle(JSONObject pc, JSONObject ev) {
         NotificationManager nm = getSystemService(NotificationManager.class);
+        String pcId = pc.optString("id");
         String type = ev.optString("type");
         String id = ev.optString("id");
-        if (type.equals("approval_closed")) { nm.cancel(id.hashCode()); return; }
-        if (MainActivity.visible) return; // the app is on screen and shows it itself
+        if (type.equals("approval_closed")) { nm.cancel((pcId + id).hashCode()); return; }
+        // The app on screen shows its own computer's events itself; the other computers still notify.
+        if (MainActivity.visible && pcId.equals(currentId(this))) return;
+        boolean several = computers(this).size() > 1;
         Notification.Builder b;
         switch (type) {
             case "approval": {
@@ -159,8 +237,8 @@ public class AlfredoService extends Service {
                         .setCategory(Notification.CATEGORY_REMINDER);
                 if (high) b.setSubText("Open Alfred and hold to run"); // risky ones need the press-and-hold
                 else {
-                    b.addAction(action("Run it", id, true));
-                    b.addAction(action("Don't run", id, false));
+                    b.addAction(action("Run it", pcId, id, true));
+                    b.addAction(action("Don't run", pcId, id, false));
                 }
                 break;
             }
@@ -194,14 +272,15 @@ public class AlfredoService extends Service {
             default:
                 return;
         }
-        b.setSmallIcon(R.drawable.ic_stat).setAutoCancel(true).setContentIntent(openApp(this, false))
+        if (several) b.setSubText(pc.optString("name", "Computer")); // which computer it came from
+        b.setSmallIcon(R.drawable.ic_stat).setAutoCancel(true).setContentIntent(openApp(this, false, pcId))
                 .setVisibility(Notification.VISIBILITY_PRIVATE);
-        nm.notify(id.hashCode(), b.build());
+        nm.notify((pcId + id).hashCode(), b.build());
     }
 
-    private Notification.Action action(String label, String id, boolean allow) {
-        Intent i = new Intent(this, ActionReceiver.class).putExtra("id", id).putExtra("allow", allow);
-        PendingIntent pi = PendingIntent.getBroadcast(this, (id + allow).hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    private Notification.Action action(String label, String pcId, String id, boolean allow) {
+        Intent i = new Intent(this, ActionReceiver.class).putExtra("computer", pcId).putExtra("id", id).putExtra("allow", allow);
+        PendingIntent pi = PendingIntent.getBroadcast(this, (pcId + id + allow).hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Action.Builder a = new Notification.Action.Builder(null, label, pi);
         if (Build.VERSION.SDK_INT >= 31) a.setAuthenticationRequired(true); // never from a locked phone
         return a.build();
@@ -211,8 +290,8 @@ public class AlfredoService extends Service {
 
     @Override
     public void onDestroy() {
-        running = false;
-        if (loop != null) loop.interrupt();
+        for (Watcher w : watchers.values()) w.halt();
+        watchers.clear();
         super.onDestroy();
     }
 
@@ -220,13 +299,18 @@ public class AlfredoService extends Service {
     public static class ActionReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context ctx, Intent intent) {
+            String pcId = intent.getStringExtra("computer");
             String id = intent.getStringExtra("id");
             boolean allow = intent.getBooleanExtra("allow", false);
             PendingResult pending = goAsync();
             new Thread(() -> {
-                try { http(ctx, "POST", "/api/approve", new JSONObject().put("id", id).put("allow", allow).toString(), 15000); }
+                try {
+                    JSONObject pc = pcId == null ? null : computer(ctx, pcId);
+                    String body = new JSONObject().put("id", id).put("allow", allow).toString();
+                    if (pc != null) http(pc, "POST", "/api/approve", body, 15000);
+                }
                 catch (Exception ignored) { }
-                ctx.getSystemService(NotificationManager.class).cancel(id.hashCode());
+                ctx.getSystemService(NotificationManager.class).cancel(((pcId == null ? "" : pcId) + id).hashCode());
                 pending.finish();
             }).start();
         }

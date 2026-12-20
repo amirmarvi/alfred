@@ -31,7 +31,7 @@
       <button type="button" data-act="followup">Keep listening after a reply: on</button>
       <button type="button" data-act="new" data-i18n="New conversation">New conversation</button>
       <button type="button" data-act="pair" class="desktop-only" data-i18n="Pair a phone">Pair a phone</button>
-      <button type="button" data-act="server" class="native-only" data-i18n="Change server">Change server</button>
+      <button type="button" data-act="computers" class="native-only" data-i18n="Computers">Computers</button>
     </div>
   </header>
 
@@ -92,11 +92,15 @@
       <label class="native-only">Computer address
         <input id="server" inputmode="url" dir="ltr" placeholder="http://172.20.21.22:47900">
       </label>
+      <label class="native-only">Name <small>(optional)</small>
+        <input id="pc-name" dir="auto" maxlength="40" placeholder="Office Linux, Mac…" autocomplete="off">
+      </label>
       <label>Pairing code
         <input id="code" inputmode="numeric" dir="ltr" maxlength="6" placeholder="000000" autocomplete="one-time-code">
       </label>
       <p class="err" id="setup-err" role="alert"></p>
       <button class="btn solid" type="submit">Pair</button>
+      <button class="btn ghost" type="button" id="setup-cancel" hidden>Cancel</button>
     </form>
   </div>
 

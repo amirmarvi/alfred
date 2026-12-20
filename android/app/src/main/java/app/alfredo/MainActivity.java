@@ -133,6 +133,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         });
         listenOnLoad = getIntent().getBooleanExtra("listen", false);
+        AlfredoService.useComputer(this, getIntent().getStringExtra("computer")); // opened from a notification
         web.loadUrl("http://" + HOST + "/index.html");
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
@@ -149,6 +150,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (AlfredoService.useComputer(this, intent.getStringExtra("computer"))) { // a notification from another computer
+            pageReady = false;
+            listenOnLoad = intent.getBooleanExtra("listen", false);
+            web.reload();
+            return;
+        }
         if (intent.getBooleanExtra("listen", false)) {
             if (pageReady) js("window.__alfredo.listenNow()"); else listenOnLoad = true;
         }
