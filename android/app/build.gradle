@@ -1,0 +1,23 @@
+apply plugin: 'com.android.application'
+
+// The phone app shows the very same interface as the PC window: copy ../../ui in at build time.
+def uiAssets = layout.buildDirectory.dir("generated/alfredo-assets")
+tasks.register("copyUi", Copy) {
+    from("$rootDir/../ui")
+    into(uiAssets.map { it.dir("ui") })
+}
+
+android {
+    namespace = "app.alfredo"
+    compileSdk = 37
+    defaultConfig {
+        applicationId = "app.alfredo"
+        minSdk = 30
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+    sourceSets { main { assets.srcDirs += [uiAssets.get().asFile] } }
+    buildTypes { release { minifyEnabled = false } }
+}
+tasks.named("preBuild") { dependsOn("copyUi") }

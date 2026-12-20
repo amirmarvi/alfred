@@ -1,0 +1,210 @@
+package app.alfredo;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Insets;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Locale;
+
+/**
+ * Alfredo's phone body: the shared interface in a WebView, plus the parts only a
+ * phone has: on-device speech recognition, a voice, and a buzz in the hand.
+ *
+ * The interface is served from http://alfredo.local/ out of the APK's assets
+ * (intercepted, never touches the network), so ES modules load and calls to the
+ * PC over the VPN are plain same-scheme HTTP.
+ */
+public class MainActivity extends Activity {
+    private static final String HOST = "alfredo.local";
+    private static final int MIC_REQUEST = 7;
+
+    private WebView web;
+    private SpeechRecognizer recognizer;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private String pendingLang;
+    private SharedPreferences prefs;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences("alfredo", MODE_PRIVATE);
+
+        web = new WebView(this);
+        web.setBackgroundColor(0);
+        setContentView(web);
+        // keep the page clear of the status bar, the gesture bar and the keyboard
+        web.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
+        });
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        web.addJavascriptInterface(new Bridge(), "AlfredoNative");
+        web.setWebChromeClient(new WebChromeClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                if (!HOST.equals(req.getUrl().getHost())) return null;
+                String path = req.getUrl().getPath();
+                if (path == null || path.equals("/") || path.isEmpty()) path = "/index.html";
+                try {
+                    InputStream in = getAssets().open("ui" + path);
+                    return new WebResourceResponse(mime(path), "utf-8", in);
+                } catch (IOException e) {
+                    return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", null, null);
+                }
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                return !HOST.equals(req.getUrl().getHost()); // never wander off to other sites
+            }
+        });
+        web.loadUrl("http://" + HOST + "/index.html");
+
+        tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { js("window.__alfredo.tts('start')"); }
+            @Override public void onDone(String id) { js("window.__alfredo.tts('end')"); }
+            @Override public void onError(String id) { js("window.__alfredo.tts('end')"); }
+        });
+    }
+
+    private static String mime(String path) {
+        if (path.endsWith(".html")) return "text/html";
+        if (path.endsWith(".js")) return "text/javascript";
+        if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".woff2")) return "font/woff2";
+        return "application/octet-stream";
+    }
+
+    private void js(String code) {
+        runOnUiThread(() -> web.evaluateJavascript(code, null));
+    }
+
+    private void voice(String event, String payload) {
+        js("window.__alfredo.voice(" + JSONObject.quote(event) + "," + (payload == null ? "null" : payload) + ")");
+    }
+
+    // ---- listening ----
+    private void listen(String lang) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingLang = lang;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            voice("error", JSONObject.quote("Speech recognition isn't installed on this phone. Type instead."));
+            return;
+        }
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new Listener());
+        }
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L);
+        recognizer.startListening(i);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        if (code != MIC_REQUEST) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) listen(pendingLang);
+        else voice("error", JSONObject.quote("Alfredo needs the microphone to hear you. Allow it in Settings, or type instead."));
+        pendingLang = null;
+    }
+
+    private class Listener implements RecognitionListener {
+        @Override public void onReadyForSpeech(Bundle b) {}
+        @Override public void onBeginningOfSpeech() {}
+        @Override public void onRmsChanged(float db) { voice("level", String.valueOf(Math.max(0, Math.min(1, (db + 2) / 12f)))); }
+        @Override public void onBufferReceived(byte[] b) {}
+        @Override public void onEndOfSpeech() {}
+        @Override public void onEvent(int t, Bundle b) {}
+        @Override public void onPartialResults(Bundle b) { voice("partial", JSONObject.quote(first(b))); }
+        @Override public void onResults(Bundle b) { voice("final", JSONObject.quote(first(b))); }
+        @Override public void onError(int error) {
+            String msg = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    ? "I didn't catch that. Tap and try again."
+                    : error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                    ? "Speech recognition needs the internet for this language. Type instead, or try English."
+                    : error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                    ? "This phone can't recognize that language yet. Switch language, or type."
+                    : "The microphone is busy. Tap and try again.";
+            voice("error", JSONObject.quote(msg));
+        }
+        private String first(Bundle b) {
+            ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            return r == null || r.isEmpty() ? "" : r.get(0);
+        }
+    }
+
+    // ---- the bridge the page talks to ----
+    private class Bridge {
+        @JavascriptInterface public String getConfig() { return prefs.getString("config", "{}"); }
+        @JavascriptInterface public void setConfig(String json) { prefs.edit().putString("config", json).apply(); }
+        @JavascriptInterface public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
+        @JavascriptInterface public void startListening(String lang) { runOnUiThread(() -> listen(lang)); }
+        @JavascriptInterface public void stopListening() { runOnUiThread(() -> { if (recognizer != null) recognizer.stopListening(); }); }
+
+        @JavascriptInterface public void speak(String text, String lang) {
+            if (!ttsReady) return;
+            Locale loc = Locale.forLanguageTag(lang);
+            if (tts.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) tts.setLanguage(loc);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "alfredo");
+        }
+
+        @JavascriptInterface public void stopSpeaking() { tts.stop(); js("window.__alfredo.tts('end')"); }
+
+        @JavascriptInterface public void vibrate(int ms) {
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(Math.max(5, Math.min(ms, 200)), ms > 25 ? 200 : 90));
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (recognizer != null) recognizer.destroy();
+        if (tts != null) tts.shutdown();
+        web.destroy();
+        super.onDestroy();
+    }
+}

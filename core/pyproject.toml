@@ -1,0 +1,6 @@
+[project]
+name = "alfredo"
+version = "0.1.0"
+description = "Alfredo, a voice butler that runs Claude on your Linux PC"
+requires-python = ">=3.11"
+dependencies = ["claude-agent-sdk>=0.2", "fastapi>=0.115", "uvicorn[standard]>=0.30"]

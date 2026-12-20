@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#E6E8EE" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#12141C" media="(prefers-color-scheme: dark)">
+  <title>Alfredo</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="is-empty">
+  <header class="bar">
+    <span class="wordmark">Alfredo</span>
+    <button class="link" id="lang" type="button" aria-label="Speech language">EN</button>
+    <span class="conn" id="conn" role="status" aria-live="polite"><i></i><span>Connecting</span></span>
+    <button class="icon-btn" id="menu-btn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+    <div class="menu" id="menu" hidden>
+      <button type="button" data-act="new">New conversation</button>
+      <button type="button" data-act="speak">Read replies aloud: on</button>
+      <button type="button" data-act="pair" class="desktop-only">Pair a phone</button>
+      <button type="button" data-act="server" class="native-only">Change server</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="drop-wrap">
+      <canvas id="drop" tabindex="0" role="button" aria-label="Talk to Alfredo"></canvas>
+    </div>
+    <div class="hello">
+      <h1 id="greeting">Good evening.</h1>
+      <p id="state" aria-live="polite">Tap the drop and say what you need.</p>
+    </div>
+  </main>
+
+  <section class="log" id="log" aria-live="polite" aria-label="Conversation"></section>
+
+  <form class="composer" id="composer" autocomplete="off">
+    <textarea id="input" rows="1" dir="auto" placeholder="Or type to Alfredo" aria-label="Message"></textarea>
+    <button class="send" id="send" type="submit" aria-label="Send">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12h13M12 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="stop" id="stop" type="button" hidden>Stop</button>
+  </form>
+
+  <div class="sheet" id="sheet" role="dialog" aria-modal="false" aria-labelledby="sheet-title" hidden>
+    <p class="sheet-kicker">Alfredo needs your go-ahead</p>
+    <h2 id="sheet-title"></h2>
+    <pre id="sheet-detail" dir="ltr"></pre>
+    <div class="sheet-actions">
+      <button type="button" class="btn ghost" id="deny">Don't run</button>
+      <button type="button" class="btn amber" id="allow">Run it</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="setup" hidden>
+    <form class="panel" id="setup-form">
+      <h2>Pair with Alfredo</h2>
+      <p>On your computer, open Alfredo and choose <b>Pair a phone</b> from the menu. Enter the code it shows.</p>
+      <label class="native-only">Computer address
+        <input id="server" inputmode="url" dir="ltr" placeholder="http://172.20.21.22:47900">
+      </label>
+      <label>Pairing code
+        <input id="code" inputmode="numeric" dir="ltr" maxlength="6" placeholder="000000" autocomplete="one-time-code">
+      </label>
+      <p class="err" id="setup-err" role="alert"></p>
+      <button class="btn solid" type="submit">Pair</button>
+    </form>
+  </div>
+
+  <div class="overlay" id="pair" hidden>
+    <div class="panel">
+      <h2>Pair a phone</h2>
+      <p>In the Alfredo app on your phone, enter this address and code. The code works once, for 5 minutes.</p>
+      <p class="pair-addr" id="pair-addr" dir="ltr"></p>
+      <p class="pair-code" id="pair-code" dir="ltr"></p>
+      <button class="btn solid" type="button" id="pair-close">Done</button>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

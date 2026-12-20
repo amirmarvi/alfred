@@ -1,0 +1,7 @@
+core/.venv/
+__pycache__/
+*.egg-info/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

@@ -1,0 +1,12 @@
+[Unit]
+Description=Alfredo core (Claude, your butler)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/projects/myjarvis/core
+ExecStart=%h/projects/myjarvis/core/.venv/bin/python -m alfredo
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
