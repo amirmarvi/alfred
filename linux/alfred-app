@@ -1,0 +1,310 @@
+#!/usr/bin/python3
+"""Alfred for Linux: a native window (GTK 3 + WebKitGTK), the Linux twin of macos/Alfred.swift.
+
+The page runs in desktop mode, exactly as in a browser, plus a small bridge, window.AlfredDesktop:
+files Alfred sends are saved by this app into ~/Downloads/Alfred (no browser download bar), and
+the page can open them, show them in the file manager, and list what's been saved.
+Voice uses Alfred's own engines on the PC (Whisper to listen, Piper to speak), which need only the
+microphone and audio playback that WebKitGTK gives the page.
+
+Runs with the system Python (PyGObject comes from the distro: python3-gi, gir1.2-webkit2-4.1).
+"""
+import json
+import os
+import re
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gio, GLib, Gtk, WebKit2  # noqa: E402
+
+APP_ID = "app.alfredo.Alfred"
+PORT = int(os.environ.get("ALFREDO_PORT", "47900"))
+BASE = f"http://127.0.0.1:{PORT}"
+HOME = Path.home()
+CONF = HOME / ".config" / "alfredo"
+TOKEN_FILE = CONF / "desktop.token"
+SAVE_DIR = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or HOME / "Downloads") / "Alfred"
+FILE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+# The bridge the page sees. Calls return promises; this app answers through __alfredDesktop.reply.
+BRIDGE = """
+(() => {
+  let seq = 0; const waiting = new Map();
+  const call = (cmd, args = {}) => new Promise((resolve) => {
+    const id = ++seq; waiting.set(id, resolve);
+    window.webkit.messageHandlers.alfred.postMessage(JSON.stringify({ id, cmd, ...args }));
+  });
+  window.__alfredDesktop = {
+    reply(id, result) { const r = waiting.get(id); waiting.delete(id); r && r(result); },
+    downloaded(name, path) { window.dispatchEvent(new CustomEvent("alfred-downloaded", { detail: { name, path } })); },
+  };
+  window.AlfredDesktop = {
+    save: (id, name) => call("save", { fid: id, name }),
+    open: (path) => call("open", { path }),
+    reveal: (path) => call("reveal", { path }),
+    list: () => call("list"),
+    folder: () => call("folder"),
+  };
+})();
+"""
+
+DOWN_PAGE = """<!doctype html><meta charset=utf-8><body style="margin:0;height:100vh;display:grid;place-items:center;
+background:#03070C;color:#E3F5FF;font:15px system-ui,sans-serif;text-align:center">
+<div><h2 style="font-weight:500">Alfred's core isn't running</h2>
+<p style="color:#7F9DB2">Start it with <code>systemctl --user start alfredo</code>. This window tries again by itself.</p></div>"""
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    name = os.path.basename(name).strip().lstrip(".") or "file"
+    p = folder / name
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while p.exists():
+        p = folder / f"{stem} ({n}){ext}"
+        n += 1
+    return p
+
+
+def inside_saves(path: str) -> Path | None:
+    """Only files under ~/Downloads/Alfred may be opened or shown from the page."""
+    try:
+        p = Path(path).resolve()
+        p.relative_to(SAVE_DIR.resolve())
+        return p if p.exists() else None
+    except (ValueError, OSError):
+        return None
+
+
+def token() -> str:
+    try:
+        return TOKEN_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+class Alfred(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.win = None
+        self.web = None
+
+    # ---- window ----
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        self.win = Gtk.ApplicationWindow(application=self, title="Alfred")
+        self.win.set_default_size(1280, 860)
+        self.win.set_icon_name("alfredo")
+
+        data = WebKit2.WebsiteDataManager(base_data_directory=str(CONF / "webkit" / "data"),
+                                          base_cache_directory=str(CONF / "webkit" / "cache"))
+        ctx = WebKit2.WebContext.new_with_website_data_manager(data)
+        ctx.connect("download-started", self.on_download)
+
+        content = WebKit2.UserContentManager()
+        content.add_script(WebKit2.UserScript.new(BRIDGE, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                                                  WebKit2.UserScriptInjectionTime.START, None, None))
+        content.register_script_message_handler("alfred")
+        content.connect("script-message-received::alfred", self.on_message)
+
+        policies = WebKit2.WebsitePolicies(autoplay=WebKit2.AutoplayPolicy.ALLOW)
+        self.web = WebKit2.WebView(web_context=ctx, user_content_manager=content, website_policies=policies)
+        s = self.web.get_settings()
+        s.set_enable_media_stream(True)
+        s.set_enable_mediasource(True)
+        s.set_enable_webaudio(True)
+        s.set_media_playback_requires_user_gesture(False)
+        s.set_javascript_can_access_clipboard(True)
+        s.set_enable_developer_extras(bool(os.environ.get("ALFREDO_DEVTOOLS")))
+        s.set_user_agent_with_application_details("Alfred", "1")
+
+        self.web.connect("permission-request", self.on_permission)
+        self.web.connect("decide-policy", self.on_policy)
+        self.web.connect("web-process-terminated", lambda *_: self.load())
+        self.web.connect("load-failed", self.on_load_failed)
+
+        self.win.add(self.web)
+        self.add_shortcuts()
+        self.win.show_all()
+        self.load()
+
+    def add_shortcuts(self):
+        for name, keys, fn in (("reload", ["<Control>r", "F5"], lambda *_: self.load()),
+                               ("quit", ["<Control>q"], lambda *_: self.quit()),
+                               ("zoom-in", ["<Control>plus", "<Control>equal"], lambda *_: self.zoom(0.1)),
+                               ("zoom-out", ["<Control>minus"], lambda *_: self.zoom(-0.1)),
+                               ("zoom-reset", ["<Control>0"], lambda *_: self.web.set_zoom_level(1.0))):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", fn)
+            self.add_action(act)
+            self.set_accels_for_action(f"app.{name}", keys)
+
+    def zoom(self, d):
+        self.web.set_zoom_level(min(2.0, max(0.5, self.web.get_zoom_level() + d)))
+
+    def load(self):
+        """Wait for the core in the background, then open the page already signed in."""
+        def check():
+            try:
+                urllib.request.urlopen(f"{BASE}/api/health", timeout=3).read()
+                ok = True
+            except (urllib.error.URLError, OSError):
+                ok = False
+            GLib.idle_add(self.loaded if ok and token() else self.core_down)
+        threading.Thread(target=check, daemon=True).start()
+
+    def loaded(self):
+        self.web.load_uri(f"{BASE}/#t={token()}")
+
+    def core_down(self):
+        self.web.load_html(DOWN_PAGE, "about:blank")
+        GLib.timeout_add_seconds(5, lambda: (self.load(), False)[1])
+
+    def on_load_failed(self, _web, _event, uri, _error):
+        if uri.startswith(BASE):
+            self.core_down()
+            return True
+        return False
+
+    # ---- what the page may do ----
+    def on_permission(self, _web, req):
+        # The microphone (talking to Alfred) and notifications; nothing else.
+        if isinstance(req, WebKit2.UserMediaPermissionRequest) and req.get_property("is-for-audio-device") \
+                and not req.get_property("is-for-video-device"):
+            req.allow()
+        elif isinstance(req, WebKit2.NotificationPermissionRequest):
+            req.allow()
+        else:
+            req.deny()
+        return True
+
+    def on_policy(self, _web, decision, kind):
+        """Alfred's own pages stay here; links out open in the default browser; files download."""
+        if kind in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
+            uri = decision.get_navigation_action().get_request().get_uri()
+            if uri.startswith(BASE) or uri.startswith(("about:", "blob:", "data:")):
+                if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+                    decision.ignore()
+                    self.web.load_uri(uri)
+                    return True
+                return False
+            decision.ignore()
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+            return True
+        if kind == WebKit2.PolicyDecisionType.RESPONSE and not decision.is_mime_type_supported():
+            decision.download()
+            return True
+        return False
+
+    # ---- downloads the page starts itself (links, blobs): into ~/Downloads/Alfred too ----
+    def on_download(self, _ctx, download):
+        def decide(dl, suggested):
+            SAVE_DIR.mkdir(parents=True, exist_ok=True)
+            dl.set_destination(unique_path(SAVE_DIR, suggested).as_uri())
+            return True
+
+        def done(dl):
+            path = GLib.filename_from_uri(dl.get_destination())[0]
+            self.announce(Path(path))
+
+        download.connect("decide-destination", decide)
+        download.connect("finished", done)
+
+    def announce(self, path: Path):
+        self.js(f"window.__alfredDesktop?.downloaded({json.dumps(path.name)}, {json.dumps(str(path))})")
+        self.notify_saved(path)
+
+    # ---- the bridge ----
+    def on_message(self, _content, result):
+        try:
+            msg = json.loads(result.get_js_value().to_string())
+        except (ValueError, AttributeError):
+            return
+        cmd, rid = msg.get("cmd"), msg.get("id")
+        if cmd == "save":
+            threading.Thread(target=self.save, args=(rid, msg.get("fid", ""), msg.get("name", "")), daemon=True).start()
+        elif cmd == "open":
+            p = inside_saves(msg.get("path", ""))
+            if p:
+                Gio.AppInfo.launch_default_for_uri(p.as_uri(), None)
+            self.reply(rid, {"ok": bool(p)})
+        elif cmd == "reveal":
+            p = inside_saves(msg.get("path", ""))
+            if p:
+                self.reveal(p)
+            self.reply(rid, {"ok": bool(p)})
+        elif cmd == "folder":
+            SAVE_DIR.mkdir(parents=True, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(SAVE_DIR.as_uri(), None)
+            self.reply(rid, {"ok": True})
+        elif cmd == "list":
+            self.reply(rid, self.listing())
+
+    def save(self, rid, fid: str, name: str):
+        """Fetch a file Alfred sent (/api/files/<id>) straight into ~/Downloads/Alfred."""
+        if not FILE_ID.match(fid or ""):
+            GLib.idle_add(self.reply, rid, {"ok": False, "why": "failed"})
+            return
+        req = urllib.request.Request(f"{BASE}/api/files/{fid}", headers={"Authorization": f"Bearer {token()}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                SAVE_DIR.mkdir(parents=True, exist_ok=True)
+                path = unique_path(SAVE_DIR, name or fid)
+                tmp = path.with_name(path.name + ".part")
+                with open(tmp, "wb") as f:
+                    while chunk := r.read(1 << 16):
+                        f.write(chunk)
+                tmp.replace(path)
+        except urllib.error.HTTPError as e:
+            GLib.idle_add(self.reply, rid, {"ok": False, "why": "gone" if e.code == 404 else "failed"})
+            return
+        except OSError:
+            GLib.idle_add(self.reply, rid, {"ok": False, "why": "failed"})
+            return
+        GLib.idle_add(self.reply, rid, {"ok": True, "path": str(path), "name": path.name})
+        GLib.idle_add(self.notify_saved, path)
+
+    def notify_saved(self, path: Path):
+        note = Gio.Notification.new("Saved to Downloads/Alfred")
+        note.set_body(path.name)
+        self.send_notification(None, note)
+        return False
+
+    def listing(self):
+        if not SAVE_DIR.is_dir():
+            return {"folder": str(SAVE_DIR), "files": []}
+        files = [p for p in SAVE_DIR.iterdir() if p.is_file() and not p.name.endswith(".part")]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return {"folder": str(SAVE_DIR), "files": [
+            {"name": p.name, "path": str(p), "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)} for p in files[:100]]}
+
+    def reveal(self, p: Path):
+        """Open the file manager with the file selected (falls back to opening the folder)."""
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus.call_sync("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                          "org.freedesktop.FileManager1", "ShowItems",
+                          GLib.Variant("(ass)", ([p.as_uri()], "")), None, Gio.DBusCallFlags.NONE, 3000, None)
+        except GLib.Error:
+            Gio.AppInfo.launch_default_for_uri(p.parent.as_uri(), None)
+
+    def reply(self, rid, result):
+        self.js(f"window.__alfredDesktop?.reply({json.dumps(rid)}, {json.dumps(result)})")
+        return False
+
+    def js(self, code: str):
+        self.web.evaluate_javascript(code, -1, None, None, None, None, None)
+
+
+if __name__ == "__main__":
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name("Alfred")
+    sys.exit(Alfred().run(sys.argv))

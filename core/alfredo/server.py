@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .auth import Auth
@@ -25,6 +25,7 @@ from .usage import Usage
 from .accounts import label as account_label
 from .records import Records
 from .schedule import Scheduler
+from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
 
 HOME = Path(os.environ.get("ALFREDO_HOME", Path.home() / ".config" / "alfredo"))
@@ -66,20 +67,22 @@ usage = Usage(butler.accounts)
 USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
 scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
+voice = Voice()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await butler.start()
-    task = asyncio.create_task(watchdog.run())
-    rules = asyncio.create_task(scheduler.loop())
-    gate = asyncio.create_task(_gate_loop())
-    watch_usage = asyncio.create_task(_usage_loop())
+    tasks = [
+        asyncio.create_task(watchdog.run()),
+        asyncio.create_task(scheduler.loop()),
+        asyncio.create_task(_gate_loop()),
+        asyncio.create_task(_usage_loop()),
+        asyncio.create_task(voice.tidy()),
+    ]
     yield
-    watch_usage.cancel()
-    rules.cancel()
-    gate.cancel()
-    task.cancel()
+    for task in tasks:
+        task.cancel()
     login.cancel()
     await butler.stop()
 
@@ -417,6 +420,43 @@ async def upload(request: Request):
     path.write_bytes(data)
     os.chmod(path, 0o600)
     return {"path": str(path), "name": name, "size": len(data)}
+
+
+# ---- Alfred's own ears and voice (Whisper, Piper), on this PC ----
+@app.get("/api/voice")
+async def voice_info(request: Request):
+    _device(request)
+    return voice.available()
+
+
+@app.post("/api/hear")
+async def hear(request: Request):
+    """Recorded speech (raw body, any common audio format) -> {text, lang}."""
+    _device(request)
+    data = await request.body()
+    if not data or len(data) > MAX_AUDIO:
+        raise HTTPException(413, "Recordings up to 10 MB")
+    if not voice.available()["hear"]:
+        raise HTTPException(503, "Whisper isn't installed")
+    try:
+        return await voice.hear(data)
+    except Exception as e:  # undecodable audio, mostly
+        raise HTTPException(422, f"Couldn't hear that recording: {type(e).__name__}")
+
+
+@app.post("/api/speak")
+async def speak(body: dict, request: Request):
+    """{text, lang?} -> WAV in Piper's voice for that language (fa or en, guessed from the text if absent)."""
+    _device(request)
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(400, "Nothing to say")
+    lang = body.get("lang")
+    lang = lang[:2] if isinstance(lang, str) and lang[:2] in ("en", "fa") else lang_of(text)
+    if not voice.available()["speak"].get(lang):
+        raise HTTPException(503, f"No Piper voice for {lang}")
+    audio = await voice.speak(text, lang)
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/files/{fid}")

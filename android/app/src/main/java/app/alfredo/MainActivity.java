@@ -71,7 +71,15 @@ public class MainActivity extends Activity implements SensorEventListener {
     private TextToSpeech tts;
     private boolean ttsReady;
     private String pendingLang;
+    private boolean pendingRecord;
     private SharedPreferences prefs;
+    // Recording for Whisper on the PC. Done here, not in the page: the page's origin
+    // (http://alfredo.local) isn't a secure context, so the WebView won't give it the microphone.
+    private android.media.MediaRecorder recorder;
+    private java.io.File recFile;
+    private final android.os.Handler recHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private long recStart, recQuietSince;
+    private boolean recHeard, recCancelled;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -182,6 +190,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         visible = false;
         SensorManager sm = getSystemService(SensorManager.class);
         if (sm != null) sm.unregisterListener(this);
+        if (recorder != null) { recCancelled = true; finishRecording(); } // never keep the mic open in the background
         super.onPause();
     }
 
@@ -254,9 +263,81 @@ public class MainActivity extends Activity implements SensorEventListener {
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         if (code == NOTIFY_REQUEST) { AlfredoService.start(this); web.reload(); return; } // reconnect with what was allowed
         if (code != MIC_REQUEST) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingLang != null) listen(pendingLang);
+        boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (ok && pendingRecord) startRecording();
+        else if (ok && pendingLang != null) listen(pendingLang);
         else voice("error", JSONObject.quote("Alfred needs the microphone to hear you. Allow it in Settings, or type instead."));
         pendingLang = null;
+        pendingRecord = false;
+    }
+
+    // ---- recording for Whisper: stop after 1.4 s of quiet once speech was heard, 8 s if nothing, 30 s at most ----
+    private void startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingRecord = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
+            return;
+        }
+        if (recorder != null) return;
+        try {
+            recFile = java.io.File.createTempFile("hear", ".ogg", getCacheDir());
+            recorder = Build.VERSION.SDK_INT >= 31 ? new android.media.MediaRecorder(this) : new android.media.MediaRecorder();
+            recorder.setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION);
+            recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.OGG);
+            recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.OPUS);
+            recorder.setAudioSamplingRate(16000);
+            recorder.setAudioChannels(1);
+            recorder.setAudioEncodingBitRate(24000);
+            recorder.setOutputFile(recFile);
+            recorder.prepare();
+            recorder.start();
+        } catch (Exception e) {
+            releaseRecorder();
+            voice("error", JSONObject.quote("The microphone isn't available."));
+            return;
+        }
+        recStart = recQuietSince = android.os.SystemClock.uptimeMillis();
+        recHeard = recCancelled = false;
+        recHandler.post(recTick);
+    }
+
+    private final Runnable recTick = new Runnable() {
+        @Override public void run() {
+            if (recorder == null) return;
+            float level = Math.min(1f, recorder.getMaxAmplitude() / 12000f);
+            voice("level", String.valueOf(level));
+            long now = android.os.SystemClock.uptimeMillis();
+            if (level > 0.12f) { recHeard = true; recQuietSince = now; }
+            if ((recHeard && now - recQuietSince > 1400) || (!recHeard && now - recStart > 8000) || now - recStart > 30000) { finishRecording(); return; }
+            recHandler.postDelayed(this, 100);
+        }
+    };
+
+    private void finishRecording() {
+        if (recorder == null) return;
+        recHandler.removeCallbacks(recTick);
+        boolean heard = recHeard && !recCancelled;
+        try { recorder.stop(); } catch (RuntimeException e) { heard = false; } // stop() throws if nothing was captured
+        java.io.File f = recFile;
+        releaseRecorder();
+        if (recCancelled) { voice("end", null); f.delete(); return; }
+        if (!heard) { voice("error", JSONObject.quote("I didn't hear anything. Tap and try again.")); f.delete(); return; }
+        new Thread(() -> {
+            try {
+                byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+                String b64 = android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
+                js("window.__alfredo.recorded(" + JSONObject.quote(b64) + ",'audio/ogg')");
+            } catch (IOException e) {
+                voice("error", JSONObject.quote("Couldn't read the recording. Try again."));
+            } finally {
+                f.delete();
+            }
+        }).start();
+    }
+
+    private void releaseRecorder() {
+        if (recorder != null) { try { recorder.release(); } catch (RuntimeException ignored) {} }
+        recorder = null;
     }
 
     private class Listener implements RecognitionListener {
@@ -294,6 +375,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         @JavascriptInterface public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
         @JavascriptInterface public void startListening(String lang) { runOnUiThread(() -> listen(lang)); }
         @JavascriptInterface public void stopListening() { runOnUiThread(() -> { if (recognizer != null) recognizer.stopListening(); }); }
+        @JavascriptInterface public void startRecording() { runOnUiThread(MainActivity.this::startRecording); }
+        @JavascriptInterface public void finishRecording() { runOnUiThread(MainActivity.this::finishRecording); }
+        @JavascriptInterface public void cancelRecording() { runOnUiThread(() -> { recCancelled = true; finishRecording(); }); }
 
         @JavascriptInterface public void speak(String text, String lang) {
             if (!ttsReady) return;

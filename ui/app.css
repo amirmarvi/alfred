@@ -112,6 +112,7 @@ body.is-busy .bar::after {
 [dir="rtl"] .menu { right: auto; left: var(--pad); }
 [dir="rtl"] .menu button { text-align: right; }
 body:not(.is-native) .native-only, body.is-native .desktop-only { display: none; }
+body:not(.is-desktop-app) .desktop-app-only { display: none; }
 
 /* ---- the stage: the drop and Alfred's line ---- */
 .stage { display: grid; justify-items: center; padding: 8px var(--pad) 0; transition: padding .5s; }
@@ -543,3 +544,22 @@ body.is-native:not(.is-empty) .stage { width: calc(100% - 132px - min(34vw, 150p
 /* switching computers: the conversation fades while the other one comes in */
 body.is-switching .log, body.is-switching .rituals { opacity: 0; transition: opacity .18s ease; }
 .log, .rituals { transition: opacity .35s ease; }
+
+/* live progress: one quiet line under the newest message while Alfred works */
+.live { display: flex; align-items: center; gap: 9px; margin: 2px 0 18px; padding: 6px 12px 6px 10px;
+  font-size: 13px; color: var(--mute); min-width: 0; animation: arrive .25s ease-out; }
+.live i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: blink 1.2s ease-in-out infinite; }
+.live .t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live .s { flex: none; font-variant-numeric: tabular-nums; opacity: .8; }
+.live[data-phase="running"] i { animation-duration: .7s; }
+.live i { color: var(--lens); }
+.live[data-phase="retrying"], .live[data-phase="slow"] { color: var(--ember-2); }
+.live[data-phase="retrying"] i, .live[data-phase="slow"] i { color: var(--ember-2); }
+@media (prefers-reduced-motion: reduce) { .live, .live i { animation: none; } }
+
+/* the Linux app: a saved file opens or shows in its folder from the card and the Downloads drawer */
+.file .file-reveal { margin-inline-start: 6px; }
+.row.dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: baseline; }
+.row.dl .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.row.dl .how { grid-column: 1; }
+.row.dl .dl-acts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 4px; align-self: center; }

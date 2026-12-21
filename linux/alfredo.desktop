@@ -4,5 +4,5 @@ Name=Alfred
 Comment=Your butler from the next century
 Exec=%h/projects/myjarvis/linux/alfredo-window
 Icon=alfredo
-StartupWMClass=Alfred
+StartupWMClass=app.alfredo.Alfred
 Categories=Utility;

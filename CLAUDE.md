@@ -18,6 +18,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/usage.py` | Usage per account from `api.anthropic.com/api/oauth/usage` (same as `/usage`), reading each sign-in from the keychain or `.credentials.json`. Renews only Alfred's own non-active sign-ins (`platform.claude.com/v1/oauth/token`, written back). `/api/usage`, pushed as `usage` events every `ALFREDO_USAGE_SECONDS` (300) with alerts at 75/90/100%. Menu: Accounts and usage |
 | `core/alfredo/records.py` | `audit.jsonl`, `usage.json` (daily cap `ALFREDO_DAILY_USD`), `memory.md`, `rituals.json` |
 | `core/alfredo/schedule.py` | Daily rules: a quick button with `at` (`HH:MM`, local) and optional `days` (`mon`..`sun`) runs by itself once a day (`schedule.json` remembers runs; a rule saved after its time waits for tomorrow; up to `ALFREDO_RULE_GRACE_HOURS` (3) late still runs). Per computer: each core has its own `rituals.json`. A rule's turn is read-only whatever the access setting (`Butler.rule`): reads, read-only shell, `send_to_phone`, and Write only into `$TMPDIR/alfredo-reports`. Alfred edits `rituals.json` by voice without asking. Edits broadcast `rituals {items}`; `user`/`turn_end` carry `rule`. Tests: `test_schedule.py` |
+| `core/alfredo/voice.py` | Alfred's own ears and voice, all on the PC: Whisper (`faster-whisper`, model `small`, int8 on CPU) hears, Piper speaks (`en_GB-alan-medium`, `fa_IR-gyro-medium`). Language is chosen between fa and en only. Models load on first use and unload after 15 idle minutes (~1.2 GB). `/api/voice`, `/api/hear` (raw audio body), `/api/speak` (`{text, lang?}` → WAV). The screens fall back to the device's own speech when these are missing. Tests: `core/tests/test_voice.py` |
 | `core/alfredo/watch.py` | Watchdog (cluster + disks every `ALFREDO_WATCH_SECONDS`), morning briefing at `ALFREDO_BRIEF_AT`, project list |
 | `ui/panels.js` | Activity and cost, Projects, What Alfred knows, Devices, quick-button editor |
 | `android/.../AlfredoService.java` | Foreground service with one long-poll thread per paired computer (`/api/events`) into notifications (subtext = computer name when several; approve from the shade goes to that computer; tapping opens the app on it), boot receiver, Quick Settings tile, home widget |
@@ -25,7 +26,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | Phone: several computers | `ui/computers.js`. Config `{computers: [{id, name, server, token}], current, server, token}`; `server`/`token` are always the one in use. The bar shows a chip with the current computer and its connection light (amber dot when another computer waits for a decision, polled every 45 s from `/api/events`). Tapping it opens the switcher sheet: each computer with live status from `/api/health`, tap to switch in place (no reload), Edit to rename/remove, Add a computer = address (checked live, named from `host`), 6-digit code, name |
 | `ui/` | The one interface, used by both apps. `drop.js` is the mercury drop (canvas). No build step. |
 | `android/` | Java WebView shell: serves `ui/` from the APK at `http://alfredo.local/`, adds native speech, TTS, vibration through `window.AlfredoNative` |
-| `linux/` | `install.sh`, the systemd user unit, the app window launcher, the `.desktop` entry |
+| `linux/` | `install.sh`, the systemd user unit, the `.desktop` entry, `alfredo-window` (launcher), `alfred-app`: native app (system Python, GTK 3 + WebKitGTK 4.1, app id `app.alfredo.Alfred`, one window). Desktop mode plus a bridge, `window.AlfredDesktop` (`save`/`open`/`reveal`/`list`/`folder`): files save into `~/Downloads/Alfred` and open from the file card or the Downloads drawer; links out open in the default browser; mic allowed, other permissions denied. Falls back to a Chrome app window if WebKitGTK is missing or `ALFREDO_CHROME=1` |
 | `macos/` | `install.sh`, the launchd agent (`com.alfredo.core`), `Alfred.swift`: native app (AppKit + WKWebView, desktop mode; replaces the page's `SpeechRecognition` with Apple's speech recognizer). Install compiles it with `swiftc` into `~/Applications/Alfred.app`. `alfredo-window` is a Chrome fallback |
 | `macos/vpn-guard` + `core/alfredo/gate.py` | VPN gate (Mac): agent `com.alfredo.vpn` keeps the Mac awake (`caffeinate`), checks OpenVPN Connect holds a tunnel to `live.vayudev.ir:1209`, restarts Connect if it stays down, writes `~/.config/alfredo/vpn.json`. With `ALFREDO_VPN_STATUS` set, the core fails closed (503 on `/api/*`, WS close 4503, interrupts the turn) and Alfred.app covers itself. Tests: `core/tests/test_gate.py` |
 
@@ -69,6 +70,13 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
   then `~/Android/Sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 - Phone app updates: the Linux PC pulls, builds `assembleDebug` (same debug key as the installed app, so it installs over it) and Alfred sends `app-debug.apk` to the phone with `send_to_phone`. `versionCode` counts up per build.
 - Phone over USB for testing: `adb reverse tcp:47900 tcp:47900` and use `http://127.0.0.1:47900`.
+- Tests: `cd core && .venv/bin/python -m pytest -q` (the venv is uv-made: install with `uv pip install --python .venv/bin/python -e '.[voice,dev]'`).
+- Voice models live in `~/.config/alfredo/`: Piper voices in `voices/` (`<name>.onnx` + `.onnx.json` from
+  huggingface.co/rhasspy/piper-voices), Whisper in `models/whisper/` (downloaded once by
+  `WhisperModel("small", download_root=...)`; the core loads it with `local_files_only`).
+  Override with `ALFREDO_WHISPER_MODEL`, `ALFREDO_VOICE_EN`, `ALFREDO_VOICE_FA`.
+- Recording: browsers use `MediaRecorder`; the Android app records natively (Opus/OGG) because its page
+  origin `http://alfredo.local` is not a secure context, then hands the audio to the page (`__alfredo.recorded`).
 
 ## WebSocket protocol
 

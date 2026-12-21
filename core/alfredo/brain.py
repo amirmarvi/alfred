@@ -26,6 +26,7 @@ from claude_agent_sdk import (
     RateLimitEvent,
     ResultMessage,
     StreamEvent,
+    SystemMessage,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
@@ -167,6 +168,13 @@ def approval_text(name: str, data: dict[str, Any]) -> tuple[str, str]:
 Broadcast = Callable[[dict], Awaitable[None]]
 
 
+# Every message re-sends the whole conversation, pictures included. Images Alfred looked at (charts
+# it rendered, photos) are big and don't shrink, and on a slow uplink a 2 MB request takes minutes
+# to send. Once this many bytes of images/documents have built up, Alfred compacts the conversation
+# after the turn: Claude summarizes it in words and the pictures drop out.
+MEDIA_COMPACT_BYTES = int(os.environ.get("ALFREDO_MEDIA_COMPACT_BYTES", "400000"))
+
+
 class Butler:
     def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records):
         self.home, self.workdir, self.user, self.broadcast, self.records = home, workdir, user, broadcast, records
@@ -187,10 +195,15 @@ class Butler:
         self.client: ClaudeSDKClient | None = None
         self.session_id: str | None = None
         self._worker: asyncio.Task | None = None
+        # What Alfred is doing right now, live on every screen (never kept in the history).
+        self.progress: dict | None = None
+        self._heard = 0.0  # monotonic time the engine last said anything during this turn
+        self.media_bytes = 0  # images/documents carried in the conversation since the last compact
         if self.state_file.exists():
             try:
                 saved = json.loads(self.state_file.read_text())
                 self.session_id = saved.get("session_id")
+                self.media_bytes = int(saved.get("media_bytes", 0))
                 self.history = saved.get("history", [])[-300:]
             except (ValueError, OSError):
                 pass
@@ -258,7 +271,8 @@ class Butler:
 
     def snapshot(self) -> dict:
         return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy,
-                "pending": [ev for _, ev in self.pending.values()], "account": self.accounts.active()}
+                "pending": [ev for _, ev in self.pending.values()], "account": self.accounts.active(),
+                "progress": self.progress}
 
     async def switch_account(self, name: str) -> None:
         """Run on another Claude account from the next request on, same conversation."""
@@ -292,6 +306,26 @@ class Butler:
             item[1]["by"] = by
             item[0].set_result(allow)
 
+    async def _progress(self, phase: str, text: str) -> None:
+        """Tell every screen what's happening now: sending, thinking, writing, running a step, retrying."""
+        self._heard = time.monotonic()
+        if self.progress and self.progress["phase"] == phase and self.progress["text"] == text:
+            return
+        self.progress = {"phase": phase, "text": text, "at": time.time()}
+        await self.broadcast({"type": "progress", **self.progress})
+
+    async def _watch_stall(self) -> None:
+        """While Claude says nothing (not while a step runs or waits for a go-ahead), say so after a while."""
+        while True:
+            await asyncio.sleep(3)
+            p = self.progress
+            if not p or p["phase"] in ("running", "slow", "retrying") or self.pending:
+                continue
+            quiet = time.monotonic() - self._heard
+            if quiet >= 20:
+                self.progress = {"phase": "slow", "text": "Claude is slow to answer. Still waiting", "at": p["at"]}
+                await self.broadcast({"type": "progress", **self.progress})
+
     async def _emit(self, ev: dict, keep: bool = True) -> None:
         if keep:
             self.history.append(ev)
@@ -300,7 +334,8 @@ class Butler:
 
     def _save(self) -> None:
         tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"session_id": self.session_id, "history": self.history[-300:]}, ensure_ascii=False))
+        tmp.write_text(json.dumps({"session_id": self.session_id, "history": self.history[-300:],
+                                   "media_bytes": self.media_bytes}, ensure_ascii=False))
         tmp.replace(self.state_file)
 
     async def _run(self) -> None:
@@ -315,6 +350,8 @@ class Butler:
             self.busy, self.rule = True, rule
             await self._emit(shown)
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
+            await self._progress("waiting", "Sending to Claude")
+            stall = asyncio.create_task(self._watch_stall())
             final = ""
             prompt = text
             if rule:
@@ -334,17 +371,59 @@ class Butler:
             except Exception as exc:  # report, keep serving
                 await self._emit({"type": "error", "message": f"Something broke on the computer: {exc}"})
             finally:
-                self.busy, self.rule = False, None
+                stall.cancel()
+                self.busy, self.rule, self.progress = False, None, None
                 await self._emit({"type": "turn_end", "text": final, "cid": cid, **({"rule": rule["name"]} if rule else {})}, keep=False)
                 self._save()
+            if self.media_bytes >= MEDIA_COMPACT_BYTES and self.queue.empty():
+                await self.compact()
+
+    async def compact(self) -> None:
+        """Have Claude summarize the conversation so far; pictures drop out and every later request is small."""
+        self.busy = True
+        await self._progress("thinking", "Tidying up a long conversation")
+        try:
+            await self.client.query("/compact")
+            async for msg in self.client.receive_response():
+                if isinstance(msg, ResultMessage):
+                    self.session_id = msg.session_id
+                    self.records.add_usage(msg.total_cost_usd, msg.usage)
+            self.media_bytes = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the conversation still works uncompacted; try again after the next turn
+            print(f"[alfred] compact failed: {exc}", file=sys.stderr, flush=True)
+        finally:
+            self.busy, self.progress = False, None
+            await self.broadcast({"type": "status", "state": "idle"})
+            self._save()
 
     async def _on_message(self, msg: Any) -> str | None:
         if isinstance(msg, StreamEvent):
             if msg.parent_tool_use_id:
                 return None
             ev = msg.event
-            if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+            kind = ev.get("type")
+            if kind == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+                self._heard = time.monotonic()
+                if self.progress and self.progress["phase"] != "writing":
+                    await self._progress("writing", "Writing")
                 await self.broadcast({"type": "delta", "text": ev["delta"]["text"]})
+            elif kind == "content_block_delta":
+                self._heard = time.monotonic()
+            elif kind == "message_start":
+                await self._progress("thinking", "Thinking")
+            elif kind == "content_block_start":
+                block = ev.get("content_block", {})
+                if block.get("type") == "tool_use":
+                    await self._progress("preparing", "Getting a step ready")
+                elif block.get("type") == "text":
+                    await self._progress("writing", "Writing")
+                else:
+                    await self._progress("thinking", "Thinking")
+            return None
+        if isinstance(msg, SystemMessage):
+            await self._on_system(msg)
             return None
         if isinstance(msg, AssistantMessage):
             if msg.parent_tool_use_id:
@@ -357,15 +436,19 @@ class Butler:
                 elif isinstance(block, ToolUseBlock):
                     verb, summary = describe_tool(block.name, block.input)
                     await self._emit({"type": "tool", "id": block.id, "verb": verb, "summary": summary})
+                    await self._progress("running", f"{verb}: {summary}"[:140])
             return last
         if isinstance(msg, UserMessage) and isinstance(msg.content, list):
             for block in msg.content:
                 if isinstance(block, ToolResultBlock):
                     out = block.content
                     if isinstance(out, list):
+                        self.media_bytes += sum(len(json.dumps(c)) for c in out
+                                                if isinstance(c, dict) and c.get("type") in ("image", "document"))
                         out = "\n".join(c.get("text", "") for c in out if isinstance(c, dict))
                     await self._emit({"type": "tool_result", "id": block.tool_use_id, "ok": not block.is_error,
                                       "output": (out or "")[-4000:]})
+                    await self._progress("thinking", "Reading the result")
             return None
         if isinstance(msg, RateLimitEvent):
             await self._on_limit(msg.rate_limit_info)
@@ -376,6 +459,23 @@ class Butler:
             if msg.is_error and msg.result:
                 await self._emit({"type": "error", "message": msg.result})
         return None
+
+    async def _on_system(self, msg: SystemMessage) -> None:
+        """The engine's own notices: retries after a dropped connection or an overloaded API, compacting."""
+        sub, data = msg.subtype or "", msg.data or {}
+        if "retry" in sub or sub == "api_error":
+            n = data.get("attempt") or data.get("retryAttempt") or data.get("retry_attempt")
+            most = data.get("max_retries") or data.get("maxRetries")
+            status = data.get("error_status")
+            why = ("Claude is busy" if status in (429, 529, 503) else
+                   "Claude's servers had a problem" if isinstance(status, int) and status >= 500 else
+                   "The connection to Claude dropped")
+            await self._progress("retrying", f"{why}. Trying again" + (f" ({n}/{most})" if n and most else f" ({n})" if n else ""))
+        elif "compact" in sub:
+            await self._progress("thinking", "Tidying up a long conversation")
+        elif sub not in ("init", "status", "commands_changed") and not sub.startswith(("task_", "hook_")):
+            print(f"[alfred] engine notice {sub}: {str(data)[:300]}", file=sys.stderr, flush=True)
+            self._heard = time.monotonic()
 
     async def _on_limit(self, info) -> None:
         name = self.accounts.active()

@@ -266,5 +266,23 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
   // Another computer: forget what this one showed.
   const reset = () => { lastView = null; accountsOpen = false; };
 
-  return { activity, projects, memory, devices, accounts, onUsage, rituals, close, reset };
+  // Files Alfred sent that the Linux app saved into ~/Downloads/Alfred, newest first.
+  async function downloads(app) {
+    const { folder, files } = await app.list();
+    const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+    open("Downloads", `
+      <p class="hint">Files from Alfred, saved in <span dir="ltr">${esc(folder.replace(/^\/home\/[^/]+/, "~"))}</span>.</p>
+      ${files.length ? `<ul class="rows">${files.map((f, i) => `
+        <li class="row dl">
+          <span class="what" dir="auto">${esc(f.name)}</span>
+          <span class="how">${size(f.size)}, ${ago(f.mtime)}</span>
+          <span class="dl-acts"><button class="link" type="button" data-open="${i}">Open</button><button class="link" type="button" data-reveal="${i}">Show in folder</button></span>
+        </li>`).join("")}</ul>` : `<p class="empty">Nothing saved yet. Files Alfred sends you show up here once you save them.</p>`}
+      <div class="panel-actions"><button class="btn ghost" id="dl-folder" type="button">Open the folder</button></div>`);
+    body.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => app.open(files[b.dataset.open].path)));
+    body.querySelectorAll("[data-reveal]").forEach((b) => (b.onclick = () => app.reveal(files[b.dataset.reveal].path)));
+    $("dl-folder").onclick = () => app.folder();
+  }
+
+  return { activity, projects, memory, devices, accounts, onUsage, rituals, downloads, close, reset };
 }

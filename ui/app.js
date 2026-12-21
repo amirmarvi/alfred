@@ -5,6 +5,9 @@ import { makeComputers } from "./computers.js";
 const $ = (id) => document.getElementById(id);
 const native = window.AlfredoNative || null;           // present inside the Android app
 if (native) document.body.classList.add("is-native");
+// Inside the native Linux app (linux/alfred-app): files save straight to ~/Downloads/Alfred, opened from here.
+const desktopApp = window.AlfredDesktop || null;
+if (desktopApp) document.body.classList.add("is-desktop-app");
 const CID = Math.random().toString(36).slice(2, 10);    // this screen, so only it speaks its own answers
 
 // ---------- config: where Alfred lives and our key to it ----------
@@ -26,6 +29,7 @@ function loadConfig() {
   c.lang = c.lang || "en-US";
   c.speak = c.speak !== false;
   c.followup = c.followup !== false;
+  c.engine = c.engine || "alfred";   // "alfred": Whisper + Piper on the PC when it has them; "device": this screen's own speech
   return c;
 }
 function newId() { return Math.random().toString(36).slice(2, 10); }
@@ -72,7 +76,7 @@ function refreshState() {
   if (pendingApprovals.length) { drop.setState("attention"); setState("Waiting for your go-ahead."); }
   else if (listening) { drop.setState("listening"); }
   else if (speaking) { drop.setState("speaking"); setState("Speaking. Tap the drop to stop."); }
-  else if (busy) { drop.setState("thinking"); setState("Working on it."); }
+  else if (busy) { drop.setState("thinking"); setState(liveP ? liveP.text : "Working on it."); }
   else { drop.setState("idle"); setState(document.body.classList.contains("is-empty") ? "Tap the drop and say what you need." : "Tap the drop to talk."); }
   $("stop").hidden = !busy; $("send").hidden = busy;
   document.body.classList.toggle("is-busy", busy || listening);
@@ -148,7 +152,7 @@ function md(src) {
   return out.join("");
 }
 function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; }; }
-function add(el) { const s = stick(); log.append(el); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
+function add(el) { const s = stick(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
 function userMsg(text) { const d = document.createElement("div"); d.className = "msg user"; d.innerHTML = `<p dir="auto">${esc(text)}</p>`; return add(d); }
 function note(text, err) { const d = document.createElement("p"); d.className = "note" + (err ? " err" : ""); d.textContent = text; return add(d); }
 function alfredoMsg() { const d = document.createElement("div"); d.className = "msg alfredo streaming"; d._raw = ""; return add(d); }
@@ -165,10 +169,37 @@ function act(ev) {
   return add(d);
 }
 
+// ---------- live progress: what Alfred is doing right now, with a clock ----------
+// The core sends `progress` {phase, text} as a turn moves: sending, thinking, writing, a step running,
+// retrying after a dropped connection, or "slow" when Claude has said nothing for a while.
+const live = document.createElement("div");
+live.className = "live";
+live.setAttribute("role", "status");
+live.innerHTML = `<i aria-hidden="true"></i><span class="t" dir="auto"></span><span class="s"></span>`;
+let liveP = null, liveStart = 0, liveTimer = null;
+function liveTick() {
+  const n = Math.floor((Date.now() - liveStart) / 1000);
+  live.querySelector(".s").textContent = n >= 3 ? (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`) : "";
+}
+function showProgress(p) {
+  if (!p) {
+    liveP = null; live.remove(); clearInterval(liveTimer); liveTimer = null;
+    return refreshState();
+  }
+  const changed = !liveP || liveP.phase !== p.phase || liveP.text !== p.text;
+  if (changed && p.phase !== "slow") liveStart = Date.now(); // "slow" keeps counting from when the wait began
+  liveP = p; live.dataset.phase = p.phase;
+  live.querySelector(".t").textContent = tr(p.text) + "…";
+  if (live.parentNode !== log || live.nextSibling) { const s = stick(); log.append(live); s(); }
+  liveTick();
+  if (!liveTimer) liveTimer = setInterval(liveTick, 1000);
+  refreshState();
+}
+
 function handle(ev, replay = false) {
   switch (ev.type) {
     case "hello":
-      userName = ev.user; greet(ev.user);
+      userName = ev.user; greet(ev.user); checkVoice();
       if (ev.watch) applyWatch(ev.watch);
       api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
       log.replaceChildren(); acts.clear(); current = null;
@@ -177,6 +208,7 @@ function handle(ev, replay = false) {
       if (!ev.busy) log.querySelectorAll(".act.running").forEach((d) => { d.classList.remove("running"); d.classList.add("done"); });
       busy = ev.busy; pendingApprovals.length = 0;
       (ev.pending || []).forEach((p) => handle(p, true));
+      showProgress(ev.busy ? (ev.progress || { phase: "thinking", text: "Working on it" }) : null);
       toBottom();
       break;
     case "user":
@@ -216,12 +248,14 @@ function handle(ev, replay = false) {
       showSheet();
       break;
     }
+    case "progress": if (!replay) showProgress(ev); break;
     case "status":
       busy = ev.state === "thinking";
+      if (!busy) showProgress(null);
       if (!busy && current) { current.classList.remove("streaming"); current = null; }
       break;
     case "turn_end":
-      busy = false;
+      busy = false; showProgress(null);
       if (current) { current.classList.remove("streaming"); current = null; }
       if (!replay) {
         drop.ripple(0.06);
@@ -246,7 +280,7 @@ function handle(ev, replay = false) {
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
-    case "cleared": log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty"); break;
+    case "cleared": showProgress(null); log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty"); break;
     case "error": note(ev.message, true); busy = false; break;
   }
   refreshState();
@@ -319,7 +353,7 @@ function send(obj) {
 function sayText(text, viaVoice = false) {
   text = text.trim(); if (!text) return;
   voiceTurn = viaVoice;
-  if (send({ type: "say", text, cid: CID, voice: viaVoice })) { busy = true; refreshState(); }
+  if (send({ type: "say", text, cid: CID, voice: viaVoice })) { busy = true; showProgress({ phase: "waiting", text: "Sending to Claude" }); }
 }
 
 // ---------- composer ----------
@@ -341,7 +375,18 @@ const FA = {
   "Tap the drop and say what you need.": "روی قطره بزن و بگو چه می‌خواهی.",
   "Tap the drop to talk.": "برای صحبت روی قطره بزن.",
   "Listening…": "گوش می‌دهم…",
+  "Writing that down…": "دارم یادداشتش می‌کنم…",
   "Working on it.": "دارم انجامش می‌دهم.",
+  "Working on it": "دارم انجامش می‌دهم",
+  "Downloads": "دانلودها",
+  "Saved to Downloads/Alfred": "در Downloads/Alfred ذخیره شد",
+  "Sending to Claude": "در حال فرستادن به Claude",
+  "Thinking": "در حال فکر کردن",
+  "Writing": "در حال نوشتن",
+  "Getting a step ready": "آماده کردن یک قدم",
+  "Reading the result": "خواندن نتیجه",
+  "Tidying up a long conversation": "مرتب کردن یک گفتگوی طولانی",
+  "Claude is slow to answer. Still waiting": "Claude دیر جواب می‌دهد. هنوز منتظرم",
   "Waiting for your go-ahead.": "منتظر تأیید تو هستم.",
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
@@ -378,6 +423,7 @@ async function saveFile(ev, d) {
   const b = d.querySelector("button");
   b.disabled = true; b.textContent = "Saving…";
   if (native && native.download) { native.download(ev.id, ev.name, ev.mime || ""); return; } // answers through fileDone
+  if (desktopApp) { const r = await desktopApp.save(ev.id, ev.name); return fileDone(ev.id, r.ok ? "ok" : r.why, r.path); }
   try {
     const r = await api(`/api/files/${encodeURIComponent(ev.id)}`);
     if (!r.ok) throw new Error(r.status === 404 ? "gone" : "failed");
@@ -387,10 +433,20 @@ async function saveFile(ev, d) {
     fileDone(ev.id, "ok");
   } catch (e) { fileDone(ev.id, e.message === "gone" ? "gone" : "failed"); }
 }
-function fileDone(id, result) {
+function fileDone(id, result, path) {
   const d = [...log.querySelectorAll(".file")].find((x) => x.dataset.id === id);
   if (!d) return;
   const b = d.querySelector("button"), st = d.querySelector(".file-status");
+  if (desktopApp && result === "ok" && path) { // saved by the Linux app: open it or show it, right here
+    d.classList.add("saved"); d.classList.remove("failed"); b.disabled = false;
+    st.textContent = "Saved to Downloads/Alfred";
+    b.textContent = "Open"; b.onclick = () => desktopApp.open(path);
+    if (!d.querySelector(".file-reveal")) {
+      const r = document.createElement("button"); r.type = "button"; r.className = "file-btn file-reveal"; r.textContent = "Show in folder";
+      r.onclick = () => desktopApp.reveal(path); b.after(r);
+    }
+    return;
+  }
   b.disabled = false;
   d.classList.toggle("saved", result === "ok");
   d.classList.toggle("failed", result !== "ok");
@@ -401,6 +457,13 @@ function fileDone(id, result) {
 
 window.__alfredo = {
   fileDone(id, result) { fileDone(id, result); },
+  recorded(b64, mime) { // the Android app's recording, on its way to Whisper
+    rec = null;
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    drop.setLevel(0);
+    transcribe(new Blob([bytes], { type: mime }));
+  },
   voice(event, payload) {
     if (event === "partial") setState(payload || "Listening…");
     else if (event === "level") drop.setLevel(payload);
@@ -412,7 +475,7 @@ window.__alfredo = {
     speaking = event === "start"; refreshState();
     if (event === "end" && followAfterSpeech) { followAfterSpeech = false; setTimeout(startListening, 250); }
   },
-  shake() { send({ type: "interrupt" }); stopSpeaking(); if (listening) stopListening(); haptic(80); drop.ripple(0.2); setState("Stopped."); },
+  shake() { send({ type: "interrupt" }); stopSpeaking(); if (listening) (rec ? rec.cancel() : stopListening()); haptic(80); drop.ripple(0.2); setState("Stopped."); },
   listenNow() { if (!listening) startListening(); },
 };
 
@@ -424,6 +487,7 @@ function toggleListening() {
 function startListening() {
   haptic(15);
   listening = true; refreshState(); setState("Listening…");
+  if (useHear()) return recordForWhisper();
   if (native) return native.startListening(cfg.lang);
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { endListening(); return setState("Voice isn't available in this browser. Type instead."); }
@@ -440,8 +504,86 @@ function startListening() {
   recog.start();
   startMeter();
 }
-function stopListening() { native ? native.stopListening() : recog?.stop(); }
-function endListening() { listening = false; stopMeter(); drop.setLevel(0); refreshState(); }
+function stopListening() { if (rec) return rec.finish(); native ? native.stopListening() : recog?.stop(); }
+
+// ---------- Alfred's own ears and voice: Whisper and Piper on the PC ----------
+let local = { hear: false, speak: {} }, rec = null, audioOut = null, speakSeq = 0;
+async function checkVoice() {
+  try { const r = await api("/api/voice"); if (r.ok) local = await r.json(); } catch {}
+  voiceLabel();
+}
+// In the Android app the phone records (the page isn't a secure context there); an older app without
+// that bridge falls back to the phone's own recognizer.
+const canRecord = () => native ? typeof native.startRecording === "function" : !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const useHear = () => cfg.engine === "alfred" && local.hear && canRecord();
+const useSpeak = (lang) => cfg.engine === "alfred" && !!local.speak?.[lang];
+
+// Record until the speaker goes quiet, then let Whisper on the PC write it down. Whisper picks the
+// language itself, so Persian and English both work without touching the EN/فا button.
+async function recordForWhisper() {
+  if (native) {
+    rec = { finish() { native.finishRecording(); }, cancel() { native.cancelRecording(); } };
+    return native.startRecording(); // answers through __alfredo.voice("level"/"error"/"end") and __alfredo.recorded()
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { return window.__alfredo.voice("error", "Alfred needs the microphone to hear you. Allow it, or type instead."); }
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+  const mr = new MediaRecorder(stream, type ? { mimeType: type } : {});
+  const chunks = [];
+  const ac = new AudioContext(), an = ac.createAnalyser(); an.fftSize = 512;
+  ac.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  const t0 = performance.now();
+  let heard = false, quietSince = t0, raf = 0, cancelled = false;
+  const cleanup = () => { cancelAnimationFrame(raf); stream.getTracks().forEach((t) => t.stop()); ac.close(); rec = null; };
+  rec = {
+    finish() { if (mr.state === "recording") mr.stop(); },
+    cancel() { cancelled = true; this.finish(); },
+  };
+  const tick = () => {
+    an.getByteTimeDomainData(buf);
+    let sum = 0; for (const v of buf) sum += ((v - 128) / 128) ** 2;
+    const level = Math.sqrt(sum / buf.length);
+    drop.setLevel(level * 4);
+    const now = performance.now();
+    if (level > 0.035) { heard = true; quietSince = now; }
+    if ((heard && now - quietSince > 1400) || (!heard && now - t0 > 8000) || now - t0 > 30000) return rec?.finish();
+    raf = requestAnimationFrame(tick);
+  };
+  mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  mr.onstop = () => {
+    cleanup();
+    if (cancelled) return window.__alfredo.voice("end");
+    if (!heard) return window.__alfredo.voice("error", "I didn't hear anything. Tap and try again.");
+    transcribe(new Blob(chunks, { type: mr.mimeType || "application/octet-stream" }));
+  };
+  mr.start();
+  tick();
+}
+async function transcribe(blob) {
+  setState("Writing that down…");
+  try {
+    const r = await api("/api/hear", { method: "POST", body: blob, headers: { "Content-Type": blob.type || "application/octet-stream" } });
+    if (!r.ok) throw new Error();
+    const j = await r.json();
+    if (j.text) window.__alfredo.voice("final", j.text);
+    else window.__alfredo.voice("error", "I didn't catch that. Tap and try again.");
+  } catch { window.__alfredo.voice("error", "Couldn't reach Alfred's ears on the computer. Try again, or switch Voice to this device."); }
+}
+
+async function speakLocal(t, lang) {
+  const my = ++speakSeq;
+  const r = await api("/api/speak", { method: "POST", body: JSON.stringify({ text: t, lang }) });
+  if (!r.ok) throw new Error("speak " + r.status);
+  const url = URL.createObjectURL(await r.blob());
+  if (my !== speakSeq) return URL.revokeObjectURL(url); // stopped or replaced while it was being made
+  audioOut = new Audio(url);
+  audioOut.onplay = () => window.__alfredo.tts("start");
+  audioOut.onended = audioOut.onerror = () => { URL.revokeObjectURL(url); audioOut = null; window.__alfredo.tts("end"); };
+  await audioOut.play();
+}
+function endListening() { listening = false; rec = null; stopMeter(); drop.setLevel(0); refreshState(); }
 async function startMeter() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -470,20 +612,37 @@ function spoken(text) {
 function say(text) {
   const t = spoken(text); if (!t) return;
   const lang = /[\u0600-\u06FF]/.test(t) ? "fa-IR" : "en-US";
+  if (useSpeak(lang.slice(0, 2))) return speakLocal(t, lang.slice(0, 2)).catch(() => deviceSay(t, lang));
+  deviceSay(t, lang);
+}
+function deviceSay(t, lang) {
   if (native) return native.speak(t, lang);
   if (!window.speechSynthesis) return;
   const u = new SpeechSynthesisUtterance(t); u.lang = lang;
   u.onstart = () => window.__alfredo.tts("start"); u.onend = u.onerror = () => window.__alfredo.tts("end");
   speechSynthesis.speak(u);
 }
-function stopSpeaking() { native ? native.stopSpeaking() : window.speechSynthesis?.cancel(); speaking = false; refreshState(); }
+function stopSpeaking() {
+  speakSeq++;
+  if (audioOut) { audioOut.pause(); audioOut = null; }
+  native ? native.stopSpeaking() : window.speechSynthesis?.cancel();
+  speaking = false; refreshState();
+}
 
 // ---------- menu ----------
 const menu = $("menu"), menuBtn = $("menu-btn");
 const speakLabel = () => {
   menu.querySelector('[data-act="speak"]').textContent = fa() ? `خواندن پاسخ‌ها: ${cfg.speak ? "روشن" : "خاموش"}` : `Read replies aloud: ${cfg.speak ? "on" : "off"}`;
   menu.querySelector('[data-act="followup"]').textContent = fa() ? `گوش دادن بعد از پاسخ: ${cfg.followup ? "روشن" : "خاموش"}` : `Keep listening after a reply: ${cfg.followup ? "on" : "off"}`;
+  voiceLabel();
 };
+function voiceLabel() {
+  const b = menu.querySelector('[data-act="engine"]'); if (!b) return;
+  const has = local.hear || Object.values(local.speak || {}).some(Boolean);
+  b.hidden = !has;
+  const mine = cfg.engine === "alfred";
+  b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد (Whisper و Piper)" : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own (Whisper + Piper)" : "this device's"}`;
+}
 speakLabel();
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native, onRituals: renderRituals });
 menuBtn.onclick = () => { menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden)); };
@@ -499,12 +658,14 @@ menu.onclick = async (e) => {
     menu.hidden = false; return; // keep the menu open so the choice is visible
   }
   if (a === "followup") { cfg.followup = !cfg.followup; saveConfig(); speakLabel(); }
+  if (a === "engine") { cfg.engine = cfg.engine === "alfred" ? "device" : "alfred"; saveConfig(); voiceLabel(); menu.hidden = false; return; }
   if (a === "brief") { pendingBrief = true; setState("Putting your briefing together…"); api("/api/brief", { method: "POST" }).catch(() => {}); }
   if (a === "projects") panels.projects();
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
+  if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
   if (a === "computers") computersUI?.open();
   if (a === "pair") {
