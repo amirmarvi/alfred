@@ -10,7 +10,7 @@ const ago = (unix) => {
 };
 const time = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-export function makePanels({ api, say, isDesktop, onRituals }) {
+export function makePanels({ api, say, isDesktop, onRituals, computers = null, md = esc, getFile = null }) {
   const drawer = $("drawer");
   const body = $("drawer-body");
   function open(title, html) {
@@ -284,5 +284,324 @@ export function makePanels({ api, say, isDesktop, onRituals }) {
     $("dl-folder").onclick = () => app.folder();
   }
 
-  return { activity, projects, memory, devices, accounts, onUsage, rituals, downloads, close, reset };
+  // ---- reminders: plain alarms, rung by the computers themselves, synced between them ----
+  const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const when = (unix) => {
+    if (!unix) return "";
+    const d = new Date(unix * 1000), now = new Date();
+    const day = d.toDateString() === now.toDateString() ? "Today"
+      : d.toDateString() === new Date(now.getTime() + 864e5).toDateString() ? "Tomorrow"
+      : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    return `${day} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  };
+  const localInput = (unix) => { const d = new Date(unix * 1000 - new Date(unix * 1000).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+  const REPEATS = [
+    ["", "Once"], ["day", "Every day"], ["weekdays", "Weekdays (Mon–Fri)"], ["week", "Every week"],
+    ["month", "Every month"], ["year", "Every year"], ["hour", "Every few hours"],
+  ];
+  const repeatKey = (rep) => !rep ? "" : rep.every === "day" && rep.days && rep.days.join() === "mon,tue,wed,thu,fri" ? "weekdays" : rep.every;
+  let remOpen = false, remView = null;
+  const STATE = { ringing: "Ringing", waiting: "", paused: "Paused", over: "Rang", done: "Done" };
+
+  function remRow(r) {
+    const next = r.next ? when(r.next) : r.last_rang ? `rang ${when(r.last_rang)}` : when(r.at);
+    const tag = STATE[r.state];
+    return `<li class="row rem ${esc(r.state)}">
+        <span class="what" dir="auto">${esc(r.text)}</span>
+        <span class="how">${esc(next)}${r.repeat_label ? `, ${esc(r.repeat_label)}` : ""}${r.where ? ` · rings on ${esc(r.where_label)}` : ""}${r.snooze && r.next === r.snooze ? " (snoozed)" : ""}${tag ? ` · <b>${esc(tag)}</b>` : ""}${r.from ? ` · <small>set on ${esc(r.from)}</small>` : ""}</span>
+        <span class="rem-acts">
+          ${r.state === "ringing" ? `<button class="link" data-rdone="${esc(r.id)}" type="button">Done</button><button class="link" data-rsnooze="${esc(r.id)}" type="button">Snooze 10 min</button>` : ""}
+          ${r.state === "waiting" || r.state === "paused" ? `<button class="link" data-rpause="${esc(r.id)}" data-paused="${r.paused ? 1 : 0}" type="button">${r.paused ? "Resume" : "Pause"}</button>` : ""}
+          <button class="link" data-redit="${esc(r.id)}" type="button">Edit</button>
+          <button class="link danger" data-rdel="${esc(r.id)}" type="button">Delete</button>
+        </span>
+      </li>`;
+  }
+  function peerRow(p) {
+    return `<li class="row peer">
+        <span class="what">${esc(p.name || p.id)} <small class="pill ${p.online ? "ok" : "off"}">${p.online ? "in sync" : "not reached"}</small></span>
+        <span class="how" dir="ltr">${esc(p.url)}${p.ok ? `, last synced ${esc(ago(p.ok))}` : ""}${p.error ? ` · ${esc(p.error)}` : ""}</span>
+        <button class="link danger" data-unlink="${esc(p.id)}" type="button">Unlink</button>
+      </li>`;
+  }
+  function drawReminders(v, msg = "") {
+    remView = v; remOpen = true;
+    const live = v.items.filter((r) => r.state !== "done" && r.state !== "over");
+    const past = v.items.filter((r) => r.state === "done" || r.state === "over").slice(0, 20);
+    open("Reminders", `
+      <p class="hint">They ring by themselves on every linked computer and your phone, with Done and Snooze. Just tell Alfred, "remind me at 9 to call Morris", or add one here.</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      ${live.length ? `<ul class="rows">${live.map(remRow).join("")}</ul>` : `<p class="empty">No reminders waiting.</p>`}
+      <div class="panel-actions"><button class="btn solid" id="rem-add" type="button">Add a reminder</button></div>
+      ${past.length ? `<details class="rem-past"><summary>Finished (${past.length})</summary><ul class="rows">${past.map(remRow).join("")}</ul></details>` : ""}
+      <h3>Linked computers</h3>
+      <p class="hint">This is <b>${esc(v.computer.name)}</b>. Linked computers keep one list between them, directly, without Claude.</p>
+      ${v.peers.length ? `<ul class="rows">${v.peers.map(peerRow).join("")}</ul>` : `<p class="empty">Not linked with any other computer yet.</p>`}
+      <div class="panel-actions">
+        ${computers && computers().length > 1 ? `<button class="btn solid" id="rem-linkall" type="button">Link all my computers</button>` : ""}
+        <button class="btn ghost" id="rem-code" type="button">Show a link code</button>
+        <button class="btn ghost" id="rem-enter" type="button">Enter a code</button>
+      </div>
+      <div id="rem-link"></div>`);
+    $("rem-add").onclick = () => editReminder(null);
+    body.querySelectorAll("[data-rdone]").forEach((b) => (b.onclick = () => remAct(`/api/reminders/${b.dataset.rdone}/done`)));
+    body.querySelectorAll("[data-rsnooze]").forEach((b) => (b.onclick = () => remAct(`/api/reminders/${b.dataset.rsnooze}/snooze`, { minutes: 10 })));
+    body.querySelectorAll("[data-rpause]").forEach((b) => (b.onclick = () => remAct(`/api/reminders/${b.dataset.rpause}`, { paused: b.dataset.paused !== "1" }, "PUT")));
+    body.querySelectorAll("[data-redit]").forEach((b) => (b.onclick = () => editReminder(v.items.find((r) => r.id === b.dataset.redit))));
+    body.querySelectorAll("[data-rdel]").forEach((b) => (b.onclick = () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to delete"; return; }
+      remAct(`/api/reminders/${b.dataset.rdel}/delete`);
+    }));
+    body.querySelectorAll("[data-unlink]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to unlink"; return; }
+      const r = await api(`/api/peers/${b.dataset.unlink}/remove`, { method: "POST" });
+      reminders(r.ok ? "Unlinked. Each computer keeps the reminders it has now." : await detail(r, "Couldn't unlink."));
+    }));
+    $("rem-code").onclick = async () => {
+      const r = await api("/api/peers/invite", { method: "POST" });
+      if (!r.ok) return reminders(await detail(r, "Couldn't make a code."));
+      const j = await r.json();
+      $("rem-link").innerHTML = `<p class="hint">On the other computer, open Reminders, tap "Enter a code", and give it this computer's address and the code. Good for 5 minutes.</p>
+        <p class="pair-code" dir="ltr">${esc(j.code)}</p><p class="hint" dir="ltr">${j.addresses.map(esc).join("  or  ")}</p>`;
+    };
+    $("rem-enter").onclick = () => {
+      $("rem-link").innerHTML = `<p class="hint">The other computer's address and the code it shows under "Show a link code".</p>
+        <input id="rem-url" dir="ltr" placeholder="Address, like 192.168.100.199:47900" aria-label="Other computer's address" autocomplete="off">
+        <input id="rem-pin" dir="ltr" inputmode="numeric" maxlength="6" placeholder="6-digit code" aria-label="Link code" autocomplete="off">
+        <div class="panel-actions"><button class="btn solid" id="rem-link-go" type="button">Link</button></div>`;
+      $("rem-url").focus();
+      $("rem-link-go").onclick = async () => {
+        $("rem-link-go").disabled = true; $("rem-link-go").textContent = "Linking…";
+        const r = await api("/api/peers/link", { method: "POST", body: JSON.stringify({ url: $("rem-url").value, code: $("rem-pin").value }) });
+        reminders(r.ok ? `Linked with ${(await r.json()).name}. Reminders sync within a minute.` : await detail(r, "Couldn't link."));
+      };
+    };
+    const all = $("rem-linkall");
+    if (all) all.onclick = async () => {
+      all.disabled = true; all.textContent = "Linking…";
+      reminders(await linkAll());
+    };
+  }
+  async function remAct(path, payload, method = "POST") {
+    const r = await api(path, { method, ...(payload ? { body: JSON.stringify(payload) } : {}) });
+    reminders(r.ok ? "" : await detail(r, "Couldn't do that."));
+  }
+  async function reminders(msg = "") {
+    if (remView) drawReminders(remView, msg);
+    else open("Reminders", `<p class="hint">Fetching the reminders…</p>`);
+    const r = await api("/api/reminders").catch(() => null);
+    if (!r || !r.ok) return fail("Reminders");
+    drawReminders(await r.json(), msg);
+  }
+  async function editReminder(r) {
+    remOpen = false;
+    if (!remView) { const res = await api("/api/reminders").catch(() => null); if (res && res.ok) remView = await res.json(); }
+    const at = r ? (r.next || r.at) : Math.ceil(Date.now() / 1000 / 300) * 300 + 3600;
+    const key = repeatKey(r?.repeat);
+    open(r ? "Change reminder" : "New reminder", `
+      <textarea id="rem-text" dir="auto" rows="2" maxlength="300" placeholder="What should I remind you?" aria-label="Reminder">${esc(r?.text || "")}</textarea>
+      <label class="field"><span>When</span><input id="rem-at" type="datetime-local" value="${localInput(at)}"></label>
+      <label class="field"><span>Repeat</span><select id="rem-rep">${REPEATS.map(([k, l]) => `<option value="${k}"${k === key ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="field" id="rem-n-wrap" ${key === "hour" ? "" : "hidden"}><span>Every how many hours</span><input id="rem-n" type="number" min="1" max="48" value="${r?.repeat?.n || 2}"></label>
+      <fieldset class="where"><legend>Rings on</legend>
+        ${[{ id: "phone", name: "Phone" }, ...(remView?.computers || [])].map((c) => `
+          <label class="check"><input type="checkbox" value="${esc(c.id)}" ${!r?.where || r.where.includes(c.id) ? "checked" : ""}><span>${esc(c.name || c.id)}${c.id === remView?.computer?.id ? " <small>(this computer)</small>" : ""}</span></label>`).join("")}
+      </fieldset>
+      <p class="hint" role="alert" id="rem-err"></p>
+      <div class="panel-actions"><button class="btn ghost" id="rem-back" type="button">Back</button><button class="btn solid" id="rem-save" type="button">${r ? "Save" : "Set reminder"}</button></div>`);
+    $("rem-text").focus();
+    $("rem-rep").onchange = () => ($("rem-n-wrap").hidden = $("rem-rep").value !== "hour");
+    $("rem-back").onclick = () => reminders();
+    $("rem-save").onclick = async () => {
+      const text = $("rem-text").value.trim(); if (!text) return $("rem-text").focus();
+      const t = new Date($("rem-at").value).getTime() / 1000;
+      if (!t) return ($("rem-err").textContent = "Pick a date and time.");
+      const k = $("rem-rep").value;
+      const repeat = !k ? null : k === "weekdays" ? { every: "day", days: ["mon", "tue", "wed", "thu", "fri"] }
+        : k === "hour" ? { every: "hour", n: +$("rem-n").value || 1 } : { every: k };
+      const boxes = [...body.querySelectorAll(".where input")];
+      const picked = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (!picked.length) return ($("rem-err").textContent = "Pick at least one place for it to ring.");
+      const payload = { text, at: t, repeat, tz: ZONE, where: picked.length === boxes.length ? null : picked };
+      const res = r ? await api(`/api/reminders/${r.id}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await api("/api/reminders", { method: "POST", body: JSON.stringify(payload) });
+      if (!res.ok) return ($("rem-err").textContent = await detail(res, "Couldn't save it."));
+      const saved = await res.json();
+      reminders(`${r ? "Changed" : "Set"}: rings ${when(saved.next) || "now"}.`);
+    };
+  }
+  // Live: any computer's change arrives here through the core.
+  function onReminders() {
+    if (remOpen && !drawer.hidden && $("rem-add")) reminders();
+  }
+  // The phone knows every computer it's paired with: link each pair, so they sync with each other.
+  async function linkAll() {
+    const list = computers();
+    const call = (c, path, opts = {}) => fetch(c.server.replace(/\/$/, "") + path, {
+      ...opts, headers: { "Content-Type": "application/json", Authorization: "Bearer " + c.token },
+    });
+    const info = await Promise.all(list.map(async (c) => {
+      try {
+        const r = await call(c, "/api/peers"); if (!r.ok) return null;
+        const j = await r.json(); return { c, id: j.computer.id, peers: new Set(j.peers.map((p) => p.id)) };
+      } catch { return null; }
+    }));
+    const up = info.filter(Boolean), done = [], failed = [];
+    for (let i = 0; i < up.length; i++) for (let j = i + 1; j < up.length; j++) {
+      const a = up[i], b = up[j];
+      if (a.id === b.id || a.peers.has(b.id)) continue;
+      try {
+        const inv = await call(b.c, "/api/peers/invite", { method: "POST" });
+        if (!inv.ok) throw new Error(await detail(inv, "no code"));
+        const { code } = await inv.json();
+        const r = await call(a.c, "/api/peers/link", { method: "POST", body: JSON.stringify({ url: b.c.server, code }) });
+        if (!r.ok) throw new Error(await detail(r, "couldn't link"));
+        a.peers.add(b.id); done.push(`${a.c.name} ↔ ${b.c.name}`);
+      } catch (e) { failed.push(`${a.c.name} ↔ ${b.c.name}: ${e.message}`); }
+    }
+    const off = list.length - up.length;
+    return [done.length ? `Linked ${done.join(", ")}.` : failed.length ? "" : "All your computers were already linked.",
+      failed.length ? `Couldn't link ${failed.join("; ")}.` : "", off ? `${off} computer${off > 1 ? "s" : ""} didn't answer.` : ""].filter(Boolean).join(" ");
+  }
+
+  // ---- other Alfreds: who's there, what they're doing, tasks handed between them ----
+  const TSTATE = { queued: "Queued", working: "Working", waiting: "Needs your go-ahead", done: "Done", failed: "Failed", stopped: "Stopped" };
+  let agentsOpen = false, taskOpen = null, taskView = null;
+  const pill = (st) => `<small class="pill task-${esc(st)}">${esc(TSTATE[st] || st)}</small>`;
+  function taskRow(t) {
+    const who = t.direction === "out" ? `to ${esc(t.to.name)}` : `from ${esc(t.from.name)}`;
+    return `<li><button class="row-btn task-row" type="button" data-task="${esc(t.id)}">
+        <span class="what" dir="auto">${esc(t.title)} ${pill(t.state)}</span>
+        <span class="how">${who}, ${esc(ago(t.created))}${t.progress && t.state !== "done" ? ` · ${esc(t.progress)}` : ""}</span>
+      </button></li>`;
+  }
+  function agentCard(a, me) {
+    const status = !a.online ? `not reachable${a.error ? `: ${esc(a.error)}` : ""}` : a.busy ? `busy: ${esc(a.doing || "working")}` : "idle";
+    return `<li class="row agent">
+        <span class="what">${esc(a.name)} ${me ? "<small>(this computer)</small>" : `<small class="pill ${a.online ? "ok" : "off"}">${a.online ? "online" : "offline"}</small>`}</span>
+        <span class="how">${esc(a.machine || "")}${a.machine ? " · " : ""}${status}${a.tasks_running ? ` · ${a.tasks_running} task${a.tasks_running > 1 ? "s" : ""} running` : ""}</span>
+        ${!me && a.online ? `<button class="link" data-give="${esc(a.id)}" data-name="${esc(a.name)}" type="button">Give it a task</button>` : ""}
+      </li>`;
+  }
+  async function agents(msg = "") {
+    taskOpen = null;
+    open("Agents", `<p class="hint">Checking on your Alfreds…</p>`);
+    const r = await api("/api/agents").catch(() => null);
+    if (!r || !r.ok) return fail("Agents");
+    const v = await r.json();
+    agentsOpen = true;
+    open("Agents", `
+      <p class="hint">Your Alfreds on each computer. Ask any of them to hand work to another ("ask the Linux PC to build the app"), or give one a task here, then follow it and talk to it.</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      <ul class="rows">${agentCard(v.me, true)}${v.peers.map((a) => agentCard(a, false)).join("")}</ul>
+      ${v.peers.length ? "" : `<p class="empty">No other computers linked yet. Link them under Reminders, then they show up here.</p>`}
+      <h3>Tasks</h3>
+      ${v.tasks.length ? `<ul class="rows">${v.tasks.map(taskRow).join("")}</ul>` : `<p class="empty">No tasks yet.</p>`}`);
+    body.querySelectorAll("[data-task]").forEach((b) => (b.onclick = () => task(b.dataset.task)));
+    body.querySelectorAll("[data-give]").forEach((b) => (b.onclick = () => giveTask(b.dataset.give, b.dataset.name)));
+  }
+  function giveTask(id, name) {
+    agentsOpen = false;
+    open(`A task for ${name}`, `
+      <p class="hint">Say it as you'd say it to Alfred there. It runs on ${esc(name)} as its own conversation; anything that needs a go-ahead asks you.</p>
+      <textarea id="give-text" dir="auto" rows="5" placeholder="Pull the alfred repo, build the Android app and send me the APK"></textarea>
+      <p class="hint" role="alert" id="give-err"></p>
+      <div class="panel-actions"><button class="btn ghost" id="give-back" type="button">Back</button><button class="btn solid" id="give-go" type="button">Hand it over</button></div>`);
+    $("give-text").focus();
+    $("give-back").onclick = () => agents();
+    $("give-go").onclick = async () => {
+      const text = $("give-text").value.trim(); if (!text) return $("give-text").focus();
+      $("give-go").disabled = true; $("give-go").textContent = "Handing over…";
+      const r = await api("/api/agents/tasks", { method: "POST", body: JSON.stringify({ to: id, task: text }) });
+      if (!r.ok) { $("give-go").disabled = false; $("give-go").textContent = "Hand it over"; return ($("give-err").textContent = await detail(r, "Couldn't hand it over.")); }
+      task((await r.json()).id);
+    };
+  }
+  function entryHtml(t, e) {
+    const ev = e.ev;
+    switch (ev.type) {
+      case "user": return `<div class="tmsg user"><p dir="auto">${esc(ev.text)}</p></div>`;
+      case "text": return `<div class="tmsg alfred">${md(ev.text)}</div>`;
+      case "tool": return `<p class="tstep" data-tool="${esc(ev.id)}"><i></i>${esc(ev.verb)} <span dir="ltr">${esc(ev.summary)}</span></p>`;
+      case "tool_result": return ev.ok ? "" : `<p class="tstep failed"><i></i>That step failed</p>`;
+      case "approval": {
+        const open = (taskView?.pending || []).some((a) => a.id === ev.id);
+        return `<div class="tappr ${open ? "open" : ""}"><p><b>${esc(ev.title)}</b>${ev.risk === "high" ? " <small class=\"pill off\">high risk</small>" : ""}</p>
+          <pre dir="ltr">${esc(String(ev.detail || "").slice(0, 600))}</pre>
+          ${open ? (ev.risk === "high" && t.direction === "out" ? `<p class="hint">High risk: approve it on your phone (open Alfred there and hold to run).</p>`
+            : `<p class="rem-acts"><button class="link" data-appr="${esc(ev.id)}" data-allow="1" type="button">Run it</button><button class="link danger" data-appr="${esc(ev.id)}" data-allow="0" type="button">Don't run</button></p>`) : ""}</div>`;
+      }
+      case "approval_closed": return `<p class="tstep ${ev.allowed ? "" : "failed"}"><i></i>${ev.allowed ? "Allowed" : "Declined"}${ev.by ? ` by ${esc(ev.by)}` : ""}</p>`;
+      case "file": return `<p class="tstep file"><i></i>Sent <b dir="auto">${esc(ev.name)}</b> <button class="link" data-file="${esc(ev.id)}" data-fname="${esc(ev.name)}" data-mime="${esc(ev.mime || "")}" type="button">${getFile ? "Get it" : ""}</button></p>`;
+      case "error": return `<p class="tstep failed"><i></i>${esc(ev.message)}</p>`;
+      case "alert": return `<p class="tstep"><i></i>${esc(ev.text)}</p>`;
+      default: return "";
+    }
+  }
+  function drawTask(t, msg = "") {
+    taskView = t; taskOpen = t.id; agentsOpen = false;
+    const who = t.direction === "out" ? `on ${esc(t.to.name)}, asked from here` : `here, asked by ${esc(t.from.name)}`;
+    const live = ["queued", "working", "waiting"].includes(t.state);
+    open(t.title, `
+      <p class="hint">${pill(t.state)} Running ${who}, ${esc(ago(t.created))}.</p>
+      <p class="tprog ${live ? "live" : ""}" id="task-prog">${esc(live ? t.progress || "" : t.state === "done" ? "Finished" : t.progress || "")}</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      <div class="tlog" id="task-log">${t.log.map((e) => entryHtml(t, e)).join("")}</div>
+      <div class="tsay"><textarea id="task-say" dir="auto" rows="2" placeholder="Talk to this task: answer it, change course…" aria-label="Message to the task"></textarea>
+        <div class="panel-actions">
+          <button class="btn ghost" id="task-back" type="button">All tasks</button>
+          ${live ? `<button class="btn ghost danger" id="task-stop" type="button">Stop</button>` : ""}
+          <button class="btn solid" id="task-send" type="button">Send</button>
+        </div></div>`);
+    const log = $("task-log"); log.scrollTop = log.scrollHeight;
+    bindTask(t);
+  }
+  function bindTask(t) {
+    body.querySelectorAll("[data-appr]").forEach((b) => (b.onclick = async () => {
+      b.parentElement.textContent = "Sending…";
+      const r = await api(`/api/agents/tasks/${t.id}/approve`, { method: "POST", body: JSON.stringify({ id: b.dataset.appr, allow: b.dataset.allow === "1" }) });
+      if (!r.ok) task(t.id, await detail(r, "Couldn't send that."));
+    }));
+    body.querySelectorAll("[data-file]").forEach((b) => (b.onclick = () => getFile && getFile({ id: t.direction === "out" ? `${t.id}~${b.dataset.file}` : b.dataset.file, name: b.dataset.fname, mime: b.dataset.mime }, b)));
+    const back = $("task-back"); if (back) back.onclick = () => agents();
+    const stop = $("task-stop"); if (stop) stop.onclick = async () => {
+      if (stop.dataset.sure !== "1") { stop.dataset.sure = "1"; stop.textContent = "Tap again to stop"; return; }
+      const r = await api(`/api/agents/tasks/${t.id}/stop`, { method: "POST" });
+      task(t.id, r.ok ? "Asked it to stop." : await detail(r, "Couldn't stop it."));
+    };
+    const send = $("task-send"); if (send) send.onclick = async () => {
+      const text = $("task-say").value.trim(); if (!text) return $("task-say").focus();
+      send.disabled = true;
+      const r = await api(`/api/agents/tasks/${t.id}/say`, { method: "POST", body: JSON.stringify({ text }) });
+      send.disabled = false;
+      if (r.ok) $("task-say").value = ""; else task(t.id, await detail(r, "Couldn't send it."));
+    };
+  }
+  async function task(id, msg = "") {
+    const r = await api(`/api/agents/tasks/${encodeURIComponent(id)}`).catch(() => null);
+    if (!r || !r.ok) return fail("Task");
+    drawTask(await r.json(), msg);
+  }
+  // Live, from the core: a task changed, or took a step.
+  function onTask(t) {
+    if (taskOpen === t.id && !drawer.hidden && taskView) {
+      const stateChanged = taskView.state !== t.state || JSON.stringify(taskView.pending) !== JSON.stringify(t.pending);
+      Object.assign(taskView, t);
+      if (stateChanged) return drawTask(taskView);
+      const pr = $("task-prog"); if (pr) pr.textContent = t.progress || "";
+    } else if (agentsOpen && !drawer.hidden) agents();
+  }
+  function onTaskEvent(tid, entry) {
+    if (taskOpen !== tid || drawer.hidden || !taskView) return;
+    if (taskView.log.some((e) => e.n === entry.n)) return;
+    taskView.log.push(entry);
+    const log = $("task-log"); if (!log) return;
+    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.insertAdjacentHTML("beforeend", entryHtml(taskView, entry));
+    bindTask(taskView);
+    if (near) log.scrollTop = log.scrollHeight;
+  }
+
+  return { activity, projects, memory, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+    agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

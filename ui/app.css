@@ -563,3 +563,55 @@ body.is-switching .log, body.is-switching .rituals { opacity: 0; transition: opa
 .row.dl .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .row.dl .how { grid-column: 1; }
 .row.dl .dl-acts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 4px; align-self: center; }
+
+/* reminders: a ring in the conversation, and the drawer */
+.alert.reminder { border-inline-start: 2px solid var(--lens); }
+.alert.reminder i { background: var(--lens); animation: rem-pulse 1.4s ease-in-out 3; }
+.alert.reminder.missed i { background: var(--amber); }
+.alert .rem-body { flex: 1; min-width: 0; }
+.alert .rem-head { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; opacity: .75; margin-bottom: 2px !important; }
+.rem-acts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px !important; }
+@keyframes rem-pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--lens) 25%, transparent); } }
+.row.rem { display: flex; flex-direction: column; gap: 2px; }
+.row.rem.ringing .what { color: var(--lens); }
+.row.rem.paused .what, .row.rem.done .what, .row.rem.over .what { opacity: .6; }
+.rem-past { margin: 12px 0; }
+.rem-past summary { cursor: pointer; opacity: .8; }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.off { color: var(--amber); border-color: var(--amber); }
+.field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; }
+.field > span { opacity: .8; }
+.field input, .field select { flex: 0 1 60%; min-width: 0; width: auto; height: 42px; margin: 0; padding: 0 12px; background: var(--surface); border: 1px solid var(--hair); border-radius: 0; color: var(--ink); font: inherit; font-size: 15px; color-scheme: dark; }
+.field input:focus, .field select:focus { border-color: var(--lens); outline: none; }
+#rem-link input { display: block; width: 100%; margin: 8px 0; }
+@media (prefers-reduced-motion: reduce) { .alert.reminder i { animation: none; } }
+.where { border: 1px solid var(--hair); margin: 12px 0; padding: 8px 12px 4px; }
+.where legend { padding: 0 6px; opacity: .8; }
+.check { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--lens); }
+
+/* other Alfreds: task cards, the task view */
+.alert.task-card i { background: var(--lens); }
+.alert.task-card[data-state="working"] i, .alert.task-card[data-state="queued"] i { animation: rem-pulse 1.4s ease-in-out infinite; }
+.alert.task-card[data-state="waiting"] i { background: var(--amber); }
+.alert.task-card[data-state="failed"] i, .alert.task-card[data-state="stopped"] i { background: var(--bad); }
+.task-prog { font-size: 13px; opacity: .75; margin-top: 2px !important; }
+.pill.task-working, .pill.task-queued { color: var(--lens); border-color: var(--lens); }
+.pill.task-waiting { color: var(--amber); border-color: var(--amber); }
+.pill.task-done { color: var(--ok); border-color: var(--ok); }
+.pill.task-failed, .pill.task-stopped { color: var(--bad); border-color: var(--bad); }
+.tprog { font-size: 13px; opacity: .8; min-height: 1.2em; }
+.tprog.live { color: var(--lens); }
+.tlog { max-height: 52vh; overflow-y: auto; border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); padding: 10px 0; margin: 8px 0; }
+.tmsg { margin: 8px 0; }
+.tmsg.user p { margin: 0; padding: 8px 12px; background: var(--surface); border-inline-start: 2px solid var(--lens); }
+.tmsg.alfred p, .tmsg.alfred li { font-size: 15px; }
+.tstep { display: flex; gap: 8px; align-items: baseline; font-size: 13px; opacity: .8; margin: 4px 0; overflow-wrap: anywhere; }
+.tstep i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); transform: translateY(-1px); }
+.tstep.failed i { background: var(--bad); }
+.tstep.file i { background: var(--lens); }
+.tappr { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--hair); }
+.tappr.open { border-color: var(--amber); }
+.tappr pre { white-space: pre-wrap; font-size: 12px; max-height: 140px; overflow: auto; margin: 6px 0; }
+.tsay textarea { width: 100%; }
+@media (prefers-reduced-motion: reduce) { .alert.task-card i { animation: none !important; } }

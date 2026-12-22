@@ -81,16 +81,37 @@ To give {user} a file (a PDF you made, an image, an export, a log), call the sen
 its absolute path. It appears in the app as a card they tap to save and open it on the phone. Do this
 whenever they ask for a file or you've made one for them; a path on this computer is no use on a phone.
 
-Daily rules: the quick buttons live in {rules} (JSON list) and belong to this computer only; other
-computers keep their own. A button with "at" runs by itself every day at that local time:
+Reminders ("remind me to ...", "every morning at 8 tell me ...", "wake me at ..."): use the reminder
+tools, never a daily rule. A reminder rings by itself at its time, with no Claude turn, on every linked
+computer and on the phone, with Done and Snooze. It's synced across all of {user}'s linked computers,
+so you can list, change, snooze or delete any of them from here, wherever it was set. Each one rings
+everywhere unless {user} says where (only the phone, only the Mac, ...): pass that as `where`. Times are local
+to this computer ({tz}) unless {user} names another zone; reminders_list also tells you the time now. Confirm in one line with
+the day and time it will ring (and how it repeats). To find one, list first, then use its id.
+
+Other Alfreds: {user} has Alfred on more than one computer, linked together. agents_list shows them
+(online, busy, what they're doing). When work belongs on another computer (its files, its tools: the
+Android app is built on the Linux PC, for example), hand it over with agent_task, in plain words, with
+everything it needs to know; it runs there as its own conversation and {user} can follow it live and talk
+to it in the app (menu: Agents). Tell {user} in one line that you handed it over; when it finishes you'll
+be told the result, and then you tell {user}. agent_tasks shows tasks and their latest steps; agent_message
+sends a task a follow-up; agent_stop stops one. Files it sends reach {user}'s phone directly.
+
+Daily rules are different: the quick buttons live in {rules} (JSON list) and belong to this computer
+only; other computers keep their own. Use one only when the work needs you (checking, summarizing,
+a report), not for a plain reminder. A button with "at" runs by itself every day at that local time:
 {{"name": "Cluster report", "prompt": "what to do", "at": "08:00", "days": ["mon","tue","wed","thu","fri"]}}
-("days" optional, omit for every day). When {user} asks for something daily or at a fixed time, add or
+("days" optional, omit for every day). When {user} asks for a daily check or report at a fixed time, add or
 change a rule there with Edit or Write (no approval needed), then confirm the time and days in one line.
 Scheduled runs are read-only: they can look, write files only into {reports}, and send them with send_to_phone.
 """
 
 MAX_SEND = 200 * 1024 * 1024
 SEND_TOOL = "mcp__alfred__send_to_phone"
+REMINDER_READ = "mcp__alfred__reminders_list"
+REMINDER_TOOLS = {REMINDER_READ, "mcp__alfred__reminder_add", "mcp__alfred__reminder_change", "mcp__alfred__reminder_delete"}
+AGENT_READ = {"mcp__alfred__agents_list", "mcp__alfred__agent_tasks"}
+AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop"}
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{12,32}$")
 
 # Tools that only look. Everything else asks.
@@ -149,6 +170,15 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "Task": ("Asked a helper to", g("description", "")),
         "TodoWrite": ("Updated the plan", ""),
         "mcp__alfred__send_to_phone": ("Sent to your phone", g("path", "")),
+        "mcp__alfred__reminders_list": ("Looked at the reminders", ""),
+        "mcp__alfred__reminder_add": ("Set a reminder", g("text", "")),
+        "mcp__alfred__reminder_change": ("Changed a reminder", g("id", "")),
+        "mcp__alfred__reminder_delete": ("Deleted a reminder", g("id", "")),
+        "mcp__alfred__agents_list": ("Checked on the other Alfreds", ""),
+        "mcp__alfred__agent_task": (f"Handed a task to {g('to', 'another computer')}", g("title", "") or g("task", "")),
+        "mcp__alfred__agent_tasks": ("Looked at the handed-over tasks", g("id", "")),
+        "mcp__alfred__agent_message": ("Sent a task a message", g("text", "")),
+        "mcp__alfred__agent_stop": ("Stopped a task", g("id", "")),
     }
     verb, summary = table.get(name, ("Used", name))
     return verb, str(summary)[:400]
@@ -176,16 +206,20 @@ MEDIA_COMPACT_BYTES = int(os.environ.get("ALFREDO_MEDIA_COMPACT_BYTES", "400000"
 
 
 class Butler:
-    def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records):
+    def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records,
+                 state_file: Path | None = None, task: dict | None = None):
         self.home, self.workdir, self.user, self.broadcast, self.records = home, workdir, user, broadcast, records
         self.accounts = Accounts(home)
         self.uploads = home / "uploads"
         self.uploads.mkdir(exist_ok=True)
         self.outbox = home / "outbox"  # files sent to the phone: outbox/<id>/<name>, served by /api/files/<id>
         self.outbox.mkdir(mode=0o700, exist_ok=True)
+        self.reminders = None  # reminders.Reminders, set by the server
         self._tools = self._make_tools()
         self._mem_seen = 0.0
-        self.state_file = home / "state.json"
+        self.state_file = state_file or home / "state.json"
+        self.task = task      # set when this Butler is doing a task another computer's Alfred handed over
+        self.agents = None    # agents.Agents, set by the server (the main Butler only)
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
         self.queue: asyncio.Queue[tuple[str, str | None, dict | None]] = asyncio.Queue()
@@ -234,11 +268,23 @@ class Butler:
         self._mem_seen = self.records.memory_mtime()
         return PERSONA.format(user=self.user.title(), host=os.uname().nodename, machine="Mac" if sys.platform == "darwin" else "Linux PC", workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
-                              uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports)
+                              uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports,
+                              tz=self.reminders.tz if self.reminders else "local time")
 
     async def alert(self, level: str, text: str, kind: str = "watch") -> None:
         """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
         await self._emit({"type": "alert", "level": level, "text": text, "kind": kind})
+        self._save()
+
+    async def ring(self, rem: dict, occurrence: float, late: float) -> None:
+        """A reminder's time came: it rings on every screen and the phone, no Claude involved."""
+        when = time.strftime("%H:%M", time.localtime(occurrence))
+        await self._emit({"type": "reminder", "id": rem["id"], "text": rem["text"], "occurrence": occurrence,
+                          "late": int(late), "missed": late > 120, "when": when, "repeat": rem["repeat_label"],
+                          "from": rem["from"], "where": rem["where"],
+                          # where it makes a sound: this computer's own windows, and/or the phone
+                          "here": not rem["where"] or self.reminders.me["id"] in rem["where"],
+                          "phone": not rem["where"] or "phone" in rem["where"]})
         self._save()
 
     async def start(self) -> None:
@@ -300,11 +346,17 @@ class Butler:
         if self.client and self.busy:
             await self.client.interrupt()
 
-    def answer(self, approval_id: str, allow: bool, by: str | None = None) -> None:
+    def answer(self, approval_id: str, allow: bool, by: str | None = None) -> bool:
         item = self.pending.get(approval_id)
         if item and not item[0].done():
             item[1]["by"] = by
             item[0].set_result(allow)
+            return True
+        return False
+
+    async def notice(self, text: str, rule: dict) -> None:
+        """Something Alfred should hear and pass on (a handed-over task finished): a short, read-only turn."""
+        await self.queue.put((text, None, rule))
 
     async def _progress(self, phase: str, text: str) -> None:
         """Tell every screen what's happening now: sending, thinking, writing, running a step, retrying."""
@@ -341,7 +393,8 @@ class Butler:
     async def _run(self) -> None:
         while True:
             text, cid, rule = await self.queue.get()
-            shown = {"type": "user", "text": text, **({"rule": rule["name"], "at": rule["at"]} if rule else {})}
+            shown = {"type": "user", "text": text, **({"rule": rule["name"], "at": rule["at"], "kind": rule.get("kind", "rule"),
+                                                       **({"task": rule["task"]} if rule.get("task") else {})} if rule else {})}
             if self.records.over_cap():
                 await self._emit(shown)
                 await self._emit({"type": "error", "message": f"Today's spending cap of ${self.records.daily_cap:.2f} is reached. Raise ALFREDO_DAILY_USD to keep going."})
@@ -354,14 +407,16 @@ class Butler:
             stall = asyncio.create_task(self._watch_stall())
             final = ""
             prompt = text
-            if rule:
+            if rule and rule.get("kind") == "task":
+                prompt = text  # the note already says what happened and what to do
+            elif rule:
                 self.reports.mkdir(mode=0o700, exist_ok=True)
                 prompt = (f"(Daily rule \"{rule['name']}\", running by itself at {rule['at']}. Nobody is watching, so this "
                           f"run is read-only: look and report; write files only into {self.reports} and send them "
                           f"with send_to_phone. Keep the reply short, it arrives as a notification.)\n\n{text}")
             if self.records.memory_mtime() != self._mem_seen:
                 self._mem_seen = self.records.memory_mtime()
-                prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{text}"
+                prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{prompt}"
             try:
                 await self.client.query(prompt)
                 async for msg in self.client.receive_response():
@@ -508,7 +563,189 @@ class Butler:
                 return {"content": [{"type": "text", "text": f"Not sent: {e}"}], "is_error": True}
             return {"content": [{"type": "text", "text": f"Sent {ev['name']} ({ev['size']} bytes) to the app."}]}
 
-        return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=[send_to_phone])
+        def ok(text: str) -> dict:
+            return {"content": [{"type": "text", "text": text}]}
+
+        def bad(text: str) -> dict:
+            return {"content": [{"type": "text", "text": text}], "is_error": True}
+
+        def line(r: dict) -> str:
+            nxt = time.strftime("%a %Y-%m-%d %H:%M", time.localtime(r["next"])) if r["next"] else "-"
+            rep = f", {r['repeat_label']}" if r["repeat_label"] else ""
+            frm = f", set on {r['from']}" if r["from"] else ""
+            return f"{r['id']}: \"{r['text']}\" next {nxt}{rep}, rings on {r['where_label']} [{r['state']}{frm}]"
+
+        when_doc = ("When: ISO local date-time like 2026-12-21T21:00 (this computer's zone unless it carries an "
+                    "offset), or HH:MM for the next such time, or an epoch number.")
+        repeat_schema = {"type": "object", "description": "Omit for a one-off. every: hour|day|week|month|year; n: every n of them; "
+                         "days: weekdays like [\"mon\",\"wed\"] (with day or week); until: ISO date-time to stop.",
+                         "properties": {"every": {"type": "string"}, "n": {"type": "integer"},
+                                        "days": {"type": "array", "items": {"type": "string"}}, "until": {"type": "string"}}}
+
+        where_schema = {"type": "array", "items": {"type": "string"},
+                        "description": "Where it makes a sound and shows: \"phone\" and/or computer names (see reminders_list), "
+                                       "or [\"all\"]. Omit for everywhere (the usual)."}
+
+        def clean_rep(rep):
+            if isinstance(rep, dict) and rep.get("until") and not isinstance(rep["until"], (int, float)):
+                from .reminders import parse_when
+                rep = {**rep, "until": parse_when(rep["until"], butler.reminders.tz)}
+            return rep
+
+        @tool("reminders_list", "List the reminders on all linked computers: id, words, next time, how it repeats, "
+              "state (waiting, ringing, paused, done, over) and which computer set it.",
+              {"type": "object", "properties": {"include_done": {"type": "boolean"}}})
+        async def reminders_list(args: dict) -> dict:
+            rows = butler.reminders.listing(bool(args.get("include_done")))
+            comps = ", ".join(f"{c.get('name')} ({c['id']})" for c in butler.reminders.computers())
+            head = f"Now: {time.strftime('%A %Y-%m-%d %H:%M')} ({butler.reminders.tz}). This computer: {butler.reminders.me['name']}. Can ring on: phone, {comps}\n"
+            return ok(head + ("\n".join(line(r) for r in rows) or "No reminders."))
+
+        @tool("reminder_add", "Set a reminder that rings by itself at its time on every computer and the phone. " + when_doc,
+              {"type": "object", "properties": {
+                  "text": {"type": "string", "description": "What to remind, in the user's language, short"},
+                  "at": {"type": "string", "description": when_doc},
+                  "in_minutes": {"type": "number", "description": "Instead of at: this many minutes from now"},
+                  "repeat": repeat_schema, "where": where_schema}, "required": ["text"]})
+        async def reminder_add(args: dict) -> dict:
+            try:
+                when = {"in_minutes": args["in_minutes"]} if args.get("in_minutes") is not None else args.get("at")
+                where = butler.reminders.resolve_where(args["where"]) if args.get("where") else None
+                r = await butler.reminders.add(args.get("text"), when, clean_rep(args.get("repeat")), where=where)
+            except (ValueError, TypeError) as e:
+                return bad(f"Not set: {e}")
+            return ok("Set. " + line(butler.reminders.public(r)))
+
+        @tool("reminder_change", "Change a reminder by id: new words, time, repeat; or pause/resume, mark done, snooze. "
+              "Only the fields given change.",
+              {"type": "object", "properties": {
+                  "id": {"type": "string"}, "text": {"type": "string"}, "at": {"type": "string", "description": when_doc},
+                  "repeat": repeat_schema, "no_repeat": {"type": "boolean", "description": "true to make it a one-off"},
+                  "where": where_schema,
+                  "paused": {"type": "boolean"}, "done": {"type": "boolean"},
+                  "snooze_minutes": {"type": "number", "description": "Ring again this many minutes from now"}},
+               "required": ["id"]})
+        async def reminder_change(args: dict) -> dict:
+            rid = str(args.get("id", ""))
+            try:
+                if args.get("snooze_minutes"):
+                    r = await butler.reminders.snooze(rid, args["snooze_minutes"])
+                elif args.get("done") is True and len([k for k in args if k != "id"]) == 1:
+                    r = await butler.reminders.done(rid)
+                else:
+                    fields = {k: args[k] for k in ("text", "at", "paused", "done") if k in args}
+                    if "where" in args:
+                        fields["where"] = butler.reminders.resolve_where(args["where"])
+                    if args.get("no_repeat"):
+                        fields["repeat"] = None
+                    elif "repeat" in args:
+                        fields["repeat"] = clean_rep(args["repeat"])
+                    r = await butler.reminders.update(rid, fields)
+            except KeyError:
+                return bad(f"No reminder {rid}. List them to find the id.")
+            except (ValueError, TypeError) as e:
+                return bad(f"Not changed: {e}")
+            return ok("Changed. " + line(butler.reminders.public(r)))
+
+        @tool("reminder_delete", "Delete a reminder by id, on every linked computer.",
+              {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]})
+        async def reminder_delete(args: dict) -> dict:
+            try:
+                await butler.reminders.delete(str(args.get("id", "")))
+            except KeyError:
+                return bad("No such reminder. List them to find the id.")
+            return ok("Deleted.")
+
+        def no_agents() -> dict | None:
+            if butler.task:
+                return bad("This is a task handed over from another computer; it can't hand work on. Do it here, or say in your report what's needed.")
+            if not butler.agents:
+                return bad("Other Alfreds aren't available here.")
+            return None
+
+        def task_line(t: dict) -> str:
+            way = f"to {t['to']['name']}" if t["direction"] == "out" else f"from {t['from']['name']}"
+            age = time.strftime("%H:%M", time.localtime(t["created"]))
+            return f"{t['id']} {way}, {age}: \"{t['title']}\" [{t['state']}] {t.get('progress') or ''}".rstrip()
+
+        @tool("agents_list", "The other Alfreds on the person's linked computers: reachable or not, busy or not, what they're "
+              "doing, what they run on, their projects.", {"type": "object", "properties": {}})
+        async def agents_list(args: dict) -> dict:
+            if (r := no_agents()):
+                return r
+            rows = []
+            for a in await butler.agents.peers_info():
+                if not a.get("online"):
+                    rows.append(f"{a['name']} ({a['id']}): not reachable ({a.get('error', '')})")
+                    continue
+                rows.append(f"{a['name']} ({a['id']}): {a.get('machine', '')}, host {a.get('host', '')}, "
+                            f"{'busy: ' + (a.get('doing') or 'working') if a.get('busy') else 'idle'}; "
+                            f"tasks running {a.get('tasks_running', 0)}; projects: {', '.join(a.get('projects', [])[:30])}")
+            return ok("\n".join(rows) or "No other computers linked yet. They link under Reminders > Linked computers.")
+
+        @tool("agent_task", "Hand a task to Alfred on another linked computer. It runs there as its own conversation, "
+              "under that computer's approvals; you're told when it finishes.",
+              {"type": "object", "properties": {
+                  "to": {"type": "string", "description": "Computer name or id from agents_list"},
+                  "task": {"type": "string", "description": "What to do, in plain words, with everything it needs to know"},
+                  "title": {"type": "string", "description": "A few words for the task list"}},
+               "required": ["to", "task"]})
+        async def agent_task(args: dict) -> dict:
+            if (r := no_agents()):
+                return r
+            try:
+                t = await butler.agents.send(args.get("to", ""), args.get("task", ""), args.get("title", ""), notify=True)
+            except (ValueError, RuntimeError) as e:
+                return bad(f"Not handed over: {e}")
+            return ok(f"Handed over as task {t['id']} to {t['to']['name']}. You'll be told when it finishes; "
+                      f"the person can follow it in the app (menu: Agents).")
+
+        @tool("agent_tasks", "List handed-over tasks (both ways), or with an id, one task's latest steps and result.",
+              {"type": "object", "properties": {"id": {"type": "string"}}})
+        async def agent_tasks(args: dict) -> dict:
+            if (r := no_agents()):
+                return r
+            if args.get("id"):
+                try:
+                    v = butler.agents.view(str(args["id"]))
+                except KeyError:
+                    return bad("No such task.")
+                steps = []
+                for e in v["log"][-25:]:
+                    ev = e["ev"]
+                    k = ev.get("type")
+                    steps.append(f"- {k}: " + str(ev.get("text") or ev.get("summary") or ev.get("title") or ev.get("name") or ev.get("message") or ev.get("output") or "")[:300])
+                return ok(task_line(v) + "\n" + "\n".join(steps) + (f"\nResult: {v['result']}" if v.get("result") else ""))
+            return ok("\n".join(task_line(t) for t in butler.agents.list()[:30]) or "No tasks yet.")
+
+        @tool("agent_message", "Send a follow-up message to a handed-over task (answer its question, change course).",
+              {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"]})
+        async def agent_message(args: dict) -> dict:
+            if (r := no_agents()):
+                return r
+            try:
+                await butler.agents.message(str(args.get("id", "")), args.get("text", ""), "Alfred")
+            except KeyError:
+                return bad("No such task.")
+            except (ValueError, RuntimeError) as e:
+                return bad(f"Not sent: {e}")
+            return ok("Sent.")
+
+        @tool("agent_stop", "Stop a handed-over task.", {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]})
+        async def agent_stop(args: dict) -> dict:
+            if (r := no_agents()):
+                return r
+            try:
+                await butler.agents.stop(str(args.get("id", "")))
+            except KeyError:
+                return bad("No such task.")
+            except RuntimeError as e:
+                return bad(f"Couldn't stop it: {e}")
+            return ok("Asked it to stop.")
+
+        self.tool_list = [send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
+                          agents_list, agent_task, agent_tasks, agent_message, agent_stop]
+        return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
 
     async def share_file(self, path: str, note: str = "") -> dict:
         p = Path(os.path.expanduser(path.strip()))
@@ -551,7 +788,15 @@ class Butler:
 
     async def _can_use_tool(self, name: str, data: dict[str, Any], _ctx: Any):
         _, summary = describe_tool(name, data)
-        if name in READ_ONLY_TOOLS or name == SEND_TOOL:  # sending only reaches this user's paired devices
+        if name in READ_ONLY_TOOLS or name in (SEND_TOOL, REMINDER_READ):  # sending only reaches this user's paired devices
+            return PermissionResultAllow()
+        if name in AGENT_READ:
+            return PermissionResultAllow()
+        if name in AGENT_TOOLS and not self.rule:  # handing work over; the other computer's own gate still applies there
+            self.records.audit(name, summary, "auto", "auto")
+            return PermissionResultAllow()
+        if name in REMINDER_TOOLS and not self.rule:  # reminders are Alfred's own list, like its notes
+            self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
         if name == "Bash" and is_read_only_command(data.get("command", "")):
             self.records.audit(name, summary, "auto", "auto")
@@ -562,7 +807,7 @@ class Butler:
                 self.records.audit(name, summary, "auto", "auto", f"rule: {self.rule['name']}")
                 return PermissionResultAllow()
             self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
-            return PermissionResultDeny(message=f"This is the scheduled rule \"{self.rule['name']}\": read-only, nobody is watching. "
+            return PermissionResultDeny(message=f"This is \"{self.rule['name']}\", an unattended read-only turn. "
                                                 f"Don't retry; say in the report what would need {self.user.title()}'s go-ahead.")
         if target and target in (self.records.memory_file.resolve(), self.records.rituals_file.resolve()):
             self.records.audit(name, summary, "auto", "auto")

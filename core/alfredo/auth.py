@@ -28,7 +28,7 @@ class Auth:
         self.devices_file = home / "devices.json"
         self.desktop_file = home / "desktop.token"
         self._lock = threading.Lock()
-        self._codes: dict[str, float] = {}
+        self._codes: dict[str, tuple[float, str]] = {}  # code -> (expires, "phone" | "computer")
         self._failed = 0
         self.devices: dict[str, dict] = {}
         if self.devices_file.exists():
@@ -75,32 +75,70 @@ class Auth:
         return False
 
     def listing(self) -> list[dict]:
-        return [{"id": d[:12], "name": v["name"], "kind": v["kind"], "paired": v["paired"], "seen": v.get("seen")} for d, v in self.devices.items()]
+        return [{"id": d[:12], "name": v["name"], "kind": v["kind"], "paired": v["paired"], "seen": v.get("seen")}
+                for d, v in self.devices.items() if v.get("kind") != "computer"]  # linked computers show under Sync
 
-    def new_code(self) -> str:
+    def new_code(self, kind: str = "phone") -> str:
         with self._lock:
             now = time.time()
-            self._codes = {c: t for c, t in self._codes.items() if t > now}
+            self._codes = {c: t for c, t in self._codes.items() if t[0] > now}
             code = f"{secrets.randbelow(10**6):06d}"
-            self._codes[code] = now + CODE_TTL
+            while code in self._codes:
+                code = f"{secrets.randbelow(10**6):06d}"
+            self._codes[code] = (now + CODE_TTL, kind)
             self._failed = 0
             return code
 
-    def redeem(self, code: str, name: str) -> str | None:
-        """A device token for a valid code, or None. Too many misses void every code."""
+    def redeem_code(self, code: str, kind: str) -> bool:
+        """Use up a one-time code of this kind. Too many misses void every code."""
         with self._lock:
             if self._failed >= MAX_FAILED:
-                return None
-            expires = self._codes.pop(code, None)
-            if not expires or expires < time.time():
+                return False
+            entry = self._codes.get(code)
+            if not entry or entry[0] < time.time() or entry[1] != kind:
                 self._failed += 1
                 if self._failed >= MAX_FAILED:
                     self._codes.clear()
-                return None
-            token = "alf_" + secrets.token_urlsafe(32)
-            self.devices[_digest(token)] = {"name": (name or "Phone")[:60], "kind": "phone", "paired": int(time.time())}
+                return False
+            del self._codes[code]
+            return True
+
+    def redeem(self, code: str, name: str) -> str | None:
+        """A phone's token for a valid phone code, or None."""
+        if not self.redeem_code(code, "phone"):
+            return None
+        return self.issue("phone", name or "Phone")
+
+    # ---- keys for other things than phones: linked computers ----
+    def issue(self, kind: str, name: str, peer: str | None = None) -> str:
+        token = "alf_" + secrets.token_urlsafe(32)
+        with self._lock:
+            self.devices[_digest(token)] = {"name": (name or kind)[:60], "kind": kind, "paired": int(time.time()),
+                                            **({"peer": peer} if peer else {})}
             self._save()
-            return token
+        return token
+
+    def revoke_token(self, token: str) -> None:
+        with self._lock:
+            if self.devices.pop(_digest(token), None) is not None:
+                self._save()
+
+    def rename_token(self, token: str, name: str, peer: str) -> None:
+        with self._lock:
+            dev = self.devices.get(_digest(token))
+            if dev:
+                dev["name"], dev["peer"] = str(name)[:60], peer
+                self._save()
+
+    def revoke_peer(self, peer: str, keep: str | None = None) -> None:
+        """Drop every key held by that linked computer (but `keep`, a token just made for it)."""
+        keep_d = _digest(keep) if keep else None
+        with self._lock:
+            gone = [d for d, v in self.devices.items() if v.get("kind") == "computer" and v.get("peer") == peer and d != keep_d]
+            for d in gone:
+                del self.devices[d]
+            if gone:
+                self._save()
 
     @property
     def locked_out(self) -> bool:

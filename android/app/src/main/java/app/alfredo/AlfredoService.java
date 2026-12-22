@@ -127,6 +127,7 @@ public class AlfredoService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CH_APPROVALS, "Needs your go-ahead", NotificationManager.IMPORTANCE_HIGH));
         nm.createNotificationChannel(new NotificationChannel(CH_REPLIES, "Answers", NotificationManager.IMPORTANCE_DEFAULT));
         nm.createNotificationChannel(new NotificationChannel(CH_WATCH, "Things Alfred noticed", NotificationManager.IMPORTANCE_HIGH));
+        Reminders.channel(ctx);
     }
 
     static PendingIntent openApp(Context ctx, boolean listen) { return openApp(ctx, listen, null); }
@@ -181,6 +182,7 @@ public class AlfredoService extends Service {
     private class Watcher extends Thread {
         final JSONObject pc;
         volatile boolean running = true;
+        String remRev = "";
 
         Watcher(JSONObject pc) { super("alfredo-events-" + pc.optString("id")); this.pc = pc; }
 
@@ -197,6 +199,14 @@ public class AlfredoService extends Service {
                     }
                     JSONObject r = new JSONObject(http(pc, "GET", "/api/events?since=" + since + "&wait=25", null, 40000));
                     long seq = r.optLong("seq", since);
+                    String rev = r.optString("reminders_rev", "");
+                    if (!rev.isEmpty() && !rev.equals(remRev)) { // the reminder list changed: re-set the phone's own alarms
+                        try {
+                            JSONObject list = new JSONObject(http(pc, "GET", "/api/reminders", null, 15000));
+                            Reminders.schedule(AlfredoService.this, pc.optString("id"), list.optJSONArray("items"));
+                            remRev = rev;
+                        } catch (SecurityException e) { throw e; } catch (Exception ignored) { }
+                    }
                     if (seq < since) since = 0; // the core restarted
                     JSONArray evs = r.optJSONArray("events");
                     for (int i = 0; evs != null && i < evs.length(); i++) {
@@ -222,6 +232,10 @@ public class AlfredoService extends Service {
         String type = ev.optString("type");
         String id = ev.optString("id");
         if (type.equals("approval_closed")) { nm.cancel((pcId + id).hashCode()); return; }
+        if (type.equals("reminder")) { // one notification per ring, whichever computer brings it
+            Reminders.show(this, pcId, ev, MainActivity.visible && pcId.equals(currentId(this)));
+            return;
+        }
         // The app on screen shows its own computer's events itself; the other computers still notify.
         if (MainActivity.visible && pcId.equals(currentId(this))) return;
         boolean several = computers(this).size() > 1;

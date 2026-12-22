@@ -197,6 +197,8 @@ function showProgress(p) {
 }
 
 function handle(ev, replay = false) {
+  // a task's own steps live in its task view; only its go-aheads use the main sheet
+  if (ev.task && (ev.type === "turn_end" || ev.type === "file")) return;
   switch (ev.type) {
     case "hello":
       userName = ev.user; greet(ev.user); checkVoice();
@@ -213,7 +215,8 @@ function handle(ev, replay = false) {
       break;
     case "user":
       current = null;
-      if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
+      if (ev.rule && ev.kind === "task") { const d = document.createElement("div"); d.className = "alert rule-run task-note"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.rule)} finished, ${esc(ev.at)}. <button class="link" type="button">Open the task</button></p>`; d.querySelector("button").onclick = () => panels.task(ev.task); add(d); }
+      else if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
       else userMsg(ev.text);
       break;
     case "rituals": if (!replay) renderRituals(ev.items); break;
@@ -277,6 +280,10 @@ function handle(ev, replay = false) {
       break;
     }
     case "file": fileCard(ev, replay); break;
+    case "reminder": reminderCard(ev, replay); break;
+    case "reminders": if (!replay) panels.onReminders(); break;
+    case "task": if (!replay) { panels.onTask(ev.task); taskCard(ev.task); } break;
+    case "task_event": if (!replay) panels.onTaskEvent(ev.task, ev.entry); break;
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
@@ -379,6 +386,8 @@ const FA = {
   "Working on it.": "دارم انجامش می‌دهم.",
   "Working on it": "دارم انجامش می‌دهم",
   "Downloads": "دانلودها",
+  "Reminders": "یادآورها",
+  "Agents": "دستیارها",
   "Saved to Downloads/Alfred": "در Downloads/Alfred ذخیره شد",
   "Sending to Claude": "در حال فرستادن به Claude",
   "Thinking": "در حال فکر کردن",
@@ -408,6 +417,78 @@ function applyLang() {
 
 // ---------- files Alfred sends: a card to save and open ----------
 function fmtSize(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+// ---------- a reminder ringing: Done / Snooze right in the conversation ----------
+function chime() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [[880, 0], [1175, 0.18], [880, 0.36]].forEach(([f, t]) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = f; o.type = "sine";
+      g.gain.setValueAtTime(0.0001, ac.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.25, ac.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + t + 0.3);
+      o.connect(g).connect(ac.destination); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.32);
+    });
+    setTimeout(() => ac.close(), 1200);
+  } catch {}
+}
+function reminderCard(ev, replay) {
+  // only where it should ring: this computer's windows (ev.here) or the phone app (ev.phone)
+  if (ev.here === false && !native) return;
+  if (ev.phone === false && native) return;
+  const d = document.createElement("div");
+  d.className = "alert reminder" + (ev.missed ? " missed" : "");
+  const head = ev.missed ? `Reminder, missed at ${esc(ev.when)}` : `Reminder, ${esc(ev.when)}`;
+  d.innerHTML = `<i aria-hidden="true"></i><div class="rem-body"><p class="rem-head">${head}${ev.repeat ? ` · ${esc(ev.repeat)}` : ""}${ev.from ? ` · <small>${esc(ev.from)}</small>` : ""}</p>
+    <p dir="auto"><b>${esc(ev.text)}</b></p>
+    <p class="rem-acts"><button type="button" class="link" data-a="done">Done</button><button type="button" class="link" data-a="10">Snooze 10 min</button><button type="button" class="link" data-a="60">1 hour</button></p></div>`;
+  d.querySelectorAll("[data-a]").forEach((b) => (b.onclick = async () => {
+    const a = b.dataset.a;
+    const r = await api(`/api/reminders/${encodeURIComponent(ev.id)}/${a === "done" ? "done" : "snooze"}`, {
+      method: "POST", body: JSON.stringify(a === "done" ? { occurrence: ev.occurrence } : { minutes: +a }) }).catch(() => null);
+    const acts = d.querySelector(".rem-acts");
+    acts.textContent = r && r.ok ? (a === "done" ? "Done." : `Snoozed ${a === "60" ? "1 hour" : "10 min"}.`) : r && r.status === 404 ? "Already gone." : "Couldn't reach the computer.";
+  }));
+  add(d);
+  if (!replay) {
+    chime(); haptic(80); drop.ripple(0.14);
+    if (cfg.speak && (deskOn || document.visibilityState === "visible")) say((ev.missed ? "Missed reminder: " : "Reminder: ") + ev.text);
+  }
+}
+
+// ---------- tasks handed to another computer: a live card in the conversation ----------
+const taskCards = new Map();
+function taskCard(t) {
+  let d = taskCards.get(t.id);
+  if (!d) {
+    if (t.direction !== "out" && t.state !== "queued") return; // incoming ones: only announce when they arrive
+    d = document.createElement("div"); d.className = "alert task-card";
+    d.onclick = (e) => { if (e.target.closest("button")) panels.task(t.id); };
+    taskCards.set(t.id, d); add(d);
+  }
+  const who = t.direction === "out" ? `Task on ${esc(t.to.name)}` : `Task from ${esc(t.from.name)}`;
+  const st = { queued: "queued", working: "working", waiting: "needs your go-ahead", done: "done", failed: "failed", stopped: "stopped" }[t.state] || t.state;
+  d.dataset.state = t.state;
+  d.innerHTML = `<i aria-hidden="true"></i><div class="rem-body"><p class="rem-head">${who} · ${esc(st)}</p>
+    <p dir="auto"><b>${esc(t.title)}</b></p>
+    ${t.state === "done" || !t.progress ? "" : `<p class="task-prog">${esc(t.progress)}</p>`}
+    <p class="rem-acts"><button type="button" class="link">Follow it</button></p></div>`;
+}
+async function taskFile(ev, btn) {
+  btn.disabled = true; btn.textContent = "Getting it…";
+  try {
+    if (native && native.download) { native.download(ev.id, ev.name, ev.mime || ""); btn.textContent = "Saving to phone"; return; }
+    if (desktopApp) { const r = await desktopApp.save(ev.id, ev.name); btn.textContent = r.ok ? "Saved to Downloads/Alfred" : "Couldn't save"; btn.disabled = false; return; }
+    const r = await api(`/api/files/${encodeURIComponent(ev.id)}`);
+    if (!r.ok) throw new Error();
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = url; a.download = ev.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    btn.textContent = "Downloaded";
+  } catch { btn.textContent = "Couldn't get it"; }
+  btn.disabled = false;
+}
+
 function fileCard(ev, replay) {
   const d = document.createElement("div");
   d.className = "file"; d.dataset.id = ev.id;
@@ -644,7 +725,7 @@ function voiceLabel() {
   b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد (Whisper و Piper)" : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own (Whisper + Piper)" : "this device's"}`;
 }
 speakLabel();
-const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native, onRituals: renderRituals });
+const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
 menuBtn.onclick = () => { menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden)); };
 document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) { menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); } });
 menu.onclick = async (e) => {
@@ -663,6 +744,8 @@ menu.onclick = async (e) => {
   if (a === "projects") panels.projects();
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
+  if (a === "reminders") panels.reminders();
+  if (a === "agents") panels.agents();
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);

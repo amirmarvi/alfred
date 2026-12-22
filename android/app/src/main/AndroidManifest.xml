@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Reminders ring on time from the phone itself, even with every computer off. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
 
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -37,6 +40,8 @@
 
         <service android:name=".AlfredoService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <receiver android:name=".AlfredoService$ActionReceiver" android:exported="false" />
+        <receiver android:name=".Reminders$ActionReceiver" android:exported="false" />
+        <receiver android:name=".Reminders$AlarmReceiver" android:exported="false" />
         <receiver android:name=".AlfredoService$BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

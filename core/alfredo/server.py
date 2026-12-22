@@ -17,13 +17,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from .agents import Agents
 from .auth import Auth
 from .brain import Butler
 from .gate import vpn_state
 from .login import Login
+from .peers import Peers
 from .usage import Usage
 from .accounts import label as account_label
 from .records import Records
+from .reminders import Reminders
 from .schedule import Scheduler
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
@@ -41,7 +44,7 @@ records = Records(HOME)
 sockets: dict[WebSocket, str] = {}  # socket -> device id
 
 # Events worth a push notification, numbered, for phones that aren't looking (long-poll /api/events).
-NOTABLE = {"approval", "approval_closed", "turn_end", "alert", "file"}
+NOTABLE = {"approval", "approval_closed", "turn_end", "alert", "file", "reminder"}
 feed: deque[dict] = deque(maxlen=200)
 seq = 0
 feed_changed = asyncio.Event()
@@ -68,6 +71,17 @@ USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
 scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
 voice = Voice()
+reminders_rev = 0  # counts every change to the reminder list; phones refetch it when this moves
+
+
+async def _reminders_changed() -> None:
+    global reminders_rev
+    reminders_rev += 1
+    await broadcast({"type": "reminders", "items": reminders.listing(), "rev": reminders_rev})
+
+
+reminders = Reminders(HOME, butler.ring, _reminders_changed)
+butler.reminders = reminders
 
 
 @asynccontextmanager
@@ -79,11 +93,15 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(_gate_loop()),
         asyncio.create_task(_usage_loop()),
         asyncio.create_task(voice.tidy()),
+        asyncio.create_task(reminders.loop()),
+        asyncio.create_task(peers.loop()),
+        asyncio.create_task(agents.tidy()),
     ]
     yield
     for task in tasks:
         task.cancel()
     login.cancel()
+    await agents.shutdown()
     await butler.stop()
 
 
@@ -183,10 +201,12 @@ async def _gate_loop() -> None:
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type", "X-Filename"])
 
 
-def _device(request: Request, desktop: bool = False) -> dict:
+def _device(request: Request, desktop: bool = False, peer: bool = False) -> dict:
     dev = auth.check(request.headers.get("authorization", "").removeprefix("Bearer ").strip() or None)
     if not dev:
         raise HTTPException(401, "Not paired")
+    if (dev.get("kind") == "computer") != peer:  # a linked computer's key opens only the sync door, and only it does
+        raise HTTPException(403, "Not for this key")
     if desktop and dev.get("kind") != "desktop":
         raise HTTPException(403, "Only the computer can do that")
     return dev
@@ -210,9 +230,41 @@ def _addresses() -> list[str]:
     return [f"http://{ip}:{PORT}" for ip in good] or [f"http://127.0.0.1:{PORT}"]
 
 
+peers = Peers(HOME, reminders, auth, PORT, _addresses)
+reminders.known = lambda: [{"id": x["id"], "name": x["name"]} for x in peers.public()]
+
+
+def _make_task_butler(task: dict, state_file: Path, emit) -> Butler:
+    b = Butler(HOME, WORKDIR, USER, emit, records, state_file=state_file, task=task)
+    b.reminders = reminders
+    return b
+
+
+def _project_names() -> list[str]:
+    try:
+        return sorted(d.name for d in WORKDIR.iterdir() if d.is_dir() and not d.name.startswith("."))[:60]
+    except OSError:
+        return []
+
+
+def _agent_info() -> dict:
+    """What this Alfred tells the others about itself."""
+    import sys as _sys
+    return {"id": reminders.me["id"], "name": reminders.me["name"], "host": socket.gethostname().split(".")[0],
+            "machine": "Mac" if _sys.platform == "darwin" else "Linux PC", "busy": butler.busy,
+            "doing": (butler.progress or {}).get("text", ""),
+            "tasks_running": sum(1 for t in agents.tasks.values() if t["to"]["id"] == reminders.me["id"] and t["state"] in ("working", "waiting")),
+            "projects": _project_names(), "workdir": str(WORKDIR), "access": records.access()}
+
+
+agents = Agents(HOME, peers, broadcast, _make_task_butler, butler, _agent_info)
+butler.agents = agents
+
+
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "name": "Alfred", "host": socket.gethostname().split(".")[0], "busy": butler.busy, "vpn": vpn_state()}
+    return {"ok": True, "name": "Alfred", "host": socket.gethostname().split(".")[0], "busy": butler.busy, "vpn": vpn_state(),
+            "computer": reminders.me["id"]}
 
 
 # ---- pairing and devices ----
@@ -409,6 +461,265 @@ async def put_rituals(body: list[dict], request: Request):
     return records.rituals()
 
 
+# ---- reminders: plain alarms, rung by the core itself, synced with linked computers ----
+def _rem_view() -> dict:
+    return {"computer": reminders.me, "tz": reminders.tz, "items": reminders.listing(), "peers": peers.public(),
+            "computers": reminders.computers(),
+            "rev": f"{reminders.me['id']}:{reminders_rev}", "now": time.time()}
+
+
+def _rem_call(fn):
+    async def run(*a):
+        try:
+            return await fn(*a)
+        except KeyError:
+            raise HTTPException(404, "No such reminder (it may have been deleted on another computer)")
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e))
+    return run
+
+
+@app.get("/api/reminders")
+async def list_reminders(request: Request):
+    _device(request)
+    return _rem_view()
+
+
+@app.post("/api/reminders")
+async def add_reminder(body: dict, request: Request):
+    _device(request)
+    r = await _rem_call(reminders.add)(body.get("text"), body.get("at"), body.get("repeat"), body.get("tz"), body.get("where"))
+    return reminders.public(r)
+
+
+@app.put("/api/reminders/{rid}")
+async def edit_reminder(rid: str, body: dict, request: Request):
+    _device(request)
+    fields = {k: body[k] for k in ("text", "at", "repeat", "paused", "done", "tz", "where") if k in body}
+    return reminders.public(await _rem_call(reminders.update)(rid, fields))
+
+
+@app.post("/api/reminders/{rid}/done")
+async def reminder_done(rid: str, request: Request, body: dict | None = None):
+    _device(request)
+    occ = (body or {}).get("occurrence")
+    return reminders.public(await _rem_call(reminders.done)(rid, float(occ) if occ else None))
+
+
+@app.post("/api/reminders/{rid}/snooze")
+async def reminder_snooze(rid: str, request: Request, body: dict | None = None):
+    _device(request)
+    return reminders.public(await _rem_call(reminders.snooze)(rid, (body or {}).get("minutes") or 10))
+
+
+@app.post("/api/reminders/{rid}/delete")
+async def reminder_delete(rid: str, request: Request):
+    _device(request)
+    await _rem_call(reminders.delete)(rid)
+    return {"ok": True}
+
+
+@app.post("/api/reminders/sync")
+async def reminders_sync(body: dict, request: Request):
+    """Another linked computer brings its list and takes ours. Linked-computer keys only."""
+    dev = _device(request, peer=True)
+    them = (body or {}).get("from") or {}
+    if them.get("id") != dev.get("peer"):
+        raise HTTPException(403, "That key belongs to another computer")
+    await reminders.take(body)
+    return reminders.wire()
+
+
+@app.get("/api/peers")
+async def list_peers(request: Request):
+    _device(request)
+    return {"computer": reminders.me, "peers": peers.public()}
+
+
+@app.post("/api/peers/invite")
+async def peer_invite(request: Request):
+    """A one-time code another computer can use to link with this one (5 minutes)."""
+    _device(request)
+    return {"code": auth.new_code("computer"), "computer": reminders.me, "addresses": _addresses(), "ttl": 300}
+
+
+@app.post("/api/peers/link")
+async def peer_link(body: dict, request: Request):
+    """Link this computer with another: {url, code} where code came from the other's /api/peers/invite."""
+    _device(request)
+    try:
+        p = await peers.link(str(body.get("url", "")), str(body.get("code", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, f"Couldn't link: {e}")
+    await broadcast({"type": "reminders", "items": reminders.listing(), "rev": reminders_rev})
+    return p
+
+
+@app.post("/api/peers/accept")
+async def peer_accept(body: dict, request: Request):
+    """The other half of linking: no key yet, the one-time code is the proof."""
+    if auth.locked_out:
+        raise HTTPException(429, "Too many tries")
+    await asyncio.sleep(0.4)
+    try:
+        return peers.accept(body or {}, request.client.host if request.client else None)
+    except PermissionError:
+        raise HTTPException(429 if auth.locked_out else 403, "Code not valid")
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/peers/{pid}/remove")
+async def peer_remove(pid: str, request: Request):
+    _device(request)
+    if not await peers.forget(pid):
+        raise HTTPException(404, "Not linked with that computer")
+    return {"ok": True}
+
+
+@app.post("/api/peers/forget")
+async def peer_forget(body: dict, request: Request):
+    """A linked computer unlinked us: drop it too."""
+    dev = _device(request, peer=True)
+    await peers.forget(dev.get("peer", ""), tell=False)
+    return {"ok": True}
+
+
+# ---- other Alfreds: tasks handed between linked computers ----
+def _task_call(fn):
+    async def run(*a):
+        try:
+            return await fn(*a)
+        except KeyError:
+            raise HTTPException(404, "No such task")
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except RuntimeError as e:
+            raise HTTPException(502, str(e))
+    return run
+
+
+@app.get("/api/agents")
+async def agents_view(request: Request):
+    _device(request)
+    return {"me": _agent_info(), "peers": await agents.peers_info(), "tasks": agents.list()}
+
+
+@app.get("/api/agents/tasks/{tid}")
+async def agent_task_view(tid: str, request: Request, since: int = 0):
+    _device(request)
+    try:
+        return agents.view(tid, since)
+    except KeyError:
+        raise HTTPException(404, "No such task")
+
+
+@app.post("/api/agents/tasks")
+async def agent_task_new(body: dict, request: Request):
+    """The person hands a task to another computer's Alfred straight from the app."""
+    _device(request)
+    t = await _task_call(agents.send)(str(body.get("to", "")), str(body.get("task", "")), str(body.get("title", "")), False)
+    return agents.view(t["id"])
+
+
+@app.post("/api/agents/tasks/{tid}/say")
+async def agent_task_say(tid: str, body: dict, request: Request):
+    dev = _device(request)
+    await _task_call(agents.message)(tid, str(body.get("text", "")), dev["name"])
+    return {"ok": True}
+
+
+@app.post("/api/agents/tasks/{tid}/stop")
+async def agent_task_stop(tid: str, request: Request):
+    _device(request)
+    await _task_call(agents.stop)(tid)
+    return {"ok": True}
+
+
+@app.post("/api/agents/tasks/{tid}/approve")
+async def agent_task_approve(tid: str, body: dict, request: Request):
+    """Go-ahead for a step of a task, from this computer's screen; relayed if the task runs elsewhere."""
+    dev = _device(request)
+    await _task_call(agents.relay_approval)(tid, str(body.get("id", "")), bool(body.get("allow")), dev["name"])
+    return {"ok": True}
+
+
+# (linked computers' keys only)
+def _peer_task(tid: str, dev: dict) -> dict:
+    t = agents.tasks.get(tid)
+    if not t or t["from"]["id"] != dev.get("peer") or t["to"]["id"] != reminders.me["id"]:
+        raise HTTPException(404, "No such task")
+    return t
+
+
+@app.get("/api/peer/info")
+async def peer_info(request: Request):
+    _device(request, peer=True)
+    return _agent_info()
+
+
+@app.post("/api/peer/tasks")
+async def peer_task_new(body: dict, request: Request):
+    dev = _device(request, peer=True)
+    return await _task_call(agents.receive)(body or {}, dev.get("peer", ""))
+
+
+@app.get("/api/peer/tasks/{tid}")
+async def peer_task_view(tid: str, request: Request, since: int = 0):
+    dev = _device(request, peer=True)
+    _peer_task(tid, dev)
+    return agents.view(tid, since)
+
+
+@app.post("/api/peer/tasks/{tid}/say")
+async def peer_task_say(tid: str, body: dict, request: Request):
+    dev = _device(request, peer=True)
+    t = _peer_task(tid, dev)
+    by = f"{str(body.get('by') or 'someone')[:40]} via {t['from']['name']}"
+    await _task_call(agents.message)(tid, str(body.get("text", "")), by)
+    return {"ok": True}
+
+
+@app.post("/api/peer/tasks/{tid}/stop")
+async def peer_task_stop(tid: str, request: Request):
+    dev = _device(request, peer=True)
+    _peer_task(tid, dev)
+    await _task_call(agents.stop)(tid)
+    return {"ok": True}
+
+
+@app.post("/api/peer/tasks/{tid}/approve")
+async def peer_task_approve(tid: str, body: dict, request: Request):
+    """A go-ahead relayed from the other computer's screen. Normal-risk steps only: a high-risk one
+    needs a device paired with this computer (the phone, press-and-hold)."""
+    dev = _device(request, peer=True)
+    t = _peer_task(tid, dev)
+    aid = str(body.get("id", ""))
+    risk = agents.approval_risk(tid, aid)
+    if risk is None:
+        raise HTTPException(404, "That step isn't waiting any more")
+    if risk == "high" and body.get("allow"):
+        raise HTTPException(403, "High-risk steps need your phone: open Alfred on it and hold to run")
+    agents.answer(aid, bool(body.get("allow")), f"{str(body.get('by') or 'someone')[:40]} via {t['from']['name']}")
+    return {"ok": True}
+
+
+@app.get("/api/peer/files/{tid}/{fid}")
+async def peer_task_file(tid: str, fid: str, request: Request):
+    dev = _device(request, peer=True)
+    t = _peer_task(tid, dev)
+    if not any(e["ev"].get("type") == "file" and e["ev"].get("id") == fid for e in t["log"]):
+        raise HTTPException(404, "Not a file from this task")
+    path = butler.outbox_file(fid)
+    if not path:
+        raise HTTPException(404, "That file is no longer available")
+    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream", filename=path.name)
+
+
 @app.post("/api/upload")
 async def upload(request: Request):
     _device(request)
@@ -463,6 +774,15 @@ async def speak(body: dict, request: Request):
 async def sent_file(fid: str, request: Request):
     """A file Alfred sent with send_to_phone. Any paired device may fetch it."""
     _device(request)
+    if "~" in fid:  # "<task>~<file>": a file a task on another computer sent, fetched from there
+        tid, _, inner = fid.partition("~")
+        try:
+            got = await agents.fetch_file(tid, inner)
+        except KeyError:
+            got = None
+        if not got:
+            raise HTTPException(404, "That file is no longer available")
+        return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, no-store"})
     path = butler.outbox_file(fid)
     if not path:
         raise HTTPException(404, "That file is no longer available")
@@ -483,13 +803,15 @@ async def events(request: Request, since: int = 0, wait: int = 25):
             await asyncio.wait_for(feed_changed.wait(), deadline - time.monotonic())
         except asyncio.TimeoutError:
             break
-    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()]}
+    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending(),
+            "reminders_rev": f"{reminders.me['id']}:{reminders_rev}"}
 
 
 @app.post("/api/approve")
 async def approve(body: dict, request: Request):
     dev = _device(request)
-    butler.answer(str(body.get("id")), bool(body.get("allow")), dev["name"])
+    aid, allow = str(body.get("id")), bool(body.get("allow"))
+    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"])
     return {"ok": True}
 
 
@@ -506,7 +828,7 @@ async def say(body: dict, request: Request):
 async def ws_endpoint(ws: WebSocket):
     dev = auth.check(ws.query_params.get("token"))
     await ws.accept()
-    if not dev:
+    if not dev or dev.get("kind") == "computer":
         await ws.close(code=4401)
         return
     if not vpn_state()["ok"]:
@@ -514,6 +836,7 @@ async def ws_endpoint(ws: WebSocket):
         return
     sockets[ws] = dev["id"]
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}
+    hello["pending"] = hello["pending"] + agents.pending()
     await ws.send_text(json.dumps(hello, ensure_ascii=False))
     try:
         while True:
@@ -522,7 +845,8 @@ async def ws_endpoint(ws: WebSocket):
             if kind == "say" and str(msg.get("text", "")).strip():
                 await butler.say(str(msg["text"])[:8000], msg.get("cid"))
             elif kind == "approve":
-                butler.answer(str(msg.get("id")), bool(msg.get("allow")), dev["name"])
+                aid, allow = str(msg.get("id")), bool(msg.get("allow"))
+                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"])
             elif kind == "interrupt":
                 await butler.interrupt()
             elif kind == "reset":
