@@ -411,6 +411,16 @@ body.is-empty .rituals::before { display: none; }
 .steps { margin: 0 0 12px; padding-inline-start: 20px; display: grid; gap: 12px; }
 .steps .btn.solid { display: inline-flex; align-items: center; width: auto; height: 40px; margin: 8px 12px 0 0; text-decoration: none; }
 #acc-code { font-family: ui-monospace, monospace; font-size: 14px; }
+/* which engine an account runs on: Claude (the lens colour) or Codex (quieter, so the two read apart) */
+.pill.engine { color: var(--mute); border-color: var(--hair); }
+.pill.engine.codex { color: var(--ink); border-color: var(--mute); }
+/* Claude / Codex choice when adding an account */
+.seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--hair); margin-bottom: 12px; }
+.seg button { min-height: 44px; background: none; border: 0; color: var(--mute); font: inherit; cursor: pointer; }
+.seg button[aria-checked="true"] { color: var(--ink); background: var(--surface); box-shadow: inset 0 -2px 0 var(--lens); }
+.seg button:focus-visible { outline: 2px solid var(--lens); outline-offset: -2px; }
+/* the one-time code for ChatGPT's device sign-in: big, spaced, easy to read off and type elsewhere */
+.device-code { font: 400 26px/1.2 ui-monospace, monospace; letter-spacing: .18em; color: var(--ink); margin: 8px 0 2px; user-select: all; }
 .ritual-edit { grid-template-columns: 1fr auto; }
 .ritual-edit input { grid-column: 1; height: 40px; margin: 0; font-size: 15px; }
 .ritual-edit textarea { grid-column: 1; font-size: 14px; }

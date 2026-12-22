@@ -1,4 +1,4 @@
-"""How much of each Claude account's plan is used: the same numbers as Claude Code's /usage.
+"""How much of each account's plan is used: the same numbers as Claude Code's /usage (Codex: its own limits).
 
 For every account with a full sign-in (this computer's login and "login" accounts) Alfred reads the
 sign-in from where Claude Code keeps it (macOS keychain, or .credentials.json in the config folder)
@@ -181,6 +181,22 @@ def fetch(name: str, entry: dict, may_renew: bool) -> dict:
     return out
 
 
+async def codex_report(name: str, env: dict) -> dict:
+    """A Codex account's 5-hour and weekly limits, asked of Codex itself (it renews its own sign-in)."""
+    from .codex import probe
+    out = {"name": name, "ok": False, "why": "", "meters": [], "extra": None, "at": int(time.time())}
+    try:
+        got = await asyncio.wait_for(probe(env), 60)
+    except Exception as e:
+        out["why"] = f"Codex didn't share the usage ({str(e)[:120] or 'no answer'})."
+        return out
+    if not got["signed_in"]:
+        out["why"] = "This Codex account isn't signed in any more. Remove it and add it again."
+        return out
+    out.update(ok=True, meters=got["meters"], email=got["email"], plan=got["plan"])
+    return out
+
+
 class Usage:
     def __init__(self, accounts: Accounts):
         self.accounts = accounts
@@ -194,9 +210,12 @@ class Usage:
             if hit and not force and time.time() - hit["at"] < FRESH_FOR:
                 return hit
             entry = self.accounts.get(name)
-            # Renew only Alfred's own sign-ins, and never the one the engine is using right now.
-            may_renew = entry["kind"] == "login" and name != self.accounts.active()
-            r = await asyncio.to_thread(fetch, name, entry, may_renew)
+            if entry["kind"] in ("codex", "codex-default"):
+                r = await codex_report(name, self.accounts.env(name))
+            else:
+                # Renew only Alfred's own sign-ins, and never the one the engine is using right now.
+                may_renew = entry["kind"] == "login" and name != self.accounts.active()
+                r = await asyncio.to_thread(fetch, name, entry, may_renew)
             if not r["ok"] and hit and hit.get("ok"):  # keep showing the last good numbers, marked old
                 r = {**hit, "stale": True, "why": r["why"]}
             self.cache[name] = r

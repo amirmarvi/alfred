@@ -36,6 +36,7 @@ from claude_agent_sdk import (
 )
 
 from .accounts import Accounts, describe_limit, label
+from .codex import CodexEngine, limit_info
 from .guard import assess
 from .records import Records
 
@@ -104,6 +105,13 @@ a report), not for a plain reminder. A button with "at" runs by itself every day
 ("days" optional, omit for every day). When {user} asks for a daily check or report at a fixed time, add or
 change a rule there with Edit or Write (no approval needed), then confirm the time and days in one line.
 Scheduled runs are read-only: they can look, write files only into {reports}, and send them with send_to_phone.
+"""
+
+# Added to the persona when Alfred runs on Codex: the notes above speak in Claude Code's tool names.
+CODEX_NOTE = """
+You're running on Codex here, not Claude Code. Where these notes say the Read, Edit or Write tool: read
+files with shell commands (cat, sed -n, rg) and change them with apply_patch. Look at a picture with
+view_image. send_to_phone, the reminder tools and the agent tools are functions you can call directly.
 """
 
 MAX_SEND = 200 * 1024 * 1024
@@ -228,6 +236,9 @@ class Butler:
         self.reports = Path(tempfile.gettempdir()) / "alfredo-reports"  # where scheduled runs may write
         self.client: ClaudeSDKClient | None = None
         self.session_id: str | None = None
+        self.codex: CodexEngine | None = None   # when the active account runs on Codex
+        self.codex_threads: dict[str, str] = {}  # Codex account -> its thread (conversation) id
+        self.handoff: str | None = None  # recent conversation to give an engine that takes over
         self._worker: asyncio.Task | None = None
         # What Alfred is doing right now, live on every screen (never kept in the history).
         self.progress: dict | None = None
@@ -237,6 +248,8 @@ class Butler:
             try:
                 saved = json.loads(self.state_file.read_text())
                 self.session_id = saved.get("session_id")
+                self.codex_threads = dict(saved.get("codex_threads") or {})
+                self.handoff = saved.get("handoff")
                 self.media_bytes = int(saved.get("media_bytes", 0))
                 self.history = saved.get("history", [])[-300:]
             except (ValueError, OSError):
@@ -287,7 +300,38 @@ class Butler:
                           "phone": not rem["where"] or "phone" in rem["where"]})
         self._save()
 
-    async def start(self) -> None:
+    @property
+    def engine(self) -> str:
+        return self.accounts.engine()
+
+    @property
+    def engine_label(self) -> str:
+        return "Codex" if self.engine == "codex" else "Claude"
+
+    def _thread_key(self, name: str | None = None) -> str:
+        """Which conversation an account continues: every Claude account shares one session (same
+        projects folder); each Codex account keeps its own thread (Codex stores them in its own home)."""
+        name = name or self.accounts.active()
+        return "claude" if self.accounts.engine(name) == "claude" else f"codex:{name}"
+
+    async def _connect(self, quiet: bool = True) -> None:
+        if self.engine == "codex":
+            self.client = None
+            name = self.accounts.active()
+            engine = CodexEngine(self, self.accounts.env(), self.codex_threads.get(name), self._persona() + CODEX_NOTE)
+            try:
+                await engine.connect()
+            except Exception as exc:  # keep serving: the next turn tries again and says what's wrong
+                await engine.close()
+                if not quiet:
+                    raise
+                print(f"[alfred] Codex didn't start: {exc}", file=sys.stderr, flush=True)
+                return
+            self.codex = engine
+            self.codex_threads[name] = engine.thread_id
+            self._save()
+            return
+        self.codex = None
         try:
             self.client = ClaudeSDKClient(options=self._options(self.session_id))
             await self.client.connect()
@@ -295,6 +339,9 @@ class Butler:
             self.session_id = None
             self.client = ClaudeSDKClient(options=self._options(None))
             await self.client.connect()
+
+    async def start(self) -> None:
+        await self._connect()
         self._worker = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
@@ -302,37 +349,61 @@ class Butler:
             self._worker.cancel()
         if self.client:
             await self.client.disconnect()
+            self.client = None
+        if self.codex:
+            await self.codex.close()
+            self.codex = None
 
     async def reset(self) -> None:
         for fut, _ in self.pending.values():
             if not fut.done():
                 fut.set_result(False)
         await self.stop()
-        self.session_id, self.history = None, []
+        self.session_id, self.history, self.codex_threads, self.handoff = None, [], {}, None
         self._save()
         await self.broadcast({"type": "cleared"})
-        self.client = ClaudeSDKClient(options=self._options(None))
-        await self.client.connect()
-        self._worker = asyncio.create_task(self._run())
+        await self.start()
 
     def snapshot(self) -> dict:
         return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy,
                 "pending": [ev for _, ev in self.pending.values()], "account": self.accounts.active(),
-                "progress": self.progress}
+                "engine": self.engine, "progress": self.progress}
+
+    def _recent(self, limit: int = 6000) -> str:
+        """The latest part of the conversation in words, for an engine that takes over."""
+        lines: list[str] = []
+        size = 0
+        for ev in reversed(self.history):
+            if ev.get("type") == "user" and not ev.get("rule"):
+                line = f"{self.user.title()}: {ev.get('text', '')[:800]}"
+            elif ev.get("type") == "text":
+                line = f"Alfred: {ev.get('text', '')[:800]}"
+            else:
+                continue
+            if size + len(line) > limit:
+                break
+            lines.append(line)
+            size += len(line)
+        return "\n\n".join(reversed(lines))
 
     async def switch_account(self, name: str) -> None:
-        """Run on another Claude account from the next request on, same conversation."""
+        """Run on another account (Claude or Codex) from the next request on; the conversation carries on."""
         if name not in self.accounts.names():
             raise KeyError(name)
         if self.busy:
             raise RuntimeError("Alfred is in the middle of something. Switch when it's done, or stop it first.")
         if name == self.accounts.active():
             return
+        if self._thread_key(name) != self._thread_key():
+            # The other engine (or another Codex account) didn't see this part: tell it at the next turn.
+            self.handoff = self._recent() or None
         self.accounts.set_active(name)
+        self._save()
         await self.stop()
         await self.start()  # resumes the same session on the new account
         await self.broadcast({"type": "account", **self.accounts.public()})
-        await self.alert("good", f"Now using the {label(name)} account. The conversation carries on.", kind="account")
+        await self.alert("good", f"Now using the {label(name)} account ({self.engine_label}). The conversation carries on.",
+                         kind="account")
 
     # ---- talking ----
     async def say(self, text: str, cid: str | None) -> None:
@@ -343,7 +414,9 @@ class Butler:
         await self.queue.put((rule["prompt"], None, rule))
 
     async def interrupt(self) -> None:
-        if self.client and self.busy:
+        if self.codex and self.busy:
+            await self.codex.interrupt()
+        elif self.client and self.busy:
             await self.client.interrupt()
 
     def answer(self, approval_id: str, allow: bool, by: str | None = None) -> bool:
@@ -375,7 +448,7 @@ class Butler:
                 continue
             quiet = time.monotonic() - self._heard
             if quiet >= 20:
-                self.progress = {"phase": "slow", "text": "Claude is slow to answer. Still waiting", "at": p["at"]}
+                self.progress = {"phase": "slow", "text": f"{self.engine_label} is slow to answer. Still waiting", "at": p["at"]}
                 await self.broadcast({"type": "progress", **self.progress})
 
     async def _emit(self, ev: dict, keep: bool = True) -> None:
@@ -387,7 +460,8 @@ class Butler:
     def _save(self) -> None:
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps({"session_id": self.session_id, "history": self.history[-300:],
-                                   "media_bytes": self.media_bytes}, ensure_ascii=False))
+                                   "media_bytes": self.media_bytes, "codex_threads": self.codex_threads,
+                                   "handoff": self.handoff}, ensure_ascii=False))
         tmp.replace(self.state_file)
 
     async def _run(self) -> None:
@@ -403,7 +477,7 @@ class Butler:
             self.busy, self.rule = True, rule
             await self._emit(shown)
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
-            await self._progress("waiting", "Sending to Claude")
+            await self._progress("waiting", f"Sending to {self.engine_label}")
             stall = asyncio.create_task(self._watch_stall())
             final = ""
             prompt = text
@@ -414,13 +488,29 @@ class Butler:
                 prompt = (f"(Daily rule \"{rule['name']}\", running by itself at {rule['at']}. Nobody is watching, so this "
                           f"run is read-only: look and report; write files only into {self.reports} and send them "
                           f"with send_to_phone. Keep the reply short, it arrives as a notification.)\n\n{text}")
+            handoff = self.handoff
+            if handoff:
+                prompt = (f"(You've just taken over this conversation on {self.engine_label}; until now it ran on another "
+                          f"account or engine. The latest part of it, for context only:\n\n{handoff}\n\n"
+                          f"Carry on from there.)\n\n{prompt}")
             if self.records.memory_mtime() != self._mem_seen:
                 self._mem_seen = self.records.memory_mtime()
                 prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{prompt}"
             try:
-                await self.client.query(prompt)
-                async for msg in self.client.receive_response():
-                    final = await self._on_message(msg) or final
+                if self.engine == "codex":
+                    if not self.codex:
+                        await self._connect(quiet=False)
+                    final = await self.codex.turn(prompt)
+                    if self.codex.thread_id:
+                        self.codex_threads[self.accounts.active()] = self.codex.thread_id
+                else:
+                    if not self.client:
+                        await self._connect()
+                    await self.client.query(prompt)
+                    async for msg in self.client.receive_response():
+                        final = await self._on_message(msg) or final
+                if handoff and self.handoff == handoff:
+                    self.handoff = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # report, keep serving
@@ -430,7 +520,7 @@ class Butler:
                 self.busy, self.rule, self.progress = False, None, None
                 await self._emit({"type": "turn_end", "text": final, "cid": cid, **({"rule": rule["name"]} if rule else {})}, keep=False)
                 self._save()
-            if self.media_bytes >= MEDIA_COMPACT_BYTES and self.queue.empty():
+            if self.client and self.media_bytes >= MEDIA_COMPACT_BYTES and self.queue.empty():
                 await self.compact()
 
     async def compact(self) -> None:
@@ -531,6 +621,12 @@ class Butler:
         elif sub not in ("init", "status", "commands_changed") and not sub.startswith(("task_", "hook_")):
             print(f"[alfred] engine notice {sub}: {str(data)[:300]}", file=sys.stderr, flush=True)
             self._heard = time.monotonic()
+
+    async def _on_codex_limit(self, snapshot: dict) -> None:
+        """Codex reports its 5-hour and weekly windows after each request: same warnings as Claude's."""
+        info = limit_info(snapshot)
+        if info:
+            await self._on_limit(info)
 
     async def _on_limit(self, info) -> None:
         name = self.accounts.active()

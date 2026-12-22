@@ -22,6 +22,7 @@ from .auth import Auth
 from .brain import Butler
 from .gate import vpn_state
 from .login import Login
+from .codex import CodexLogin
 from .peers import Peers
 from .usage import Usage
 from .accounts import label as account_label
@@ -65,7 +66,9 @@ async def broadcast(ev: dict) -> None:
 
 
 butler = Butler(HOME, WORKDIR, USER, broadcast, records)
-login = Login(butler.accounts)
+claude_login = Login(butler.accounts)
+codex_login = CodexLogin(butler.accounts)
+login = claude_login  # the sign-in shown now: Claude's or Codex's, whichever was started last
 usage = Usage(butler.accounts)
 USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
@@ -100,7 +103,8 @@ async def lifespan(_app: FastAPI):
     yield
     for task in tasks:
         task.cancel()
-    login.cancel()
+    claude_login.cancel()
+    codex_login.cancel()
     await agents.shutdown()
     await butler.stop()
 
@@ -140,6 +144,8 @@ async def usage_view(force: bool = False) -> dict:
         a["usage"] = reports.get(a["name"])
         if a["name"] == "default":
             a["email"], a["plan"] = _me.get("email", ""), _me.get("plan", "")
+        elif a["engine"] == "codex" and a["usage"] and a["usage"].get("ok"):  # Codex says who it's signed in as
+            a["email"], a["plan"] = a["usage"].get("email") or a["email"], a["usage"].get("plan") or a["plan"]
     return pub
 
 
@@ -362,17 +368,25 @@ async def login_status(request: Request):
     st = login.status()
     if st["state"] == "done":
         await broadcast({"type": "account", **butler.accounts.public()})
+        if login is codex_login and not codex_login.announced:  # Codex finishes on its own, no code pasted here
+            codex_login.announced = True
+            usage.forget(st["name"])
+            await butler.alert("good", f"Added the {st['name']} Codex account. Switch to it from the menu: Account.", kind="account")
     return st
 
 
 @app.post("/api/accounts/login")
 async def login_start(body: dict, request: Request):
     _device(request)
+    global login
     name = str(body.get("name", "")).strip()
+    engine = "codex" if body.get("engine") == "codex" else "claude"
     if name in butler.accounts.names() and butler.accounts.get(name)["kind"] != "token":
         raise HTTPException(409, f"There's already an account called {name}. Pick another name or remove it first.")
     if name and name == butler.accounts.active():
         raise HTTPException(409, "Switch to another account first, then sign in to this one again.")
+    (codex_login if engine == "claude" else claude_login).cancel()
+    login = codex_login if engine == "codex" else claude_login
     try:
         return await login.start(name)
     except ValueError as e:
@@ -382,6 +396,8 @@ async def login_start(body: dict, request: Request):
 @app.post("/api/accounts/login/code")
 async def login_code(body: dict, request: Request):
     _device(request)
+    if login is not claude_login:
+        raise HTTPException(409, "This sign-in finishes on ChatGPT's page; there's no code to paste here.")
     try:
         st = await login.submit(str(body.get("code", "")))
     except ValueError as e:

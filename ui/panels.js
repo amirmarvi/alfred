@@ -90,7 +90,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     }));
   }
 
-  // Claude accounts: a usage dashboard. One card per account, a bar per limit, one tap to switch.
+  // Claude and Codex accounts: a usage dashboard. One card per account, a bar per limit, one tap to switch.
   const until = (iso) => {
     if (!iso) return "";
     const m = Math.round((new Date(iso) - Date.now()) / 60000);
@@ -118,12 +118,12 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     const reSign = a.kind === "token" ? `<button class="link" data-resign="${esc(a.name)}" type="button">Sign in again for usage</button>` : "";
     return `<li class="acct ${a.active ? "in-use" : ""}">
         <div class="acct-head">
-          <div><span class="what">${esc(a.label)}</span>${a.active ? ` <small class="pill">in use</small>` : ""}
+          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" ? "codex" : ""}">${a.engine === "codex" ? "Codex" : "Claude"}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
             ${who ? `<div class="how" dir="ltr">${esc(who)}</div>` : ""}</div>
           <div class="acct-actions">
             ${a.active ? "" : `<button class="link" data-use="${esc(a.name)}" type="button">Use this</button>`}
             ${reSign}
-            ${isDesktop && !a.active && a.name !== "default" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
+            ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
           </div>
         </div>
         ${body}
@@ -133,7 +133,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   function drawAccounts(view, msg = "") {
     lastView = view;
     open("Accounts and usage", `
-      <p class="hint">Alfred runs on one of your Claude accounts. Switch when one runs low; the conversation carries on.</p>
+      <p class="hint">Alfred runs on one of your accounts: Claude, or Codex with ChatGPT. Switch when one runs low; the conversation carries on.</p>
       ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
       <ul class="accts">${view.accounts.map(card).join("")}</ul>
       <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button></div>`);
@@ -167,22 +167,32 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   // Adding an account: name it, sign in on claude.ai with the link, paste the code back.
   let loginPoll = 0;
   const detail = async (res, fallback) => (await res.json().catch(() => ({}))).detail || fallback;
-  function addAccount(msg = "", preset = "") {
-    clearInterval(loginPoll); accountsOpen = false;
+  let addEngine = "claude";
+  function addAccount(msg = "", preset = "", engine = addEngine) {
+    clearInterval(loginPoll); accountsOpen = false; addEngine = engine;
+    const codexOk = !lastView || lastView.codex_installed !== false;
     open("Add an account", `
-      <p class="hint">Give it a name you'll recognise, like "personal" or "work".</p>
+      <div class="seg" role="radiogroup" aria-label="Which kind of account">
+        <button type="button" role="radio" data-engine="claude" aria-checked="${engine === "claude"}">Claude</button>
+        <button type="button" role="radio" data-engine="codex" aria-checked="${engine === "codex"}">Codex (ChatGPT)</button>
+      </div>
+      <p class="hint">${engine === "codex"
+        ? (codexOk ? "Sign in with the ChatGPT account whose Codex Alfred should use." : "Codex isn't installed on this computer yet. Install it first (npm i -g @openai/codex), then add the account.")
+        : "Sign in with the Claude account Alfred should use."} Give it a name you'll recognise, like "personal" or "work".</p>
       ${msg ? `<p class="hint" role="alert">${esc(msg)}</p>` : ""}
       <input id="acc-name" dir="ltr" maxlength="40" placeholder="Name" aria-label="Account name" autocomplete="off" value="${esc(preset)}">
       <div class="panel-actions"><button class="btn ghost" id="acc-back" type="button">Back</button><button class="btn solid" id="acc-go" type="button">Continue</button></div>`);
     const name = $("acc-name"); name.focus();
+    body.querySelectorAll("[data-engine]").forEach((b) => (b.onclick = () => addAccount("", name.value, b.dataset.engine)));
     $("acc-back").onclick = () => accounts();
     const go = async () => {
       if (!name.value.trim()) return name.focus();
       $("acc-go").disabled = true; $("acc-go").textContent = "Getting the sign-in link…";
-      const res = await api("/api/accounts/login", { method: "POST", body: JSON.stringify({ name: name.value.trim() }) });
-      if (!res.ok) return addAccount(await detail(res, "Couldn't start the sign-in."));
+      const res = await api("/api/accounts/login", { method: "POST", body: JSON.stringify({ name: name.value.trim(), engine }) });
+      if (!res.ok) return addAccount(await detail(res, "Couldn't start the sign-in."), name.value, engine);
       const st = await res.json();
-      st.state === "waiting" ? signIn(st) : addAccount(st.error || "Couldn't start the sign-in.");
+      if (st.state !== "waiting") return addAccount(st.error || "Couldn't start the sign-in.", name.value, engine);
+      st.engine === "codex" ? signInCodex(st) : signIn(st);
     };
     $("acc-go").onclick = go;
     name.onkeydown = (e) => { if (e.key === "Enter") go(); };
@@ -220,9 +230,36 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       if (s && s.state !== "waiting") { clearInterval(loginPoll); finished(s); }
     }, 2500);
   }
+  // Codex: ChatGPT's device sign-in. Open the page on any device, sign in, type the code; Alfred notices by itself.
+  function signInCodex(st) {
+    accountsOpen = false;
+    open("Add a Codex account", `
+      <ol class="steps">
+        <li>Open the sign-in page (on this phone or any device) and sign in with the ChatGPT account you want as <b>${esc(st.name)}</b>.<br>
+          <a class="btn solid" href="${esc(st.url)}" target="_blank" rel="noopener">Open sign-in page</a>
+          <button class="link" id="acc-copy" type="button">Copy link</button></li>
+        <li>When it asks for a code, enter this one:
+          <div class="device-code" dir="ltr">${esc(st.code)}</div>
+          <button class="link" id="acc-copy-code" type="button">Copy code</button></li>
+        <li>That's all. This screen moves on by itself once ChatGPT says yes.</li>
+      </ol>
+      <p class="hint" role="status">Waiting for the sign-in…</p>
+      <div class="panel-actions"><button class="btn ghost" id="acc-cancel" type="button">Cancel</button></div>`);
+    const copy = (id, text) => async () => { try { await navigator.clipboard.writeText(text); $(id).textContent = "Copied"; } catch { $(id).textContent = "Couldn't copy"; } };
+    $("acc-copy").onclick = copy("acc-copy", st.url);
+    $("acc-copy-code").onclick = copy("acc-copy-code", st.code);
+    $("acc-cancel").onclick = async () => { clearInterval(loginPoll); await api("/api/accounts/login/cancel", { method: "POST" }); accounts(); };
+    clearInterval(loginPoll);
+    loginPoll = setInterval(async () => {
+      if (drawer.hidden) return clearInterval(loginPoll);
+      const r = await api("/api/accounts/login").catch(() => null);
+      const s = r && r.ok && (await r.json());
+      if (s && s.state !== "waiting") { clearInterval(loginPoll); finished(s); }
+    }, 2500);
+  }
   function finished(st) {
     if (st.state === "done") return accounts(`Added ${st.name}. Tap "Use this" to switch to it.`, true);
-    addAccount(st.error || "The sign-in didn't finish. Try again.");
+    addAccount(st.error || "The sign-in didn't finish. Try again.", st.name || "", st.engine || addEngine);
   }
 
   const DAYS = [["mon", "M"], ["tue", "T"], ["wed", "W"], ["thu", "T"], ["fri", "F"], ["sat", "S"], ["sun", "S"]];

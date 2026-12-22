@@ -202,6 +202,7 @@ function handle(ev, replay = false) {
   switch (ev.type) {
     case "hello":
       userName = ev.user; greet(ev.user); checkVoice();
+      if (ev.engine) engineName = ev.engine === "codex" ? "Codex" : "Claude";
       if (ev.watch) applyWatch(ev.watch);
       api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
       log.replaceChildren(); acts.clear(); current = null;
@@ -360,7 +361,7 @@ function send(obj) {
 function sayText(text, viaVoice = false) {
   text = text.trim(); if (!text) return;
   voiceTurn = viaVoice;
-  if (send({ type: "say", text, cid: CID, voice: viaVoice })) { busy = true; showProgress({ phase: "waiting", text: "Sending to Claude" }); }
+  if (send({ type: "say", text, cid: CID, voice: viaVoice })) { busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` }); }
 }
 
 // ---------- composer ----------
@@ -396,6 +397,8 @@ const FA = {
   "Reading the result": "خواندن نتیجه",
   "Tidying up a long conversation": "مرتب کردن یک گفتگوی طولانی",
   "Claude is slow to answer. Still waiting": "Claude دیر جواب می‌دهد. هنوز منتظرم",
+  "Sending to Codex": "در حال فرستادن به Codex",
+  "Codex is slow to answer. Still waiting": "Codex دیر جواب می‌دهد. هنوز منتظرم",
   "Waiting for your go-ahead.": "منتظر تأیید تو هستم.",
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
@@ -822,9 +825,11 @@ function setAccess(a) {
 api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
 
 let lastUsage = {};
+let engineName = "Claude";  // what Alfred runs on now: Claude or Codex (accounts.py)
 function setAccount(pub) {
   const a = pub.accounts?.find((x) => x.active);
   if (!a) return;
+  engineName = a.engine === "codex" ? "Codex" : "Claude";
   if (a.usage) lastUsage[a.name] = a.usage;
   const u = lastUsage[a.name];
   const worst = u?.meters?.filter((m) => m.key === "five_hour" || m.key === "seven_day").sort((x, y) => y.pct - x.pct)[0];

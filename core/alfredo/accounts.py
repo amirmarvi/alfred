@@ -1,11 +1,14 @@
-"""The Claude accounts Alfred can run on, and which one it uses now.
+"""The accounts Alfred can run on (Claude or Codex), and which one it uses now.
 
-Three kinds:
+Claude kinds:
   default  this computer's own Claude Code login (~/.claude)
   login    a full sign-in Alfred made with `claude auth login` into its own folder,
            ~/.config/alfredo/accounts/<id>/ (CLAUDE_CONFIG_DIR). Its `projects` folder is a link to
            ~/.claude/projects, so every account sees the same conversations and switching carries on.
   token    an older long-lived `claude setup-token` token. It runs Claude but can't read usage.
+Codex kinds (codex.py runs them):
+  codex-default  "codex": this computer's own Codex login (~/.codex), listed once Codex is signed in here
+  codex    a ChatGPT sign-in Alfred made into its own folder ~/.config/alfredo/accounts/<id>/ (CODEX_HOME)
 
 Add accounts from the app (menu: Account, Add an account; see login.py) or from a terminal:
     core/.venv/bin/python -m alfredo.accounts list | use <name> | remove <name>
@@ -29,6 +32,8 @@ import time
 from pathlib import Path
 
 DEFAULT = "default"
+CODEX_DEFAULT = "codex"  # this computer's own Codex login
+RESERVED = {DEFAULT, CODEX_DEFAULT}
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,39}$")
 LIMIT_LABEL = {"five_hour": "5-hour", "seven_day": "weekly", "seven_day_opus": "weekly Opus",
                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage"}
@@ -52,7 +57,7 @@ class Accounts:
         d.setdefault("limits", {})
         for a in d["accounts"].values():
             a.setdefault("kind", "token" if "token" in a else "login")
-        if d["active"] != DEFAULT and d["active"] not in d["accounts"]:
+        if d["active"] not in RESERVED and d["active"] not in d["accounts"]:
             d["active"] = DEFAULT
         return d
 
@@ -67,7 +72,8 @@ class Accounts:
 
     # ---- reading ----
     def names(self) -> list[str]:
-        return [DEFAULT, *sorted(self._load()["accounts"])]
+        own = [CODEX_DEFAULT] if codex_here() else []
+        return [DEFAULT, *own, *sorted(self._load()["accounts"])]
 
     def active(self) -> str:
         return self._load()["active"]
@@ -76,7 +82,13 @@ class Accounts:
         """The stored entry (with secrets); {"kind": "default"} for this computer's login."""
         if name == DEFAULT:
             return {"kind": "default"}
+        if name == CODEX_DEFAULT:
+            return {"kind": "codex-default"}
         return dict(self._load()["accounts"][name])
+
+    def engine(self, name: str | None = None) -> str:
+        """Which engine runs this account, "claude" or "codex" (the active one by default)."""
+        return engine_of(self.get(name or self.active())["kind"])
 
     def env(self, name: str | None = None) -> dict[str, str]:
         """What the engine needs to run on an account (the active one by default)."""
@@ -86,6 +98,8 @@ class Accounts:
             return {"CLAUDE_CONFIG_DIR": a["dir"]}
         if a["kind"] == "token":
             return {"CLAUDE_CODE_OAUTH_TOKEN": a["token"]}
+        if a["kind"] == "codex":
+            return {"CODEX_HOME": a["dir"]}
         return {}
 
     def public(self) -> dict:
@@ -93,15 +107,17 @@ class Accounts:
         d = self._load()
         out = []
         for n in self.names():
-            a = {"kind": "default"} if n == DEFAULT else d["accounts"][n]
-            out.append({"name": n, "label": label(n), "kind": a["kind"], "email": a.get("email", ""),
+            a = self.get(n) if n in RESERVED else d["accounts"][n]
+            out.append({"name": n, "label": label(n), "kind": a["kind"], "engine": engine_of(a["kind"]), "email": a.get("email", ""),
                         "plan": a.get("plan", ""), "active": n == d["active"], "limit": d["limits"].get(n)})
-        return {"active": d["active"], "accounts": out}
+        from .codex import find_codex
+        return {"active": d["active"], "engine": self.engine(d["active"]), "codex_installed": find_codex() is not None,
+                "accounts": out}
 
     # ---- changing ----
     def check_name(self, name: str) -> str:
         name = name.strip()
-        if name == DEFAULT or not NAME_RE.match(name):
+        if name.lower() in RESERVED or not NAME_RE.match(name):
             raise ValueError("Use a short name: letters, digits, space, . _ @ -")
         return name
 
@@ -112,6 +128,13 @@ class Accounts:
         p.mkdir(parents=True, mode=0o700)
         SHARED_PROJECTS.mkdir(parents=True, exist_ok=True)
         (p / "projects").symlink_to(SHARED_PROJECTS)
+        return p
+
+    def new_codex_dir(self, name: str) -> Path:
+        """A fresh, private CODEX_HOME for a Codex sign-in."""
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower() or "account"
+        p = self.dirs / f"codex-{slug}-{secrets.token_hex(3)}"
+        p.mkdir(parents=True, mode=0o700)
         return p
 
     def drop_dir(self, path: str | Path) -> None:
@@ -130,6 +153,16 @@ class Accounts:
         d["limits"].pop(name, None)
         self._save(d)
         if old and old.get("kind") == "login" and old.get("dir") != str(folder):
+            self.drop_dir(old["dir"])
+
+    def add_codex(self, name: str, folder: Path, email: str = "", plan: str = "") -> None:
+        name = self.check_name(name)
+        d = self._load()
+        old = d["accounts"].get(name)
+        d["accounts"][name] = {"kind": "codex", "dir": str(folder), "email": email, "plan": plan, "added": int(time.time())}
+        d["limits"].pop(name, None)
+        self._save(d)
+        if old and old.get("dir") and old.get("dir") != str(folder):
             self.drop_dir(old["dir"])
 
     def add(self, name: str, token: str) -> None:
@@ -151,13 +184,13 @@ class Accounts:
         if d["active"] == name:
             d["active"] = DEFAULT
         self._save(d)
-        if gone.get("kind") == "login":
+        if gone.get("kind") in ("login", "codex"):
             self.drop_dir(gone["dir"])
         return gone
 
     def set_active(self, name: str) -> None:
         d = self._load()
-        if name != DEFAULT and name not in d["accounts"]:
+        if name not in self.names():
             raise KeyError(name)
         d["active"] = name
         self._save(d)
@@ -193,8 +226,19 @@ class Accounts:
         return min(options)[1] if options else None
 
 
+def engine_of(kind: str) -> str:
+    return "codex" if kind in ("codex", "codex-default") else "claude"
+
+
+def codex_here() -> bool:
+    """This computer has Codex, signed in on its own (~/.codex)."""
+    from .codex import default_home, find_codex
+    home = default_home()
+    return (home / "auth.json").is_file() and find_codex() is not None
+
+
 def label(name: str) -> str:
-    return "This computer's login" if name == DEFAULT else name
+    return {DEFAULT: "This computer's Claude login", CODEX_DEFAULT: "This computer's Codex login"}.get(name, name)
 
 
 def describe_limit(name: str, lim: dict) -> str:
