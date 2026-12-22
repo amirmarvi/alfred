@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- installing its own updates from alfred.vayudev.ir (Updates.java); Android still asks each time -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
@@ -42,6 +44,7 @@
         <receiver android:name=".AlfredoService$ActionReceiver" android:exported="false" />
         <receiver android:name=".Reminders$ActionReceiver" android:exported="false" />
         <receiver android:name=".Reminders$AlarmReceiver" android:exported="false" />
+        <receiver android:name=".Updates$InstallReceiver" android:exported="false" />
         <receiver android:name=".AlfredoService$BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

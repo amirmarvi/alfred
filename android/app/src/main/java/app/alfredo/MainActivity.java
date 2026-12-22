@@ -180,6 +180,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onResume() {
         super.onResume();
         visible = true;
+        Updates.maybeCheck(this, true, Updates.ON_OPEN_MS, () -> js("window.__alfredo.updates && window.__alfredo.updates()"));
         SensorManager sm = getSystemService(SensorManager.class);
         Sensor acc = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
         if (acc != null) sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_UI);
@@ -432,6 +433,15 @@ public class MainActivity extends Activity implements SensorEventListener {
                 fileDone(id, result);
             }).start();
         }
+
+        // The app's own updates (Updates.java): status for the menu, the person's key, install.
+        @JavascriptInterface public String updateStatus() { return Updates.status(MainActivity.this); }
+        @JavascriptInterface public String setUpdateKey(String key) {
+            String err = Updates.setKey(MainActivity.this, key);
+            if (err.isEmpty()) new Thread(() -> { Updates.check(MainActivity.this); js("window.__alfredo.updates && window.__alfredo.updates()"); }).start();
+            return err;
+        }
+        @JavascriptInterface public void installUpdate() { runOnUiThread(() -> Updates.install(MainActivity.this)); }
 
         @JavascriptInterface public void vibrate(int ms) {
             Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);

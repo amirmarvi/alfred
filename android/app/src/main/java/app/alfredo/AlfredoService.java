@@ -155,7 +155,17 @@ public class AlfredoService extends Service {
                 .build();
         if (Build.VERSION.SDK_INT >= 34) startForeground(ONGOING_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
         else startForeground(ONGOING_ID, n);
+        updateTick.run();
     }
+
+    // Looks for a new version of this app every hour; Updates asks the hub at most every 6 hours.
+    private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable updateTick = new Runnable() {
+        @Override public void run() {
+            Updates.maybeCheck(AlfredoService.this, true, Updates.EVERY_MS, null);
+            updateHandler.postDelayed(this, 3600_000L);
+        }
+    };
 
     /** Called whenever the computers change (the page saved its config): one watcher per computer. */
     @Override
@@ -304,6 +314,7 @@ public class AlfredoService extends Service {
 
     @Override
     public void onDestroy() {
+        updateHandler.removeCallbacks(updateTick);
         for (Watcher w : watchers.values()) w.halt();
         watchers.clear();
         super.onDestroy();

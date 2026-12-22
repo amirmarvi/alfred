@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alfredo import codex  # noqa: E402
-from alfredo.accounts import CODEX_DEFAULT, DEFAULT, Accounts  # noqa: E402
+from alfredo.accounts import CODEX_DEFAULT, DEFAULT, FREE, Accounts  # noqa: E402
 from alfredo.brain import Butler  # noqa: E402
 from alfredo.records import Records  # noqa: E402
 
@@ -55,20 +55,20 @@ async def one_turn(b, text):
 
 def test_accounts_know_codex(tmp_path, monkeypatch):
     acc = Accounts(tmp_path)
-    assert acc.names() == [DEFAULT]  # no Codex here (conftest gives an empty CODEX_HOME)
+    assert acc.names() == [FREE, DEFAULT]  # no Codex here (conftest gives an empty CODEX_HOME)
     own = tmp_path / "own-codex"
     own.mkdir()
     (own / "auth.json").write_text("{}")
     monkeypatch.setenv("CODEX_HOME", str(own))
     monkeypatch.setenv("ALFREDO_CODEX", FAKE)
-    assert acc.names() == [DEFAULT, CODEX_DEFAULT]
+    assert acc.names() == [FREE, DEFAULT, CODEX_DEFAULT]
     folder = acc.new_codex_dir("Work")
     acc.add_codex("work", folder, "w@example.com", "pro")
     acc.set_active("work")
     assert acc.engine() == "codex" and acc.env() == {"CODEX_HOME": str(folder)}
     pub = acc.public()
     assert pub["engine"] == "codex"
-    assert {a["name"]: a["engine"] for a in pub["accounts"]} == {DEFAULT: "claude", CODEX_DEFAULT: "codex", "work": "codex"}
+    assert {a["name"]: a["engine"] for a in pub["accounts"]} == {FREE: "api", DEFAULT: "claude", CODEX_DEFAULT: "codex", "work": "codex"}
     acc.set_active(CODEX_DEFAULT)
     assert acc.env() == {} and acc.engine() == "codex"
     with pytest.raises(ValueError):

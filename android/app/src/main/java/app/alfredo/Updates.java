@@ -1,0 +1,243 @@
+package app.alfredo;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+
+/**
+ * The phone app's own updates, from Alfred's hub (hub/hub.py, alfred.vayudev.ir).
+ *
+ * The person's update key (from the hub's download page, saved via the menu) opens
+ * /api/release/latest?platform=android: a manifest with version, file, sha256 and size.
+ * A newer version is announced once by notification and shows in the menu; installing
+ * downloads the APK, checks it against the manifest and hands it to Android's installer,
+ * which asks the person to confirm. Android itself refuses any APK not signed with the
+ * installed app's key, so the hub can't slip in a different app.
+ */
+final class Updates {
+    static final String HUB = "https://alfred.vayudev.ir";
+    private static final String CHANNEL = "updates";
+    private static final int NOTIFY_ID = 9100;
+    static final long EVERY_MS = 6L * 3600 * 1000;   // in the background
+    static final long ON_OPEN_MS = 15L * 60 * 1000;  // when the app is opened
+    private static final String ACTION_DONE = "app.alfredo.UPDATE_INSTALLED";
+
+    static volatile String state = "idle";  // idle | checking | downloading | installing | needs_permission | error
+    static volatile String error = "";
+
+    private Updates() {}
+
+    private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("alfredo_updates", Context.MODE_PRIVATE); }
+
+    static String current(Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; }
+        catch (Exception e) { return "0"; }
+    }
+
+    /** Dotted numbers compared as numbers; anything else counts as oldest. */
+    static int compare(String a, String b) {
+        String[] x = a == null ? new String[0] : a.split("\\."), y = b == null ? new String[0] : b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            long p = i < x.length ? num(x[i]) : 0, q = i < y.length ? num(y[i]) : 0;
+            if (p != q) return Long.compare(p, q);
+        }
+        return 0;
+    }
+
+    private static long num(String s) { try { return Long.parseLong(s); } catch (NumberFormatException e) { return 0; } }
+
+    static String key(Context c) { return prefs(c).getString("key", ""); }
+
+    /** Returns "" when saved, else what's wrong. */
+    static String setKey(Context c, String key) {
+        key = key == null ? "" : key.trim();
+        if (!key.matches("ak_[A-Za-z0-9_-]{20,64}")) return "That doesn't look like an update key. Copy it from the Alfred download page.";
+        prefs(c).edit().putString("key", key).remove("last_check").apply();
+        return "";
+    }
+
+    /** The newer version's manifest, if one was found. */
+    static JSONObject found(Context c) {
+        try {
+            JSONObject m = new JSONObject(prefs(c).getString("found", "{}"));
+            return compare(m.optString("version"), current(c)) > 0 ? m : null;
+        } catch (Exception e) { return null; }
+    }
+
+    static String status(Context c) {
+        try {
+            JSONObject m = found(c);
+            return new JSONObject().put("enabled", true).put("needs_key", true).put("has_key", !key(c).isEmpty())
+                    .put("current", current(c)).put("available", m == null ? JSONObject.NULL : m.optString("version"))
+                    .put("state", state).put("error", error).toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    private static HttpURLConnection get(Context c, String path) throws IOException {
+        HttpURLConnection con = (HttpURLConnection) new URL(HUB + path).openConnection();
+        con.setConnectTimeout(15000);
+        con.setReadTimeout(60000);
+        con.setRequestProperty("Authorization", "Bearer " + key(c));
+        con.setRequestProperty("User-Agent", "Alfred-Android-updater");
+        int code = con.getResponseCode();
+        if (code == 401) throw new IOException("the update key isn't valid any more");
+        if (code >= 400) throw new IOException("the download site answered " + code);
+        return con;
+    }
+
+    /** Asks the hub. Blocking: call off the main thread. */
+    static JSONObject check(Context c) {
+        if (key(c).isEmpty()) { error = "No update key yet."; return null; }
+        if ("downloading".equals(state) || "installing".equals(state)) return found(c);
+        state = "checking";
+        try {
+            HttpURLConnection con = get(c, "/api/release/latest?platform=android");
+            String body;
+            try (InputStream in = con.getInputStream()) { body = read(in); }
+            JSONObject m = new JSONObject(new JSONObject(body).getString("manifest"));
+            if (!"alfred".equals(m.optString("package")) || !m.optString("file").matches("alfred_\\d+(\\.\\d+){1,4}\\.apk")
+                    || !m.optString("sha256").matches("[0-9a-f]{64}") || m.optLong("size") <= 0) throw new IOException("bad manifest");
+            prefs(c).edit().putString("found", m.toString()).putLong("last_check", System.currentTimeMillis()).apply();
+            error = "";
+        } catch (Exception e) {
+            error = "Couldn't check for updates: " + e.getMessage();
+        }
+        state = "idle";
+        return found(c);
+    }
+
+    /** Checks if it's been a while; tells the person once per new version when notify is set. */
+    static void maybeCheck(Context ctx, boolean notify, long minAgeMs, Runnable after) {
+        Context c = ctx.getApplicationContext();
+        if (key(c).isEmpty() || System.currentTimeMillis() - prefs(c).getLong("last_check", 0) < minAgeMs) {
+            if (after != null) after.run();
+            return;
+        }
+        new Thread(() -> {
+            JSONObject m = check(c);
+            if (m != null && notify && !m.optString("version").equals(prefs(c).getString("told", ""))) {
+                prefs(c).edit().putString("told", m.optString("version")).apply();
+                announce(c, m.optString("version"));
+            }
+            if (after != null) after.run();
+        }).start();
+    }
+
+    private static void announce(Context c, String version) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        nm.notify(NOTIFY_ID, new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("Alfred update ready")
+                .setContentText("Version " + version + ". Open Alfred's menu and tap Update Alfred.")
+                .setContentIntent(AlfredoService.openApp(c, false))
+                .setAutoCancel(true)
+                .build());
+    }
+
+    /** Downloads, checks and installs the newer version (Android asks the person to confirm). */
+    static void install(Activity a) {
+        JSONObject m = found(a);
+        if (m == null || "downloading".equals(state) || "installing".equals(state)) return;
+        if (!a.getPackageManager().canRequestPackageInstalls()) {
+            state = "needs_permission";
+            error = "Allow Alfred to install updates, then tap Update Alfred again.";
+            a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
+            return;
+        }
+        Context c = a.getApplicationContext();
+        new Thread(() -> {
+            File dir = new File(c.getCacheDir(), "updates");
+            File apk = new File(dir, m.optString("file"));
+            try {
+                state = "downloading";
+                error = "";
+                dir.mkdirs();
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) f.delete();
+                MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                long size = 0;
+                HttpURLConnection con = get(c, "/api/release/file/" + m.optString("file"));
+                try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
+                    byte[] buf = new byte[65536];
+                    for (int n; (n = in.read(buf)) > 0; ) { out.write(buf, 0, n); sha.update(buf, 0, n); size += n; }
+                }
+                if (size != m.optLong("size") || !hex(sha.digest()).equals(m.optString("sha256")))
+                    throw new IOException("the download doesn't match the release");
+
+                state = "installing";
+                PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                p.setAppPackageName(c.getPackageName());
+                if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+                int id = pi.createSession(p);
+                try (PackageInstaller.Session s = pi.openSession(id)) {
+                    try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("alfred.apk", 0, apk.length())) {
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                        s.fsync(out);
+                    }
+                    Intent done = new Intent(c, InstallReceiver.class).setAction(ACTION_DONE);
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                    s.commit(PendingIntent.getBroadcast(c, id, done, flags).getIntentSender());
+                }
+            } catch (Exception e) {
+                state = "error";
+                error = "Update failed: " + e.getMessage();
+                apk.delete();
+            }
+        }).start();
+    }
+
+    /** Android reports back here: either it needs the person's OK (show its screen) or it's done. */
+    public static class InstallReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context c, Intent i) {
+            int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm != null) c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            }
+            if (status == PackageInstaller.STATUS_SUCCESS) { state = "idle"; error = ""; return; }
+            state = "error";
+            String msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            error = status == PackageInstaller.STATUS_FAILURE_ABORTED ? "Update cancelled."
+                    : "Update failed" + (msg == null ? "." : ": " + msg);
+        }
+    }
+
+    private static String read(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        return out.toString("UTF-8");
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder s = new StringBuilder();
+        for (byte x : b) s.append(String.format("%02x", x));
+        return s.toString();
+    }
+}

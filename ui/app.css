@@ -416,6 +416,7 @@ body.is-empty .rituals::before { display: none; }
 /* which engine an account runs on: Claude (the lens colour) or Codex (quieter, so the two read apart) */
 .pill.engine { color: var(--mute); border-color: var(--hair); }
 .pill.engine.codex { color: var(--ink); border-color: var(--mute); }
+.pill.engine.free { color: var(--sig, var(--ink)); border-color: currentColor; }
 /* Claude / Codex choice when adding an account */
 .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--hair); margin-bottom: 12px; }
 .seg button { min-height: 44px; background: none; border: 0; color: var(--mute); font: inherit; cursor: pointer; }
@@ -627,3 +628,19 @@ body.is-switching .log, body.is-switching .rituals { opacity: 0; transition: opa
 .tappr pre { white-space: pre-wrap; font-size: 12px; max-height: 140px; overflow: auto; margin: 6px 0; }
 .tsay textarea { width: 100%; }
 @media (prefers-reduced-motion: reduce) { .alert.task-card i { animation: none !important; } }
+
+/* Skills page: each guide opens in place */
+details.skill { width: 100%; }
+details.skill summary { cursor: pointer; list-style: none; display: grid; gap: 2px; }
+details.skill summary::-webkit-details-marker { display: none; }
+.skill-guide { margin-top: 8px; font-size: 0.92em; line-height: 1.55; }
+
+/* Welcome guide (first run) */
+.wdots { display: flex; gap: 6px; margin: 0 0 10px; }
+.wdots i { width: 22px; height: 3px; background: var(--hair); }
+.wdots i.on { background: var(--sig, var(--ink)); }
+.choices { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.choices .row-btn { width: 100%; text-align: start; }
+.wqr .qr { display: flex; justify-content: center; margin: 6px 0 10px; }
+.wqr .qr svg { width: 180px; height: 180px; }
+.tour { margin: 6px 0 12px; padding-inline-start: 18px; display: grid; gap: 10px; line-height: 1.55; }

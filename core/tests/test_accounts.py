@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alfredo.accounts import DEFAULT, Accounts, describe_limit
+from alfredo.accounts import DEFAULT, FREE, Accounts, describe_limit
 
 TOKEN = "sk-ant-oat01-" + "x" * 60
 
@@ -16,7 +16,7 @@ def info(status, util=None, kind="five_hour", resets=None):
 
 def test_default_is_this_computers_login(tmp_path):
     acc = Accounts(tmp_path)
-    assert acc.names() == [DEFAULT]
+    assert acc.names() == [FREE, DEFAULT]
     assert acc.active() == DEFAULT
     assert acc.env() == {}
 

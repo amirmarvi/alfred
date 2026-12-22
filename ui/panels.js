@@ -74,6 +74,77 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     };
   }
 
+  // Skills: guides every brain loads when a task matches (core/alfredo/skills.py), plus the person's own.
+  async function skills() {
+    const r = await api("/api/skills"); if (!r.ok) return fail("Skills");
+    const { skills: list, folder } = await r.json();
+    open("Skills", `
+      <p class="hint">What Alfred knows how to do well. It opens the right guide by itself when a task matches, on any brain. Tap one to read it.</p>
+      <ul class="rows">${list.map((s) => `
+        <li class="row"><details class="skill">
+          <summary><span class="what">${esc(s.name)}${s.own ? " <small>(yours)</small>" : ""}</span>
+            <span class="how">${esc(s.description)}</span></summary>
+          <div class="skill-guide" dir="auto">${md(s.guide)}</div>
+        </details></li>`).join("")}</ul>
+      <p class="hint">Add your own: a Markdown file in <code dir="ltr">${esc(folder)}</code> starting with<br>
+        <code dir="ltr">---<br>name: deploy-shop<br>description: Deploying the shop to production<br>---</code><br>
+        then the steps. Or just ask Alfred: "make a skill for how we deploy the shop".</p>`);
+  }
+
+  // First run on a new computer: pick a brain, connect the phone, a short tour. Shown once (app.js decides when),
+  // and again from the menu: Setup guide.
+  const WELCOME = "alfred-welcome";
+  function welcome(step = "brain", msg = "") {
+    localStorage.setItem(WELCOME, step);
+    accountsOpen = false;
+    const dots = ["brain", "phone", "tour"].map((s) => `<i class="${s === step ? "on" : ""}"></i>`).join("");
+    const nav = (back, next, label = "Next") => `<div class="panel-actions">
+        ${back ? `<button class="btn ghost" type="button" data-wstep="${back}">Back</button>` : `<button class="btn ghost" type="button" data-wdone>Skip</button>`}
+        <button class="btn solid" type="button" ${next === "done" ? "data-wdone" : `data-wstep="${next}"`}>${label}</button></div>`;
+    if (step === "brain") {
+      open("Welcome to Alfred", `<div class="wdots">${dots}</div>
+        <p class="hint">First, Alfred's brain: what does the thinking. Pick one; you can add others and switch any time from <b>Accounts and usage</b>.</p>
+        ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+        <ul class="choices">
+          <li><button class="row-btn" type="button" data-wpick="free"><span class="what">Alfred's brain <small>(included)</small></span>
+            <span class="how">A model we host, with a daily allowance. Paste the key from your page on the Alfred site.</span></button></li>
+          <li><button class="row-btn" type="button" data-wpick="claude"><span class="what">My Claude account</span>
+            <span class="how">Sign in with Claude (Pro or Max). The strongest at work on your computer.</span></button></li>
+          <li><button class="row-btn" type="button" data-wpick="codex"><span class="what">My ChatGPT account (Codex)</span>
+            <span class="how">Sign in with ChatGPT. Needs Codex installed on this computer.</span></button></li>
+          <li><button class="row-btn" type="button" data-wpick="key"><span class="what">My own API key</span>
+            <span class="how">Anthropic, OpenAI, DeepSeek, OpenRouter or another. You pay the service for what you use.</span></button></li>
+        </ul>${nav("", "phone")}`);
+    } else if (step === "phone") {
+      open("Welcome to Alfred", `<div class="wdots">${dots}</div>
+        <p class="hint">Now your phone, so you can talk to Alfred from anywhere in the house or office.</p>
+        <div id="wqr" class="wqr"><p class="hint">Making a code…</p></div>${nav("brain", "tour")}`);
+      api("/api/pair/code", { method: "POST" }).then((r) => r.ok && r.json()).then((j) => {
+        const box = $("wqr"); if (!box) return;
+        if (!j) { box.innerHTML = `<p class="hint">Couldn't make a pairing code. Use <b>Pair a phone</b> in the menu later.</p>`; return; }
+        box.innerHTML = `${j.qr ? `<div class="qr" aria-hidden="true">${j.qr}</div>` : ""}
+          <p class="hint"><b>iPhone or any phone:</b> point the camera at the code, open the page and follow it.<br>
+          <b>Alfred for Android:</b> enter this address and code in the app.</p>
+          <p class="pair-addr" dir="ltr">${esc(j.addresses.join("  or  "))}</p><p class="pair-code" dir="ltr">${esc(j.code)}</p>
+          <p class="hint">The code works once, for 5 minutes. No phone now? Skip this; it's in the menu: <b>Pair a phone</b>.</p>`;
+      });
+    } else {
+      open("Welcome to Alfred", `<div class="wdots">${dots}</div>
+        <ul class="tour">
+          <li><b>Talk or type.</b> Hold the drop to speak, or type below. Ask for anything on this computer: "check the cluster", "make a PDF of this week's commits", "remind me at 5".</li>
+          <li><b>You stay in charge.</b> Before Alfred changes anything, it asks you, here or on your phone. Set how careful it is in the menu: <b>Access</b>.</li>
+          <li><b>More in the menu.</b> <b>Skills</b> (what it does well), <b>Reminders</b>, <b>Projects</b>, and <b>Accounts and usage</b> to see your allowance.</li>
+        </ul>${nav("phone", "done", "Start")}`);
+    }
+    body.querySelectorAll("[data-wstep]").forEach((b) => (b.onclick = () => welcome(b.dataset.wstep)));
+    body.querySelectorAll("[data-wdone]").forEach((b) => (b.onclick = () => { localStorage.setItem(WELCOME, "done"); close(); }));
+    body.querySelectorAll("[data-wpick]").forEach((b) => (b.onclick = () => {
+      const k = b.dataset.wpick;
+      if (k === "free") freeKey(); else if (k === "key") addAccount("", "", "key"); else addAccount("", "", k);
+    }));
+  }
+  const inWelcome = () => { const s = localStorage.getItem(WELCOME); return s && s !== "done"; };
+
   async function devices() {
     const r = await api("/api/devices"); if (!r.ok) return fail("Devices");
     const { me, devices: list } = await r.json();
@@ -115,15 +186,16 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
          ${u.extra ? `<p class="hint">Extra usage: ${u.extra.used ?? 0} of ${u.extra.limit ?? "?"} ${esc(u.extra.currency)} (${Math.round(u.extra.pct)}%)</p>` : ""}
          ${u.stale ? `<p class="hint">Last known numbers. ${esc(u.why)}</p>` : ""}`
       : `<p class="hint">${esc(u.why || "Checking…")}</p>`;
-    const reSign = a.kind === "token" ? `<button class="link" data-resign="${esc(a.name)}" type="button">Sign in again for usage</button>` : "";
+    const reSign = a.kind === "token" ? `<button class="link" data-resign="${esc(a.name)}" type="button">Sign in again for usage</button>`
+      : a.kind === "hub" ? `<button class="link" data-freekey type="button">${a.has_key ? "Change key" : "Paste your key"}</button>` : "";
     return `<li class="acct ${a.active ? "in-use" : ""}">
         <div class="acct-head">
-          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" ? "codex" : ""}">${a.engine === "codex" ? "Codex" : "Claude"}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
+          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : a.engine === "codex" ? "Codex" : a.engine === "api" ? "API" : a.kind === "apikey" ? "Claude API" : "Claude"}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
             ${who ? `<div class="how" dir="ltr">${esc(who)}</div>` : ""}</div>
           <div class="acct-actions">
             ${a.active ? "" : `<button class="link" data-use="${esc(a.name)}" type="button">Use this</button>`}
             ${reSign}
-            ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
+            ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" && a.kind !== "hub" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
           </div>
         </div>
         ${body}
@@ -133,11 +205,13 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   function drawAccounts(view, msg = "") {
     lastView = view;
     open("Accounts and usage", `
-      <p class="hint">Alfred runs on one of your accounts: Claude, or Codex with ChatGPT. Switch when one runs low; the conversation carries on.</p>
+      <p class="hint">Alfred runs on one of these: its free brain (included, with a daily allowance), your own Claude or Codex (ChatGPT) account, or your own API key (pay as you go). Switch when one runs low; the conversation carries on.</p>
       ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
       <ul class="accts">${view.accounts.map(card).join("")}</ul>
-      <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button></div>`);
+      <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button>
+      ${inWelcome() ? `<button class="btn solid" id="acc-welcome" type="button">Continue setup</button>` : ""}</div>`);
     accountsOpen = true;
+    if ($("acc-welcome")) $("acc-welcome").onclick = () => welcome("phone");
     $("acc-add").onclick = () => addAccount();
     $("acc-refresh").onclick = () => accounts("", true);
     body.querySelectorAll("[data-use]").forEach((b) => (b.onclick = async () => {
@@ -146,11 +220,33 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       accounts(res.ok ? "" : await detail(res, "Couldn't switch."));
     }));
     body.querySelectorAll("[data-resign]").forEach((b) => (b.onclick = () => addAccount("", b.dataset.resign)));
+    body.querySelectorAll("[data-freekey]").forEach((b) => (b.onclick = () => freeKey()));
     body.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
       if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
       const res = await api("/api/accounts/remove", { method: "POST", body: JSON.stringify({ name: b.dataset.remove }) });
       accounts(res.ok ? "" : await detail(res, "Couldn't remove it."));
     }));
+  }
+  // The free brain opens with the person's key from the download site (the same one that fetches updates).
+  function freeKey(msg = "") {
+    accountsOpen = false;
+    open("Alfred's free brain", `
+      <p class="hint">Alfred's free brain runs on a model we host, with a daily allowance. It opens with your personal key:
+        sign in on the Alfred download site, copy the key under <b>Your key</b>, and paste it here. The same key fetches Alfred's updates.</p>
+      ${msg ? `<p class="hint" role="alert">${esc(msg)}</p>` : ""}
+      <input id="free-key" dir="ltr" placeholder="ak_..." aria-label="Your key" autocomplete="off" spellcheck="false">
+      <div class="panel-actions"><button class="btn ghost" id="free-back" type="button">Back</button><button class="btn solid" id="free-save" type="button">Save</button></div>`);
+    const k = $("free-key"); k.focus();
+    $("free-back").onclick = () => accounts();
+    const save = async () => {
+      if (!k.value.trim()) return k.focus();
+      $("free-save").disabled = true; $("free-save").textContent = "Saving…";
+      const res = await api("/api/update/key", { method: "POST", body: JSON.stringify({ key: k.value.trim() }) });
+      if (!res.ok) return freeKey(await detail(res, "Couldn't save that key."));
+      accounts("Saved. The free brain is ready.", true);
+    };
+    $("free-save").onclick = save;
+    k.onkeydown = (e) => { if (e.key === "Enter") save(); };
   }
   async function accounts(msg = "", force = false) {
     if (lastView && !force) drawAccounts(lastView, msg); // show at once, then fresh numbers
@@ -170,11 +266,13 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   let addEngine = "claude";
   function addAccount(msg = "", preset = "", engine = addEngine) {
     clearInterval(loginPoll); accountsOpen = false; addEngine = engine;
+    if (engine === "key") return addKey(msg, preset);
     const codexOk = !lastView || lastView.codex_installed !== false;
     open("Add an account", `
       <div class="seg" role="radiogroup" aria-label="Which kind of account">
         <button type="button" role="radio" data-engine="claude" aria-checked="${engine === "claude"}">Claude</button>
         <button type="button" role="radio" data-engine="codex" aria-checked="${engine === "codex"}">Codex (ChatGPT)</button>
+        <button type="button" role="radio" data-engine="key" aria-checked="false">Your own API key</button>
       </div>
       <p class="hint">${engine === "codex"
         ? (codexOk ? "Sign in with the ChatGPT account whose Codex Alfred should use." : "Codex isn't installed on this computer yet. Install it first (npm i -g @openai/codex), then add the account.")
@@ -196,6 +294,59 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     };
     $("acc-go").onclick = go;
     name.onkeydown = (e) => { if (e.key === "Enter") go(); };
+  }
+  // Your own API key: pay as you go, billed by the service. Checked with the service before it's saved.
+  const PROVIDERS = [["anthropic", "Anthropic (Claude)", "sk-ant-api..."], ["openai", "OpenAI", "sk-..."],
+    ["deepseek", "DeepSeek", "sk-..."], ["openrouter", "OpenRouter", "sk-or-..."], ["custom", "Other (OpenAI-compatible)", "key"]];
+  let keyForm = { provider: "anthropic", name: "", url: "" };
+  function addKey(msg = "", preset = "") {
+    const f = keyForm; if (preset) f.name = preset;
+    const ph = PROVIDERS.find((p) => p[0] === f.provider)[2];
+    open("Add an account", `
+      <div class="seg" role="radiogroup" aria-label="Which kind of account">
+        <button type="button" role="radio" data-engine="claude" aria-checked="false">Claude</button>
+        <button type="button" role="radio" data-engine="codex" aria-checked="false">Codex (ChatGPT)</button>
+        <button type="button" role="radio" data-engine="key" aria-checked="true">Your own API key</button>
+      </div>
+      <p class="hint">Pay as you go: the service bills you for what Alfred uses. Anthropic runs Alfred on Claude with all its tools;
+        the others run it the way the free brain runs. The key stays on this computer.</p>
+      ${msg ? `<p class="hint" role="alert">${esc(msg)}</p>` : ""}
+      <label class="field">Service <select id="key-prov">${PROVIDERS.map((p) => `<option value="${p[0]}" ${p[0] === f.provider ? "selected" : ""}>${esc(p[1])}</option>`).join("")}</select></label>
+      <input id="key-name" dir="ltr" maxlength="40" placeholder="Name, like work-api" aria-label="Account name" autocomplete="off" value="${esc(f.name)}">
+      ${f.provider === "custom" ? `<input id="key-url" dir="ltr" placeholder="https://api.example.com/v1" aria-label="Address" autocomplete="off" value="${esc(f.url)}">` : ""}
+      <input id="key-key" dir="ltr" type="password" placeholder="${esc(ph)}" aria-label="API key" autocomplete="off" spellcheck="false">
+      <div id="key-models"></div>
+      <div class="panel-actions"><button class="btn ghost" id="acc-back" type="button">Back</button><button class="btn solid" id="key-go" type="button">Check key</button></div>`);
+    const keep = () => { f.name = $("key-name").value; if ($("key-url")) f.url = $("key-url").value; };
+    body.querySelectorAll("[data-engine]").forEach((b) => (b.onclick = () => { keep(); addAccount("", $("key-name").value, b.dataset.engine); }));
+    $("key-prov").onchange = (e) => { keep(); f.provider = e.target.value; addKey(); };
+    $("acc-back").onclick = () => accounts();
+    $("key-name").focus();
+    let checked = null;
+    const payload = () => ({ provider: f.provider, name: $("key-name").value.trim(), key: $("key-key").value.trim(),
+      url: $("key-url") ? $("key-url").value.trim() : "", model: $("key-model") ? $("key-model").value : "" });
+    $("key-go").onclick = async () => {
+      const b = $("key-go"), d = payload();
+      if (!d.name) return $("key-name").focus();
+      if (!d.key) return $("key-key").focus();
+      b.disabled = true;
+      if (!checked && f.provider !== "anthropic") {
+        b.textContent = "Checking…";
+        const res = await api("/api/accounts/key/check", { method: "POST", body: JSON.stringify(d) });
+        if (!res.ok) { keep(); return addKey(await detail(res, "Couldn't check the key.")); }
+        checked = await res.json();
+        const models = checked.models.length ? checked.models : [checked.suggested].filter(Boolean);
+        $("key-models").innerHTML = models.length
+          ? `<label class="field">Model <select id="key-model">${models.map((m) => `<option ${m === checked.suggested ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>`
+          : `<input id="key-model" dir="ltr" placeholder="Model name" aria-label="Model">`;
+        b.disabled = false; b.textContent = "Save"; return;
+      }
+      b.textContent = "Saving…";
+      const res = await api("/api/accounts/key", { method: "POST", body: JSON.stringify(payload()) });
+      if (!res.ok) { keep(); return addKey(await detail(res, "Couldn't save the key.")); }
+      keyForm = { provider: "anthropic", name: "", url: "" };
+      accounts(`Added ${d.name}. Tap "Use this" to switch to it.`, true);
+    };
   }
   function signIn(st, msg = "") {
     accountsOpen = false;
@@ -639,6 +790,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     if (near) log.scrollTop = log.scrollHeight;
   }
 
-  return { activity, projects, memory, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+  return { activity, projects, memory, skills, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

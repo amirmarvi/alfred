@@ -208,7 +208,7 @@ function handle(ev, replay = false) {
   switch (ev.type) {
     case "hello":
       userName = ev.user; greet(ev.user); checkVoice();
-      if (ev.engine) engineName = ev.engine === "codex" ? "Codex" : "Claude";
+      if (ev.engine) engineName = engineOf(ev.engine);
       if (ev.watch) applyWatch(ev.watch);
       api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
       log.replaceChildren(); acts.clear(); current = null;
@@ -274,6 +274,7 @@ function handle(ev, replay = false) {
       voiceTurn = false;
       break;
     case "alert": {
+      if (ev.kind === "update") refreshUpdate();
       const d = document.createElement("div");
       d.className = `alert ${ev.level} ${ev.kind}`;
       d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.text)}</p>`;
@@ -351,7 +352,7 @@ function connect() {
   const url = cfg.server.replace(/^http/, "ws").replace(/\/$/, "") + "/ws?token=" + encodeURIComponent(cfg.token);
   ws = new WebSocket(url);
   conn("", "Connecting");
-  ws.onopen = () => { retry = 0; conn("on", "Connected"); if (document.hidden) ws.send(JSON.stringify({ type: "visible", on: false })); };
+  ws.onopen = () => { retry = 0; conn("on", "Connected"); refreshUpdate(); if (document.hidden) ws.send(JSON.stringify({ type: "visible", on: false })); };
   ws.onmessage = (m) => handle(JSON.parse(m.data));
   ws.onclose = (e) => {
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
@@ -409,7 +410,7 @@ const FA = {
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
   "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
-  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
+  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
   "Run it": "اجرا کن", "Don't run": "اجرا نکن", "Hold to run": "برای اجرا نگه دار", "Stop": "توقف",
 };
@@ -554,6 +555,7 @@ function fileDone(id, result, path) {
 }
 
 window.__alfredo = {
+  updates() { refreshUpdate(); },
   fileDone(id, result) { fileDone(id, result); },
   recorded(b64, mime) { // the Android app's recording, on its way to Whisper
     rec = null;
@@ -761,6 +763,8 @@ menu.onclick = async (e) => {
   if (a === "projects") panels.projects();
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
+  if (a === "skills") panels.skills();
+  if (a === "welcome") panels.welcome();
   if (a === "reminders") panels.reminders();
   if (a === "agents") panels.agents();
   if (a === "devices") panels.devices();
@@ -768,6 +772,7 @@ menu.onclick = async (e) => {
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
   if (a === "notify") toggleNotify();
+  if (a === "update") installUpdate();
   if (a === "computers") computersUI?.open();
   if (a === "pair") {
     const r = await api("/api/pair/code", { method: "POST" });
@@ -781,6 +786,57 @@ menu.onclick = async (e) => {
   }
 };
 $("pair-close").onclick = () => ($("pair").hidden = true);
+
+// ---------- updates of an installed Alfred (the .deb; release.py) ----------
+// The Android app updates itself (native.updateStatus etc., Updates.java); elsewhere it's the computer's Alfred.
+const nativeUpdates = !!(native && native.updateStatus);
+async function refreshUpdate() {
+  const item = menu.querySelector('[data-act="update"]');
+  const s = nativeUpdates ? JSON.parse(native.updateStatus() || "{}")
+    : await api("/api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  item.dataset.setup = s?.enabled && s.needs_key && !s.has_key ? "1" : "";
+  item.hidden = !(s?.enabled && (s.available || item.dataset.setup));
+  if (item.hidden) return;
+  item.textContent = item.dataset.setup ? (fa() ? "تنظیم به‌روزرسانی‌ها" : "Set up updates")
+    : fa() ? `به‌روزرسانی آلفرد به ${s.available}` : `Update Alfred to ${s.available}`;
+}
+async function setUpdateKey() {
+  const key = prompt("Paste your update key from the Alfred download page (alfred.vayudev.ir, under Your update key):");
+  if (!key) return;
+  if (nativeUpdates) {
+    const err = native.setUpdateKey(key);
+    if (err) return note(err, true);
+    note("Updates are set up. Checking for a new version…");
+    return refreshUpdate();
+  }
+  const r = await api("/api/update/key", { method: "POST", body: JSON.stringify({ key }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) return note(j.detail || "Couldn't save the key.", true);
+  note(j.available ? `Updates are set up. Version ${j.available} is ready to install.` : "Updates are set up. Alfred will tell you when there's a new version.");
+  refreshUpdate();
+}
+async function installUpdate() {
+  const item = menu.querySelector('[data-act="update"]');
+  if (item.dataset.setup) return setUpdateKey();
+  if (nativeUpdates) {
+    native.installUpdate();
+    note("Downloading the update. Android will ask you to confirm installing it.");
+    let tries = 0;  // report how it went: the download takes a moment, then Android's screen takes over
+    const t = setInterval(() => {
+      const s = JSON.parse(native.updateStatus() || "{}");
+      if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); note(s.error, true); }
+      if (s.state === "idle" || ++tries > 120) clearInterval(t);
+    }, 1000);
+    return;
+  }
+  if (!confirm(`${item.textContent}? Alfred restarts when it's done, which takes about a minute.`)) return;
+  note("Downloading the update…");
+  const r = await api("/api/update/install", { method: "POST" }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (!r?.ok) return note(j.detail || "The update didn't start.", true);
+  item.hidden = true;
+  note("Installing. Alfred will restart and reconnect by itself.");
+}
 
 // ---------- the iPhone web app: notifications while it's closed (Web Push, iOS 16.4+ from the Home Screen) ----------
 const canPush = !native && !desktopApp && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -882,14 +938,23 @@ function setAccess(a) {
 api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
 
 let lastUsage = {};
-let engineName = "Claude";  // what Alfred runs on now: Claude or Codex (accounts.py)
+let engineName = "Claude";  // what Alfred runs on now: Claude, Codex or the free brain (accounts.py)
+function engineOf(e) { return e === "codex" ? "Codex" : e === "api" ? "Alfred's free brain" : "Claude"; }
+let welcomeChecked = false;
 function setAccount(pub) {
   const a = pub.accounts?.find((x) => x.active);
   if (!a) return;
-  engineName = a.engine === "codex" ? "Codex" : "Claude";
+  // A new computer with no working brain yet: the welcome guide, once (menu: Setup guide brings it back).
+  if (!welcomeChecked && !native && !phoneWeb) {
+    welcomeChecked = true;
+    const seen = localStorage.getItem("alfred-welcome");
+    if (!seen && a.kind === "hub" && !a.has_key) panels.welcome();
+    else if (seen && seen !== "done") panels.welcome(seen);
+  }
+  engineName = a.kind === "hub" ? "Alfred's free brain" : a.engine === "api" ? a.label : engineOf(a.engine);
   if (a.usage) lastUsage[a.name] = a.usage;
   const u = lastUsage[a.name];
-  const worst = u?.meters?.filter((m) => m.key === "five_hour" || m.key === "seven_day").sort((x, y) => y.pct - x.pct)[0];
+  const worst = u?.meters?.filter((m) => m.key === "five_hour" || m.key === "seven_day" || m.key === "daily").sort((x, y) => y.pct - x.pct)[0];
   const pct = worst ? ` (${Math.round(worst.pct)}%)`
     : a.limit && a.limit.utilization != null && !(a.limit.resets_at * 1000 < Date.now()) ? ` (${Math.round(a.limit.utilization * 100)}%)` : "";
   menu.querySelector('[data-act="account"]').textContent = (fa() ? "حساب: " : "Account: ") + a.label + pct;

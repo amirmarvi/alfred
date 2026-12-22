@@ -1,0 +1,18 @@
+[Unit]
+Description=Alfred, your butler
+After=network-online.target
+# Never as root: Alfred acts with its owner's rights, so each person runs it in their own session.
+ConditionUser=!root
+
+[Service]
+Environment=PYTHONPATH=/opt/alfred/lib
+Environment=ALFREDO_UI=/opt/alfred/ui
+Environment=ALFREDO_INSTALL=/opt/alfred
+Environment=ALFREDO_WORKDIR=%h
+EnvironmentFile=-/etc/alfred/alfred.env
+ExecStart=/opt/alfred/python/bin/python3 -m alfredo
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

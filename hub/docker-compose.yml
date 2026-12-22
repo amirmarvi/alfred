@@ -1,0 +1,13 @@
+# Alfred's hub. Behind the host's nginx (alfred.vayudev.ir), which also sends the files from ./data/files.
+services:
+  hub:
+    build: .
+    image: alfred-hub:latest
+    restart: unless-stopped
+    env_file: .env          # HUB_PUBLISH_TOKEN, HUB_RELEASE_PUB, HUB_LLM_KEY (root-only file, not in git)
+    # Host network: the hub listens on 127.0.0.1:8020 (nginx in front) and reaches the cluster's model through the
+    # SSH tunnel's port, 127.0.0.1:8021. Nothing is published beyond the host's loopback.
+    network_mode: host
+    volumes:
+      - ./data:/data
+    mem_limit: 256m

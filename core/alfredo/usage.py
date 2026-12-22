@@ -197,6 +197,29 @@ async def codex_report(name: str, env: dict) -> dict:
     return out
 
 
+def hub_report(name: str, key: str) -> dict:
+    """The free brain's daily allowance, asked of the hub (blocking)."""
+    from datetime import datetime, timezone
+    from .api_engine import quota
+    out = {"name": name, "ok": False, "why": "", "meters": [], "extra": None, "at": int(time.time())}
+    if not key:
+        out["why"] = "Paste your key to use the free brain."
+        return out
+    try:
+        q = quota(key)
+    except Exception as e:
+        code = getattr(e, "code", None)
+        out["why"] = ("The hub didn't accept your key. Copy it again from your page there." if code == 401
+                      else f"The hub didn't answer ({code or str(e)[:80]}).")
+        return out
+    pct = 100.0 if q["limit"] <= 0 else min(100.0, 100.0 * q["used"] / q["limit"])
+    resets = datetime.fromtimestamp(q["resets_at"], timezone.utc).isoformat() if q.get("resets_at") else None
+    plan = f"{q['plan_label']} plan. " if q.get("plan_label") else ""
+    out.update(ok=True, plan=q.get("plan_label", ""),
+               meters=[{"key": "daily", "label": f"{plan}Today ({q['used']} of {q['limit']} requests)", "pct": pct, "resets_at": resets}])
+    return out
+
+
 class Usage:
     def __init__(self, accounts: Accounts):
         self.accounts = accounts
@@ -210,7 +233,14 @@ class Usage:
             if hit and not force and time.time() - hit["at"] < FRESH_FOR:
                 return hit
             entry = self.accounts.get(name)
-            if entry["kind"] in ("codex", "codex-default"):
+            if entry["kind"] == "hub":
+                r = await asyncio.to_thread(hub_report, name, self.accounts.update_key())
+            elif entry["kind"] in ("api", "apikey"):
+                from .accounts import PROVIDERS
+                who = PROVIDERS.get(entry.get("provider", ""), {}).get("label", "the service")
+                r = {"ok": False, "at": time.time(), "why": f"Pay as you go with your own key: {who} bills you directly. "
+                     "Alfred's own costs are under Activity and cost."}
+            elif entry["kind"] in ("codex", "codex-default"):
                 r = await codex_report(name, self.accounts.env(name))
             else:
                 # Renew only Alfred's own sign-ins, and never the one the engine is using right now.

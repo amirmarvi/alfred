@@ -16,7 +16,8 @@ android {
         targetSdk = 37
         // Counts up with every build (minutes since 1970), so each new APK installs over the last one.
         versionCode = (int) (System.currentTimeMillis() / 60000)
-        versionName = "0.2"
+        // The release's version (packaging/release-android.sh sets it); the app compares it with the hub's.
+        versionName = System.getenv("ALFRED_VERSION") ?: new java.text.SimpleDateFormat("yyyy.MM.dd.HHmm").format(new Date())
     }
     sourceSets { main { assets.srcDirs += [uiAssets.get().asFile] } }
     // Optional release signing; the key never lives in the repo. Without it, build the debug APK

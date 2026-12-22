@@ -1,0 +1,3 @@
+# Lets an installed Alfred install its own updates. The script installs only packages signed with
+# the key that came inside this install, and only newer versions (see /opt/alfred/libexec/alfred-apply-update).
+ALL ALL=(root) NOPASSWD: /opt/alfred/libexec/alfred-apply-update

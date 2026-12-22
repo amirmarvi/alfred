@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Alfred
+Comment=Your butler from the next century
+Exec=/opt/alfred/linux/alfredo-window
+Icon=alfredo
+StartupWMClass=app.alfredo.Alfred
+Categories=Utility;

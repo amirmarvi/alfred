@@ -10,17 +10,20 @@ One sign-in at a time; it gives up after TIMEOUT seconds.
 from __future__ import annotations
 
 import asyncio
-import fcntl
+try:  # the Claude sign-in drives `claude` in a terminal; Windows has no pty (there: API key or Alfred's brain)
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # pragma: no cover - Windows
+    fcntl = pty = termios = None
 import json
 import os
-import pty
 import re
 import shutil
 import signal
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 
@@ -241,6 +244,9 @@ class Login:
 
     async def start(self, name: str) -> dict:
         name = self.accounts.check_name(name)
+        if pty is None:
+            return {"state": "failed", "name": name, "url": "",
+                    "error": "Signing in with a Claude account isn't on Windows yet. Use an Anthropic API key (Your own API key) or Alfred's brain."}
         self.cancel()
         before = await asyncio.to_thread(keychain_services)
         with self._lock:

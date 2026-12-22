@@ -7,10 +7,12 @@ import asyncio
 import json
 import mimetypes
 import os
+import platform
 import re
 import secrets
 import shutil
 import sys
+import subprocess
 import tempfile
 import time
 import uuid
@@ -36,6 +38,8 @@ from claude_agent_sdk import (
 )
 
 from .accounts import Accounts, describe_limit, label
+from .api_engine import ApiEngine, ApiError
+from . import devops, documents, skills
 from .codex import CodexEngine, limit_info
 from .guard import assess
 from .records import Records
@@ -111,15 +115,33 @@ Scheduled runs are read-only: they can look, write files only into {reports}, an
 CODEX_NOTE = """
 You're running on Codex here, not Claude Code. Where these notes say the Read, Edit or Write tool: read
 files with shell commands (cat, sed -n, rg) and change them with apply_patch. Look at a picture with
-view_image. send_to_phone, the reminder tools and the agent tools are functions you can call directly.
+view_image. send_to_phone, the reminder tools, the agent tools, use_skill, make_document, cluster_health and
+find_logs are functions you can call directly.
 """
 
 MAX_SEND = 200 * 1024 * 1024
+
+
+def documents_folder() -> Path:
+    """~/Documents/Alfred (the desktop's own Documents folder where it's named differently), outside Alfred's settings."""
+    base = None
+    try:
+        if not sys.platform.startswith("linux"):
+            raise OSError("xdg-user-dir is Linux only")
+        out = subprocess.run(["xdg-user-dir", "DOCUMENTS"], capture_output=True, text=True, timeout=3).stdout.strip()
+        if out and Path(out) != Path.home():
+            base = Path(out)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return Path(os.environ.get("ALFREDO_DOCUMENTS") or (base or Path.home() / "Documents") / "Alfred")
 SEND_TOOL = "mcp__alfred__send_to_phone"
 REMINDER_READ = "mcp__alfred__reminders_list"
 REMINDER_TOOLS = {REMINDER_READ, "mcp__alfred__reminder_add", "mcp__alfred__reminder_change", "mcp__alfred__reminder_delete"}
 AGENT_READ = {"mcp__alfred__agents_list", "mcp__alfred__agent_tasks"}
 AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop"}
+# Skills and the tools they use: reading a guide, kubectl get/top/logs, and a new file in Alfred's documents
+# folder (never overwriting). None changes anything, so none asks.
+SKILL_TOOLS = {"mcp__alfred__use_skill", "mcp__alfred__cluster_health", "mcp__alfred__find_logs", "mcp__alfred__make_document"}
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{12,32}$")
 
 # Tools that only look. Everything else asks.
@@ -187,6 +209,10 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "mcp__alfred__agent_tasks": ("Looked at the handed-over tasks", g("id", "")),
         "mcp__alfred__agent_message": ("Sent a task a message", g("text", "")),
         "mcp__alfred__agent_stop": ("Stopped a task", g("id", "")),
+        "mcp__alfred__use_skill": ("Opened the guide", g("name", "")),
+        "mcp__alfred__cluster_health": ("Checked the cluster", g("context", "") or g("namespace", "")),
+        "mcp__alfred__find_logs": ("Searched the logs of", f"{g('namespace', '')}/{g('target', '')} {g('pattern', '')}".strip()),
+        "mcp__alfred__make_document": (f"Made a {str(g('kind', 'pdf')).upper()}", g("title", "")),
     }
     verb, summary = table.get(name, ("Used", name))
     return verb, str(summary)[:400]
@@ -234,10 +260,12 @@ class Butler:
         self.busy = False
         self.rule: dict | None = None  # the daily rule this turn is running for, if any (read-only turn)
         self.reports = Path(tempfile.gettempdir()) / "alfredo-reports"  # where scheduled runs may write
+        self.documents = documents_folder()  # where make_document puts what it makes
         self.client: ClaudeSDKClient | None = None
         self.session_id: str | None = None
         self.codex: CodexEngine | None = None   # when the active account runs on Codex
         self.codex_threads: dict[str, str] = {}  # Codex account -> its thread (conversation) id
+        self.api: ApiEngine | None = None        # when the active account runs on a chat API (the free brain)
         self.handoff: str | None = None  # recent conversation to give an engine that takes over
         self._worker: asyncio.Task | None = None
         # What Alfred is doing right now, live on every screen (never kept in the history).
@@ -279,10 +307,11 @@ class Butler:
 
     def _persona(self) -> str:
         self._mem_seen = self.records.memory_mtime()
-        return PERSONA.format(user=self.user.title(), host=os.uname().nodename, machine="Mac" if sys.platform == "darwin" else "Linux PC", workdir=self.workdir,
+        return PERSONA.format(user=self.user.title(), host=platform.node(),
+                              machine={"darwin": "Mac", "win32": "Windows PC"}.get(sys.platform, "Linux PC"), workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
                               uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports,
-                              tz=self.reminders.tz if self.reminders else "local time")
+                              tz=self.reminders.tz if self.reminders else "local time") + skills.index(self.home)
 
     async def alert(self, level: str, text: str, kind: str = "watch") -> None:
         """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
@@ -306,15 +335,25 @@ class Butler:
 
     @property
     def engine_label(self) -> str:
+        if self.engine == "api":
+            return self.accounts.api_conf()["label"]
         return "Codex" if self.engine == "codex" else "Claude"
 
     def _thread_key(self, name: str | None = None) -> str:
         """Which conversation an account continues: every Claude account shares one session (same
         projects folder); each Codex account keeps its own thread (Codex stores them in its own home)."""
         name = name or self.accounts.active()
-        return "claude" if self.accounts.engine(name) == "claude" else f"codex:{name}"
+        engine = self.accounts.engine(name)
+        return "claude" if engine == "claude" else f"{engine}:{name}"
 
     async def _connect(self, quiet: bool = True) -> None:
+        if self.engine == "api":
+            self.client, self.codex = None, None
+            name = self.accounts.active()
+            self.api = ApiEngine(self, name, self.accounts.api_conf(name), self._persona())
+            await self.api.connect()
+            return
+        self.api = None
         if self.engine == "codex":
             self.client = None
             name = self.accounts.active()
@@ -353,12 +392,16 @@ class Butler:
         if self.codex:
             await self.codex.close()
             self.codex = None
+        if self.api:
+            await self.api.close()
+            self.api = None
 
     async def reset(self) -> None:
         for fut, _ in self.pending.values():
             if not fut.done():
                 fut.set_result(False)
         await self.stop()
+        shutil.rmtree(self.home / "api-threads", ignore_errors=True)  # the chat-API brains' conversations
         self.session_id, self.history, self.codex_threads, self.handoff = None, [], {}, None
         self._save()
         await self.broadcast({"type": "cleared"})
@@ -414,7 +457,9 @@ class Butler:
         await self.queue.put((rule["prompt"], None, rule))
 
     async def interrupt(self) -> None:
-        if self.codex and self.busy:
+        if self.api and self.busy:
+            await self.api.interrupt()
+        elif self.codex and self.busy:
             await self.codex.interrupt()
         elif self.client and self.busy:
             await self.client.interrupt()
@@ -497,7 +542,11 @@ class Butler:
                 self._mem_seen = self.records.memory_mtime()
                 prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{prompt}"
             try:
-                if self.engine == "codex":
+                if self.engine == "api":
+                    if not self.api:
+                        await self._connect(quiet=False)
+                    final = await self.api.turn(prompt)
+                elif self.engine == "codex":
                     if not self.codex:
                         await self._connect(quiet=False)
                     final = await self.codex.turn(prompt)
@@ -513,6 +562,8 @@ class Butler:
                     self.handoff = None
             except asyncio.CancelledError:
                 raise
+            except ApiError as exc:  # the free brain or another chat API said no: its words are meant for people
+                await self._emit({"type": "error", "message": str(exc)})
             except Exception as exc:  # report, keep serving
                 await self._emit({"type": "error", "message": f"Something broke on the computer: {exc}"})
             finally:
@@ -839,8 +890,73 @@ class Butler:
                 return bad(f"Couldn't stop it: {e}")
             return ok("Asked it to stop.")
 
+        @tool("use_skill", "Load a skill's full guide (see Skills in your notes) before a task that matches it.",
+              {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name"}}, "required": ["name"]})
+        async def use_skill(args: dict) -> dict:
+            try:
+                return ok(skills.get(butler.home, str(args.get("name", ""))))
+            except KeyError as e:
+                return bad(str(e.args[0]))
+
+        @tool("make_document",
+              "Make a designed PDF, Word (docx) or Excel (xlsx) file from Markdown: cover, fonts, Persian right-to-left, "
+              "page numbers, tables. Write the content only; the design is built in. In tables, [ok] [warn] [bad] become "
+              "coloured status dots. For Excel, each Markdown table becomes a sheet. Returns the file's path.",
+              {"type": "object", "properties": {
+                  "kind": {"type": "string", "enum": ["pdf", "docx", "xlsx"]},
+                  "title": {"type": "string", "description": "Short title, on the cover"},
+                  "content": {"type": "string", "description": "The document as Markdown (## sections, lists, | tables |, > note, ``` code)"},
+                  "subtitle": {"type": "string", "description": "Optional: scope, date range"},
+                  "file_name": {"type": "string", "description": "Optional file name, without extension"}},
+               "required": ["kind", "title", "content"]})
+        async def make_document(args: dict) -> dict:
+            folder = butler.reports if butler.rule else butler.documents
+            try:
+                path = await asyncio.to_thread(documents.make, str(args.get("kind", "pdf")), str(args.get("title", "")),
+                                               str(args.get("content", "")), folder, str(args.get("subtitle", "") or ""),
+                                               "Alfred", str(args.get("file_name", "") or ""))
+            except ImportError as e:
+                return bad(f"Documents aren't available in this install ({e.name} is missing). Update Alfred.")
+            except (ValueError, OSError) as e:
+                return bad(f"Not made: {e}")
+            return ok(f"Made {path} ({path.stat().st_size // 1024 or 1} KB). Send it with send_to_phone if they'll want it there.")
+
+        @tool("cluster_health",
+              "Read-only Kubernetes health check: nodes (ready, CPU/memory, GPUs), pods needing attention (crashing, "
+              "pending, not ready, restarting in the last day), deployments short of replicas, warning events in the last hour, "
+              "unbound volumes, expiring certificates. Returns a short summary with Markdown tables.",
+              {"type": "object", "properties": {
+                  "context": {"type": "string", "description": "kubectl context; omit for the current one"},
+                  "namespace": {"type": "string", "description": "Omit for the whole cluster"}}})
+        async def cluster_health(args: dict) -> dict:
+            try:
+                return ok(await asyncio.to_thread(devops.cluster_health, str(args.get("context", "") or ""), str(args.get("namespace", "") or "")))
+            except (devops.KubeError, ValueError) as e:
+                return bad(f"Couldn't check: {e}")
+
+        @tool("find_logs",
+              "Read-only: search the logs of a deployment/statefulset/pod (or label selector like app=api) across its pods, "
+              "group repeated lines and count them. Without pattern it finds errors and warnings. Includes the last lines "
+              "before a pod's restart.",
+              {"type": "object", "properties": {
+                  "namespace": {"type": "string"},
+                  "target": {"type": "string", "description": "Deployment, statefulset, daemonset, job or pod name, or a label selector"},
+                  "since": {"type": "string", "description": "How far back: 15m, 2h, 1d. Default 1h"},
+                  "pattern": {"type": "string", "description": "Optional regular expression to look for (case-insensitive)"},
+                  "container": {"type": "string", "description": "Optional container name"},
+                  "context": {"type": "string", "description": "kubectl context; omit for the current one"}},
+               "required": ["namespace", "target"]})
+        async def find_logs(args: dict) -> dict:
+            try:
+                return ok(await asyncio.to_thread(devops.find_logs, str(args.get("namespace", "")), str(args.get("target", "")),
+                                                  str(args.get("since", "") or "1h"), str(args.get("pattern", "") or ""),
+                                                  str(args.get("context", "") or ""), str(args.get("container", "") or "")))
+            except (devops.KubeError, ValueError) as e:
+                return bad(f"Couldn't search: {e}")
+
         self.tool_list = [send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
-                          agents_list, agent_task, agent_tasks, agent_message, agent_stop]
+                          agents_list, agent_task, agent_tasks, agent_message, agent_stop,
+                          use_skill, make_document, cluster_health, find_logs]
         return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
 
     async def share_file(self, path: str, note: str = "") -> dict:
@@ -887,6 +1003,10 @@ class Butler:
         if name in READ_ONLY_TOOLS or name in (SEND_TOOL, REMINDER_READ):  # sending only reaches this user's paired devices
             return PermissionResultAllow()
         if name in AGENT_READ:
+            return PermissionResultAllow()
+        if name in SKILL_TOOLS:
+            if name in ("mcp__alfred__make_document", "mcp__alfred__find_logs"):
+                self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
         if name in AGENT_TOOLS and not self.rule:  # handing work over; the other computer's own gate still applies there
             self.records.audit(name, summary, "auto", "auto")

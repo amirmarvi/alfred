@@ -3,8 +3,12 @@
 set -euo pipefail
 PORT="${ALFREDO_PORT:-47900}"
 TOKEN_FILE="$HOME/.config/alfredo/desktop.token"
-for _ in $(seq 30); do curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null && break; sleep 1; done
-[ -r "$TOKEN_FILE" ] || { notify-send "Alfred" "Alfred's core isn't running. Start it: systemctl --user start alfredo" 2>/dev/null; exit 1; }
+# System Python, not curl: a fresh Ubuntu desktop has no curl.
+health() { /usr/bin/python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/api/health', timeout=2)" 2>/dev/null; }
+# Not running (first start after installing, or it stopped)? Start it: it's this person's own service, no sudo.
+health || systemctl --user start alfredo.service 2>/dev/null || true
+for _ in $(seq 60); do health && break; sleep 1; done
+[ -r "$TOKEN_FILE" ] || { notify-send "Alfred" "Alfred didn't start. In a terminal (no sudo): journalctl --user -u alfredo -n 40" 2>/dev/null; exit 1; }
 # The native app (GTK + WebKitGTK, linux/alfred-app) when the system has it; a Chrome app window otherwise.
 if [ -z "${ALFREDO_CHROME:-}" ] && /usr/bin/python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("WebKit2","4.1"); from gi.repository import WebKit2' 2>/dev/null; then
   exec /usr/bin/python3 "$(dirname "$(readlink -f "$0")")/alfred-app" "$@"

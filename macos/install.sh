@@ -8,7 +8,9 @@ APP="$HOME/Applications/Alfred.app"
 command -v uv >/dev/null || { echo "Alfred needs uv: brew install uv"; exit 1; }
 cd "$ROOT/core"
 [ -x .venv/bin/python ] || uv venv -q --python 3.11 .venv
-uv pip install -q --python .venv/bin/python -e .
+uv pip install -q --python .venv/bin/python -e ".[docs]"
+# PDFs (make_document) need Pango: brew install pango. Without it Alfred still runs; it says PDFs aren't available.
+command -v brew >/dev/null && { brew list pango >/dev/null 2>&1 || brew install pango >/dev/null 2>&1 || true; }
 
 # OpenVPN Connect: connect the latest profile (live) whenever it starts, and never give up retrying.
 OVPN="/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"

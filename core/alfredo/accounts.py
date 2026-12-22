@@ -6,6 +6,14 @@ Claude kinds:
            ~/.config/alfredo/accounts/<id>/ (CLAUDE_CONFIG_DIR). Its `projects` folder is a link to
            ~/.claude/projects, so every account sees the same conversations and switching carries on.
   token    an older long-lived `claude setup-token` token. It runs Claude but can't read usage.
+The free brain (api_engine.py runs it):
+  hub      "free": the model on alfred.vayudev.ir (the office cluster's, behind the hub), reached with the person's
+           update key (~/.config/alfredo/update.json, the same key that fetches updates). Always listed; the
+           default on a fresh install, so Alfred works before anyone signs in to anything.
+Your own API keys (pay as you go, billed by the provider; the official way to use Alfred commercially):
+  apikey   an Anthropic API key (sk-ant-api...): Claude, run by Claude Code as ANTHROPIC_API_KEY
+  api      any OpenAI-style chat API (OpenAI, DeepSeek, OpenRouter, a company's own): url + key + model,
+           run by api_engine.py like the free brain
 Codex kinds (codex.py runs them):
   codex-default  "codex": this computer's own Codex login (~/.codex), listed once Codex is signed in here
   codex    a ChatGPT sign-in Alfred made into its own folder ~/.config/alfredo/accounts/<id>/ (CODEX_HOME)
@@ -33,11 +41,24 @@ from pathlib import Path
 
 DEFAULT = "default"
 CODEX_DEFAULT = "codex"  # this computer's own Codex login
-RESERVED = {DEFAULT, CODEX_DEFAULT}
+FREE = "free"            # Alfred's free brain on the hub
+RESERVED = {DEFAULT, CODEX_DEFAULT, FREE}
+FREE_CONTEXT = 16384     # the cluster model's window (vLLM --max-model-len)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,39}$")
 LIMIT_LABEL = {"five_hour": "5-hour", "seven_day": "weekly", "seven_day_opus": "weekly Opus",
                "seven_day_sonnet": "weekly Sonnet", "overage": "extra usage"}
 SHARED_PROJECTS = Path.home() / ".claude" / "projects"
+# Services for "Use your own API key". url/context for the OpenAI-style ones; the model is picked from the
+# service's own list when the key is checked (check_key), so no model name here goes stale.
+PROVIDERS = {
+    "anthropic": {"label": "Anthropic (Claude)", "kind": "apikey"},
+    "openai": {"label": "OpenAI", "kind": "api", "url": "https://api.openai.com/v1", "context": 128000,
+               "prefer": [r"^gpt-5(\.\d+)?-mini$", r"^gpt-5(\.\d+)?$", r"^gpt-4\.1$", r"^gpt-4o$"]},
+    "deepseek": {"label": "DeepSeek", "kind": "api", "url": "https://api.deepseek.com/v1", "context": 64000,
+                 "prefer": [r"^deepseek-chat$", r"^deepseek-flash$", r"^deepseek-v"]},
+    "openrouter": {"label": "OpenRouter", "kind": "api", "url": "https://openrouter.ai/api/v1", "context": 64000, "prefer": []},
+    "custom": {"label": "Other (OpenAI-compatible)", "kind": "api", "context": 32768, "prefer": []},
+}
 
 
 class Accounts:
@@ -52,7 +73,8 @@ class Accounts:
             d = json.loads(self.file.read_text())
         except (OSError, ValueError):
             d = {}
-        d.setdefault("active", DEFAULT)
+        # A fresh installed Alfred (the package) starts on the free brain; one run from source, on this computer's Claude.
+        d.setdefault("active", FREE if os.environ.get("ALFREDO_INSTALL") else DEFAULT)
         d.setdefault("accounts", {})
         d.setdefault("limits", {})
         for a in d["accounts"].values():
@@ -73,7 +95,7 @@ class Accounts:
     # ---- reading ----
     def names(self) -> list[str]:
         own = [CODEX_DEFAULT] if codex_here() else []
-        return [DEFAULT, *own, *sorted(self._load()["accounts"])]
+        return [FREE, DEFAULT, *own, *sorted(self._load()["accounts"])]
 
     def active(self) -> str:
         return self._load()["active"]
@@ -84,7 +106,32 @@ class Accounts:
             return {"kind": "default"}
         if name == CODEX_DEFAULT:
             return {"kind": "codex-default"}
+        if name == FREE:
+            return {"kind": "hub"}
         return dict(self._load()["accounts"][name])
+
+    def update_key(self) -> str:
+        """The person's key from the hub (the one that fetches updates), which also opens the free brain."""
+        env = os.environ.get("ALFREDO_UPDATE_KEY", "")
+        if env:
+            return env
+        try:
+            return str(json.loads((self.home / "update.json").read_text()).get("key", ""))
+        except (OSError, ValueError):
+            return ""
+
+    def api_conf(self, name: str | None = None) -> dict:
+        """Where and how an API-run account talks (api_engine.ApiEngine)."""
+        name = name or self.active()
+        a = self.get(name)
+        if a["kind"] == "hub":
+            from .api_engine import hub_url
+            return {"url": hub_url() + "/api/llm/v1", "key": self.update_key(), "model": "alfred-free",
+                    "label": "Alfred's free brain", "context": FREE_CONTEXT,
+                    "missing_key": "The free brain needs your key. Copy it from your page on " + hub_url().split("//")[-1]
+                                   + " and paste it under Menu: Accounts and usage, Alfred's free brain."}
+        return {"url": a["url"], "key": a.get("key", ""), "model": a.get("model", ""), "label": a.get("label") or name,
+                "context": a.get("context") or 32768}
 
     def engine(self, name: str | None = None) -> str:
         """Which engine runs this account, "claude" or "codex" (the active one by default)."""
@@ -100,6 +147,8 @@ class Accounts:
             return {"CLAUDE_CODE_OAUTH_TOKEN": a["token"]}
         if a["kind"] == "codex":
             return {"CODEX_HOME": a["dir"]}
+        if a["kind"] == "apikey":
+            return {"ANTHROPIC_API_KEY": a["key"]}
         return {}
 
     def public(self) -> dict:
@@ -108,8 +157,11 @@ class Accounts:
         out = []
         for n in self.names():
             a = self.get(n) if n in RESERVED else d["accounts"][n]
-            out.append({"name": n, "label": label(n), "kind": a["kind"], "engine": engine_of(a["kind"]), "email": a.get("email", ""),
-                        "plan": a.get("plan", ""), "active": n == d["active"], "limit": d["limits"].get(n)})
+            out.append({"name": n, "label": label(n), "kind": a["kind"], "engine": engine_of(a["kind"]),
+                        "email": a.get("email", "") or (f"{PROVIDERS.get(a.get('provider', ''), {}).get('label', 'API')} key"
+                                                         + (f", {a['model']}" if a.get("model") else "") if a["kind"] in ("api", "apikey") else ""),
+                        "plan": a.get("plan", ""), "active": n == d["active"], "limit": d["limits"].get(n),
+                        **({"has_key": bool(self.update_key())} if a["kind"] == "hub" else {})})
         from .codex import find_codex
         return {"active": d["active"], "engine": self.engine(d["active"]), "codex_installed": find_codex() is not None,
                 "accounts": out}
@@ -175,6 +227,23 @@ class Accounts:
         d["limits"].pop(name, None)
         self._save(d)
 
+    def add_key(self, name: str, provider: str, key: str, model: str = "", url: str = "") -> None:
+        """Your own API key (checked first with check_key). Stored in accounts.json (0600) like the tokens."""
+        name, key = self.check_name(name), key.strip()
+        p = PROVIDERS.get(provider)
+        if not p:
+            raise ValueError(f"Unknown service {provider}")
+        entry = {"kind": p["kind"], "provider": provider, "key": key, "added": int(time.time())}
+        if p["kind"] == "api":
+            url = (url or p.get("url", "")).strip().rstrip("/")
+            if not url.startswith(("https://", "http://")) or not model:
+                raise ValueError("An address (https://...) and a model are needed.")
+            entry.update(url=url, model=model.strip(), context=p["context"], label=name)
+        d = self._load()
+        d["accounts"][name] = entry
+        d["limits"].pop(name, None)
+        self._save(d)
+
     def remove(self, name: str) -> dict:
         d = self._load()
         if name not in d["accounts"]:
@@ -226,7 +295,48 @@ class Accounts:
         return min(options)[1] if options else None
 
 
+def check_key(provider: str, key: str, url: str = "") -> dict:
+    """Ask the service whether the key works, before it's saved: {"ok", "models", "suggested"} or ValueError."""
+    import urllib.error
+    import urllib.request
+    from .release import _tls
+    p = PROVIDERS.get(provider)
+    key = key.strip()
+    if not p:
+        raise ValueError(f"Unknown service {provider}")
+    if not key or any(c.isspace() for c in key) or len(key) < 16:
+        raise ValueError("That doesn't look like an API key.")
+    if p["kind"] == "apikey":
+        if not key.startswith("sk-ant-api"):
+            raise ValueError("An Anthropic API key starts with sk-ant-api (from console.anthropic.com, API keys).")
+        req = urllib.request.Request("https://api.anthropic.com/v1/models?limit=5",
+                                     headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
+    else:
+        base = (url or p.get("url", "")).strip().rstrip("/")
+        if not base.startswith(("https://", "http://")):
+            raise ValueError("Give the service's address, like https://api.example.com/v1")
+        req = urllib.request.Request(base + "/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=_tls()) as r:
+            data = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise ValueError("The service turned the key down (it's wrong, revoked or has no credit)." if e.code in (401, 403)
+                         else f"The service answered {e.code}.") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ValueError(f"Couldn't reach the service: {getattr(e, 'reason', e)}") from None
+    models = sorted({str(m.get("id")) for m in data.get("data", []) if isinstance(m, dict) and m.get("id")})
+    suggested = ""
+    for rx in p.get("prefer", []):
+        hit = [m for m in models if re.search(rx, m)]
+        if hit:
+            suggested = hit[0]
+            break
+    return {"ok": True, "models": models[:300], "suggested": suggested}
+
+
 def engine_of(kind: str) -> str:
+    if kind in ("hub", "api"):
+        return "api"
     return "codex" if kind in ("codex", "codex-default") else "claude"
 
 
@@ -238,7 +348,8 @@ def codex_here() -> bool:
 
 
 def label(name: str) -> str:
-    return {DEFAULT: "This computer's Claude login", CODEX_DEFAULT: "This computer's Codex login"}.get(name, name)
+    return {DEFAULT: "This computer's Claude login", CODEX_DEFAULT: "This computer's Codex login",
+            FREE: "Alfred's free brain"}.get(name, name)
 
 
 def describe_limit(name: str, lim: dict) -> str:

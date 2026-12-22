@@ -1,0 +1,29 @@
+#!/bin/sh
+# Starts (or restarts, after an update) Alfred for the person installing it and for anyone already running it.
+set -e
+[ "$1" = configure ] || exit 0
+systemctl --global enable alfredo.service >/dev/null 2>&1 || true
+command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+
+user_systemctl() {  # user_systemctl <user> <args...>
+  u="$1"; shift; uid=$(id -u "$u" 2>/dev/null) || return 1
+  [ -S "/run/user/$uid/bus" ] || return 1
+  runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user "$@"
+}
+me="${SUDO_USER:-}"
+[ -z "$me" ] && [ -n "${PKEXEC_UID:-}" ] && me=$(id -nu "$PKEXEC_UID" 2>/dev/null || true)
+for d in /run/user/*; do
+  uid="${d##*/}"; [ "$uid" -ge 1000 ] 2>/dev/null || continue
+  u=$(id -nu "$uid" 2>/dev/null) || continue
+  [ "$u" = "$me" ] && continue
+  if user_systemctl "$u" -q is-active alfredo.service; then
+    user_systemctl "$u" daemon-reload || true; user_systemctl "$u" restart alfredo.service || true
+  fi
+done
+if [ -n "$me" ] && [ "$me" != root ]; then
+  user_systemctl "$me" daemon-reload || true
+  user_systemctl "$me" restart alfredo.service \
+    || echo "Alfred starts the next time $me logs in."
+fi
+exit 0

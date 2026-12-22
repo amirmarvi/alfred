@@ -1,0 +1,11 @@
+#!/bin/sh
+# On removal (not on upgrade), stop Alfred for everyone and stop it starting at login. Personal data stays in ~/.config/alfredo.
+set -e
+[ "$1" = remove ] || exit 0
+for d in /run/user/*; do
+  uid="${d##*/}"; [ "$uid" -ge 1000 ] 2>/dev/null || continue
+  u=$(id -nu "$uid" 2>/dev/null) || continue
+  runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" DBUS_SESSION_BUS_ADDRESS="unix:path=$d/bus" systemctl --user stop alfredo.service 2>/dev/null || true
+done
+systemctl --global disable alfredo.service >/dev/null 2>&1 || true
+exit 0

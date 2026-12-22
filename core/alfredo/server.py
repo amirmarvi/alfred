@@ -21,8 +21,10 @@ from .agents import Agents
 from .auth import Auth
 from .brain import Butler
 from .gate import vpn_state
+from . import skills
 from .login import Login
 from .codex import CodexLogin
+from .release import Releases, Updater
 from .tls import TLS
 from .webpush import Push
 from .peers import Peers
@@ -75,6 +77,8 @@ async def broadcast(ev: dict) -> None:
 
 
 butler = Butler(HOME, WORKDIR, USER, broadcast, records)
+releases = Releases(HOME)  # what this computer hands out to installed Alfreds (release.py)
+updater = Updater(broadcast, key_file=HOME / "update.json")  # an installed Alfred's own updates; off when running from source
 claude_login = Login(butler.accounts)
 codex_login = CodexLogin(butler.accounts)
 login = claude_login  # the sign-in shown now: Claude's or Codex's, whichever was started last
@@ -108,6 +112,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(reminders.loop()),
         asyncio.create_task(peers.loop()),
         asyncio.create_task(agents.tidy()),
+        asyncio.create_task(updater.loop()),
     ]
     yield
     for task in tasks:
@@ -174,7 +179,7 @@ async def _usage_loop() -> None:
                     u = a["usage"]
                     if not u or not u.get("ok") or u.get("stale"):
                         continue
-                    worst = max((m for m in u["meters"] if m["key"] in ("five_hour", "seven_day")), key=lambda m: m["pct"], default=None)
+                    worst = max((m for m in u["meters"] if m["key"] in ("five_hour", "seven_day", "daily")), key=lambda m: m["pct"], default=None)
                     if not worst:
                         continue
                     level = 100 if worst["pct"] >= 100 else 90 if worst["pct"] >= 90 else 75 if worst["pct"] >= 75 else 0
@@ -286,7 +291,21 @@ async def health():
 @app.post("/api/pair/code")
 async def pair_code(request: Request):
     _device(request, desktop=True)
-    return {"code": auth.new_code(), "addresses": _addresses(), "ttl": 300, "https_port": HTTPS_PORT, "http_port": PORT}
+    addrs = _addresses()
+    return {"code": auth.new_code(), "addresses": addrs, "ttl": 300, "https_port": HTTPS_PORT, "http_port": PORT,
+            "qr": _qr(addrs[0].rstrip("/") + "/iphone.html") if addrs else ""}
+
+
+def _qr(text: str) -> str:
+    """An SVG QR code the phone's camera opens (the welcome guide and Pair a phone)."""
+    try:
+        import io
+        import segno
+        buf = io.BytesIO()
+        segno.make(text, error="m").save(buf, kind="svg", scale=5, border=2, dark="#0f1a2e", light="#ffffff", xmldecl=False)
+        return buf.getvalue().decode()
+    except Exception:  # noqa: BLE001  no QR is fine: the address is shown too
+        return ""
 
 
 def _push_quietly(ev: dict, skip: set[str]) -> None:
@@ -294,6 +313,67 @@ def _push_quietly(ev: dict, skip: set[str]) -> None:
         push.notify(ev, skip)
     except Exception as e:  # a notification must never break the conversation
         print(f"[alfred push] {e!r}", flush=True)
+
+
+# ---- installed Alfreds and their updates (release.py) ----
+@app.get("/api/release/latest")
+async def release_latest():
+    """The signed manifest of the newest package this computer publishes. Public: it's signed, and holds no secrets."""
+    got = await asyncio.to_thread(releases.latest)
+    if not got:
+        raise HTTPException(404, "Nothing published")
+    return {"manifest": got[0].decode(), "sig": got[1]}
+
+
+@app.get("/api/release/file/{name}")
+async def release_file(name: str):
+    path = await asyncio.to_thread(releases.file, name)
+    if not path:
+        raise HTTPException(404, "No such release")
+    return FileResponse(path, media_type="application/vnd.debian.binary-package", filename=name)
+
+
+@app.get("/api/update")
+async def update_status(request: Request):
+    _device(request)
+    return updater.status()
+
+
+@app.post("/api/update/check")
+async def update_check(request: Request):
+    _device(request)
+    if updater.enabled:
+        await asyncio.to_thread(updater.check)
+    return updater.status()
+
+
+@app.post("/api/update/key")
+async def update_key(body: dict, request: Request):
+    """The person's update key from the hub's download page."""
+    _device(request)
+    try:
+        await asyncio.to_thread(updater.set_key, str(body.get("key", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    usage.forget("free")  # the same key opens the free brain
+    if butler.api and butler.accounts.active() == "free":
+        butler.api.key = butler.accounts.update_key()
+    await broadcast({"type": "account", **butler.accounts.public()})
+    if updater.enabled:
+        await asyncio.to_thread(updater.check)
+    return updater.status()
+
+
+@app.post("/api/update/install")
+async def update_install(request: Request):
+    _device(request)
+    try:
+        await updater.install_now()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    except Exception:
+        raise HTTPException(500, updater.error or "Update failed")
+    return updater.status()
 
 
 # ---- the iPhone: a Home Screen web app over HTTPS (tls.py), with push (webpush.py) ----
@@ -483,6 +563,34 @@ async def login_cancel(request: Request):
     return login.status()
 
 
+@app.post("/api/accounts/key/check")
+async def key_check(body: dict, request: Request):
+    """Your own API key: ask the service if it works and which models it has, before saving."""
+    _device(request)
+    from .accounts import check_key
+    try:
+        return await asyncio.to_thread(check_key, str(body.get("provider", "")), str(body.get("key", "")), str(body.get("url", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/accounts/key")
+async def key_add(body: dict, request: Request):
+    _device(request)
+    from .accounts import check_key
+    name, provider, key = str(body.get("name", "")).strip(), str(body.get("provider", "")), str(body.get("key", ""))
+    if name in butler.accounts.names():
+        raise HTTPException(409, f"There's already an account called {name}. Pick another name or remove it first.")
+    try:
+        await asyncio.to_thread(check_key, provider, key, str(body.get("url", "")))
+        butler.accounts.add_key(name, provider, key, str(body.get("model", "")), str(body.get("url", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    usage.forget(name)
+    await broadcast({"type": "account", **butler.accounts.public()})
+    return butler.accounts.public()
+
+
 @app.post("/api/accounts/remove")
 async def remove_account(body: dict, request: Request):
     _device(request, desktop=True)
@@ -520,6 +628,15 @@ async def put_access(body: dict, request: Request):
 async def get_memory(request: Request):
     _device(request)
     return {"text": records.memory()}
+
+
+@app.get("/api/skills")
+async def get_skills(request: Request):
+    """The skills every brain can load (skills.py): built in, and the person's own Markdown files."""
+    _device(request)
+    rows = [{"name": n, "description": d, "own": n not in skills.BUILTIN or skills.BUILTIN[n][1] != body, "guide": body}
+            for n, (d, body) in skills.everything(HOME).items()]
+    return {"skills": rows, "folder": str(HOME / "skills")}
 
 
 @app.put("/api/memory")
