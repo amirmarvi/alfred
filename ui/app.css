@@ -112,6 +112,8 @@ body.is-busy .bar::after {
 [dir="rtl"] .menu { right: auto; left: var(--pad); }
 [dir="rtl"] .menu button { text-align: right; }
 body:not(.is-native) .native-only, body.is-native .desktop-only { display: none; }
+/* the phone's web app (iPhone): pairing phones and desk mode are the computer's business */
+body.is-webapp [data-act="pair"], body.is-webapp [data-act="desk"] { display: none; }
 body:not(.is-desktop-app) .desktop-app-only { display: none; }
 
 /* ---- the stage: the drop and Alfred's line ---- */

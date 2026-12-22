@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#03070C">
+  <title>Alfred on your iPhone</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <style>
+    :root { color-scheme: dark; --ink: #E3F5FF; --mute: #8FA3B3; --lens: #4FD8FF; --hair: rgba(143, 163, 179, .25); --ok: #5BE3A0; --bad: #FF6B6B; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #03070C; color: var(--ink); font: 16px/1.5 -apple-system, system-ui, sans-serif;
+           padding: calc(24px + env(safe-area-inset-top)) 20px calc(32px + env(safe-area-inset-bottom)); }
+    main { max-width: 34rem; margin: 0 auto; }
+    h1 { font-weight: 300; font-size: 26px; letter-spacing: .02em; margin: 0 0 6px; }
+    p { margin: 0 0 12px; }
+    .hint { color: var(--mute); font-size: 14px; }
+    ol { list-style: none; counter-reset: s; padding: 0; margin: 24px 0 0; display: grid; gap: 14px; }
+    li { counter-increment: s; border: 1px solid var(--hair); padding: 14px 16px 14px 52px; position: relative; }
+    li::before { content: counter(s); position: absolute; left: 16px; top: 13px; width: 24px; height: 24px; border: 1px solid var(--lens);
+                 color: var(--lens); font-size: 13px; display: grid; place-items: center; border-radius: 50%; }
+    li.done { border-color: var(--ok); }
+    li.done::before { content: "✓"; border-color: var(--ok); color: var(--ok); }
+    b { font-weight: 600; }
+    .path { color: var(--ink); }
+    a.btn, button.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; margin-top: 8px;
+                        background: var(--lens); color: #03070C; font: 600 15px -apple-system, system-ui, sans-serif; text-decoration: none; border: 0; }
+    button.ghost { background: none; color: var(--lens); border: 1px solid var(--lens); }
+    .status { font-size: 14px; margin-top: 8px; }
+    .status.ok { color: var(--ok); } .status.bad { color: var(--bad); }
+    code { font: 14px ui-monospace, monospace; word-break: break-all; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Alfred on your iPhone</h1>
+  <p class="hint">About two minutes, once. The iPhone must be on the same network or VPN as this computer.
+    Do these steps in <b>Safari</b>.</p>
+
+  <ol>
+    <li id="s1"><b>Get Alfred's certificate.</b> It lets the iPhone talk to Alfred securely, which the microphone and
+      notifications need. It only works for private addresses like this computer's.<br>
+      <a class="btn" href="/alfred.mobileconfig">Download it</a>
+      <p class="hint" style="margin-top:8px">Safari asks to allow a configuration profile: tap <b>Allow</b>.</p></li>
+
+    <li id="s2"><b>Install it.</b> Open <span class="path">Settings</span>, tap <span class="path">Profile Downloaded</span> near the top
+      (or <span class="path">General → VPN &amp; Device Management</span>), choose <b>Alfred</b>, then <b>Install</b>.</li>
+
+    <li id="s3"><b>Trust it.</b> <span class="path">Settings → General → About → Certificate Trust Settings</span>, and turn on
+      <b id="ca-name">Alfred</b>.<br>
+      <button class="btn ghost" type="button" id="check">Check</button>
+      <div class="status" id="check-status" role="status"></div></li>
+
+    <li id="s4"><b>Open Alfred's secure address</b> in Safari:<br>
+      <a class="btn" id="secure" href="#">Open Alfred</a>
+      <div class="hint" style="margin-top:6px"><code id="secure-url"></code></div></li>
+
+    <li id="s5"><b>Add it to the Home Screen.</b> On that page tap <b>Share</b> (the square with the arrow), then
+      <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+
+    <li id="s6"><b>Open Alfred from the Home Screen and pair it.</b> On this computer, open Alfred's menu, <b>Pair a phone</b>, and type
+      the 6-digit code into the iPhone. Then, in Alfred's menu on the iPhone, turn <b>Notifications</b> on.</li>
+  </ol>
+  <p class="hint" style="margin-top:20px">Remove it any time: Settings → General → VPN &amp; Device Management → Alfred → Remove Profile.</p>
+</main>
+<script>
+  // This page is opened over plain http (the iPhone doesn't trust Alfred yet). It finds the secure address
+  // and checks it, so each step can say when it's done.
+  const host = location.hostname;
+  let port = 47943;
+  const secure = () => `https://${host}:${port}/`;
+  async function info() {
+    try {
+      const j = await (await fetch("/api/iphone")).json();
+      port = j.https_port || port;
+      if (j.host) document.getElementById("ca-name").textContent = `Alfred on ${j.host.toLowerCase()}`;
+    } catch {}
+    document.getElementById("secure").href = secure();
+    document.getElementById("secure-url").textContent = secure();
+  }
+  async function check() {
+    const st = document.getElementById("check-status");
+    st.className = "status"; st.textContent = "Checking…";
+    try {
+      const r = await fetch(secure() + "api/health", { cache: "no-store" });
+      if (!r.ok && r.status !== 503) throw new Error();
+      ["s1", "s2", "s3"].forEach((id) => document.getElementById(id).classList.add("done"));
+      st.className = "status ok"; st.textContent = "The iPhone trusts Alfred. Go on to step 4.";
+    } catch {
+      st.className = "status bad";
+      st.textContent = "Not yet. Install the profile (step 2) and turn on full trust (step 3), then check again. " +
+                       "If it still fails, the iPhone may not reach port " + port + " on this computer.";
+    }
+  }
+  document.getElementById("check").onclick = check;
+  if (location.protocol === "https:") {  // already on the secure address: the certificate works
+    ["s1", "s2", "s3", "s4"].forEach((id) => document.getElementById(id).classList.add("done"));
+  }
+  info();
+</script>
+</body>
+</html>

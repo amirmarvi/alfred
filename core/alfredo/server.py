@@ -23,6 +23,8 @@ from .brain import Butler
 from .gate import vpn_state
 from .login import Login
 from .codex import CodexLogin
+from .tls import TLS
+from .webpush import Push
 from .peers import Peers
 from .usage import Usage
 from .accounts import label as account_label
@@ -43,6 +45,9 @@ HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
 auth = Auth(HOME)
 records = Records(HOME)
 sockets: dict[WebSocket, str] = {}  # socket -> device id
+hidden: set[WebSocket] = set()  # screens that said they're out of sight (the iPhone app in the background)
+push = Push(HOME)  # Web Push for the iPhone's Home Screen app (webpush.py)
+HTTPS_PORT = int(os.environ.get("ALFREDO_HTTPS_PORT", "47943"))
 
 # Events worth a push notification, numbered, for phones that aren't looking (long-poll /api/events).
 NOTABLE = {"approval", "approval_closed", "turn_end", "alert", "file", "reminder"}
@@ -57,6 +62,10 @@ async def broadcast(ev: dict) -> None:
         seq += 1
         feed.append({"seq": seq, "at": int(time.time()), **ev})
         feed_changed.set()
+        if ev.get("type") != "approval_closed" and push.devices():
+            # Devices with the app on screen see it there; the rest get a notification.
+            looking = {dev for ws, dev in sockets.items() if ws not in hidden}
+            asyncio.get_running_loop().run_in_executor(None, _push_quietly, dict(ev), looking)
     data = json.dumps(ev, ensure_ascii=False)
     for ws in list(sockets):
         try:
@@ -277,7 +286,62 @@ async def health():
 @app.post("/api/pair/code")
 async def pair_code(request: Request):
     _device(request, desktop=True)
-    return {"code": auth.new_code(), "addresses": _addresses(), "ttl": 300}
+    return {"code": auth.new_code(), "addresses": _addresses(), "ttl": 300, "https_port": HTTPS_PORT, "http_port": PORT}
+
+
+def _push_quietly(ev: dict, skip: set[str]) -> None:
+    try:
+        push.notify(ev, skip)
+    except Exception as e:  # a notification must never break the conversation
+        print(f"[alfred push] {e!r}", flush=True)
+
+
+# ---- the iPhone: a Home Screen web app over HTTPS (tls.py), with push (webpush.py) ----
+@app.get("/alfred.mobileconfig")
+async def iphone_profile():
+    """The root certificate as an iOS profile. Public on purpose: it's what the phone installs first."""
+    data = await asyncio.to_thread(TLS(HOME).mobileconfig)
+    return Response(data, media_type="application/x-apple-aspen-config",
+                    headers={"Content-Disposition": 'attachment; filename="Alfred.mobileconfig"'})
+
+
+@app.get("/api/iphone")
+async def iphone_info():
+    """For the setup page: where the secure address is. No secrets."""
+    return {"https_port": HTTPS_PORT, "host": socket.gethostname().split(".")[0]}
+
+
+@app.get("/api/push/key")
+async def push_key(request: Request):
+    _device(request)
+    return {"key": await asyncio.to_thread(push.public_key)}
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(body: dict, request: Request):
+    dev = _device(request)
+    try:
+        await asyncio.to_thread(push.subscribe, dev["id"], body.get("subscription") or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(body: dict, request: Request):
+    dev = _device(request)
+    await asyncio.to_thread(push.unsubscribe, dev["id"], body.get("endpoint") or None)
+    return {"ok": True}
+
+
+@app.post("/api/push/test")
+async def push_test(request: Request):
+    dev = _device(request)
+    n = await asyncio.to_thread(push.send, {"title": "Alfred", "body": "Notifications are on, sir. I'll keep them brief.",
+                                            "tag": "test", "urgent": True}, frozenset(), dev["id"])
+    if not n:
+        raise HTTPException(502, "The push service didn't take it. Try turning notifications off and on again.")
+    return {"ok": True, "sent": n}
 
 
 @app.post("/api/pair/redeem")
@@ -302,6 +366,7 @@ async def revoke(device_id: str, request: Request):
     _device(request, desktop=True)
     if not auth.revoke(device_id):
         raise HTTPException(404, "No such phone")
+    await asyncio.to_thread(push.unsubscribe, device_id)
     for ws, dev_id in list(sockets.items()):
         if dev_id == device_id:
             await ws.close(code=4401)
@@ -867,10 +932,13 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.interrupt()
             elif kind == "reset":
                 await butler.reset()
+            elif kind == "visible":  # the screen went out of sight or came back (iPhone app to the background)
+                (hidden.discard if msg.get("on") else hidden.add)(ws)
     except (WebSocketDisconnect, json.JSONDecodeError):
         pass
     finally:
         sockets.pop(ws, None)
+        hidden.discard(ws)
 
 
 class UIFiles(StaticFiles):
@@ -881,6 +949,11 @@ class UIFiles(StaticFiles):
     def file_response(self, *args, **kwargs):
         resp = super().file_response(*args, **kwargs)
         resp.headers["Cache-Control"] = "no-cache"
+        path = str(args[0]) if args else ""
+        if path.endswith(".webmanifest"):
+            resp.headers["Content-Type"] = "application/manifest+json"
+        elif path.endswith("sw.js"):
+            resp.headers["Service-Worker-Allowed"] = "/"
         return resp
 
 

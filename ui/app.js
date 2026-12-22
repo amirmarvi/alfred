@@ -8,6 +8,12 @@ if (native) document.body.classList.add("is-native");
 // Inside the native Linux app (linux/alfred-app): files save straight to ~/Downloads/Alfred, opened from here.
 const desktopApp = window.AlfredDesktop || null;
 if (desktopApp) document.body.classList.add("is-desktop-app");
+// In a phone's browser, mostly the iPhone's Home Screen web app (no native shell there): pushes come
+// through the service worker (sw.js, webpush.py) and the computer-only menu items hide.
+const phoneWeb = !native && !desktopApp && (/iPhone|iPad|iPod|Android/.test(navigator.userAgent) ||
+  (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+if (phoneWeb) document.body.classList.add("is-webapp");
+const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 const CID = Math.random().toString(36).slice(2, 10);    // this screen, so only it speaks its own answers
 
 // ---------- config: where Alfred lives and our key to it ----------
@@ -345,7 +351,7 @@ function connect() {
   const url = cfg.server.replace(/^http/, "ws").replace(/\/$/, "") + "/ws?token=" + encodeURIComponent(cfg.token);
   ws = new WebSocket(url);
   conn("", "Connecting");
-  ws.onopen = () => { retry = 0; conn("on", "Connected"); };
+  ws.onopen = () => { retry = 0; conn("on", "Connected"); if (document.hidden) ws.send(JSON.stringify({ type: "visible", on: false })); };
   ws.onmessage = (m) => handle(JSON.parse(m.data));
   ws.onclose = (e) => {
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
@@ -511,7 +517,15 @@ async function saveFile(ev, d) {
   try {
     const r = await api(`/api/files/${encodeURIComponent(ev.id)}`);
     if (!r.ok) throw new Error(r.status === 404 ? "gone" : "failed");
-    const url = URL.createObjectURL(await r.blob());
+    const blob = await r.blob();
+    if (phoneWeb && navigator.canShare) {  // iPhone: the share sheet, with "Save to Files" and the apps that open it
+      const file = new File([blob], ev.name, { type: ev.mime || blob.type || "application/octet-stream" });
+      if (navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return fileDone(ev.id, "ok"); }
+        catch (e) { if (e.name === "AbortError") return fileDone(ev.id, "ok"); } // otherwise fall back to a download
+      }
+    }
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = ev.name; document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     fileDone(ev.id, "ok");
@@ -728,7 +742,7 @@ function voiceLabel() {
   b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد (Whisper و Piper)" : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own (Whisper + Piper)" : "this device's"}`;
 }
 speakLabel();
-const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
+const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
 menuBtn.onclick = () => { menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden)); };
 document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) { menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); } });
 menu.onclick = async (e) => {
@@ -753,6 +767,7 @@ menu.onclick = async (e) => {
   if (a === "account") panels.accounts();
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
+  if (a === "notify") toggleNotify();
   if (a === "computers") computersUI?.open();
   if (a === "pair") {
     const r = await api("/api/pair/code", { method: "POST" });
@@ -760,10 +775,52 @@ menu.onclick = async (e) => {
     const j = await r.json();
     $("pair-addr").textContent = j.addresses.join("  or  ");
     $("pair-code").textContent = j.code;
+    $("pair-iphone").hidden = !j.addresses.length;
+    $("pair-iphone-url").textContent = `${j.addresses[0].replace(/\/$/, "")}/iphone.html`;  // addresses are http://ip:port
     $("pair").hidden = false;
   }
 };
 $("pair-close").onclick = () => ($("pair").hidden = true);
+
+// ---------- the iPhone web app: notifications while it's closed (Web Push, iOS 16.4+ from the Home Screen) ----------
+const canPush = !native && !desktopApp && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+let swReg = null;
+if (!native && !desktopApp && window.isSecureContext && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js", { scope: "./" }).then((r) => { swReg = r; refreshNotify(); }).catch(() => {});
+}
+// The computer sends pushes only to screens that aren't showing Alfred right now.
+document.addEventListener("visibilitychange", () => { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "visible", on: !document.hidden })); });
+const b64ToBytes = (s) => { const b = atob((s + "=".repeat((4 - (s.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+async function refreshNotify() {
+  const item = menu.querySelector('[data-act="notify"]');
+  item.hidden = !(canPush && swReg);
+  if (item.hidden) return;
+  const sub = await swReg.pushManager.getSubscription().catch(() => null);
+  const on = !!sub && Notification.permission === "granted";
+  item.dataset.on = on ? "1" : "";
+  item.textContent = fa() ? `اعلان‌ها: ${on ? "روشن" : "خاموش"}` : `Notifications: ${on ? "on" : "off"}`;
+}
+async function toggleNotify() {
+  if (!swReg) return note(phoneWeb && !standalone ? "On iPhone, add Alfred to the Home Screen first (Share, then Add to Home Screen), and open it from there." : "Notifications aren't available here.", true);
+  const item = menu.querySelector('[data-act="notify"]');
+  if (item.dataset.on) {
+    const sub = await swReg.pushManager.getSubscription();
+    if (sub) { await api("/api/push/unsubscribe", { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {}); await sub.unsubscribe(); }
+    note("Notifications are off on this phone.");
+    return refreshNotify();
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") return note("Notifications are blocked. Allow them in Settings, Notifications, Alfred.", true);
+  try {
+    const k = await (await api("/api/push/key")).json();
+    const sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.key) });
+    const r = await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "the computer said no");
+    const t = await api("/api/push/test", { method: "POST" });
+    note(t.ok ? "Notifications are on. A test one is on its way." : "Notifications are on, but the test didn't arrive. Check the connection.", !t.ok);
+  } catch (e) { note(`Couldn't turn notifications on: ${e.message || e}`, true); }
+  refreshNotify();
+}
 
 // ---------- setup / pairing on this device ----------
 function showSetup(msg = "") {

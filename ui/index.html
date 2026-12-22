@@ -7,6 +7,13 @@
   <meta name="theme-color" content="#03070C" media="(prefers-color-scheme: dark)">
   <title>Alfred</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <!-- iPhone: added to the Home Screen it opens full screen like an app (manifest + these) -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Alfred">
   <link rel="stylesheet" href="app.css">
 </head>
 <body class="is-empty">
@@ -30,6 +37,7 @@
       <button type="button" data-act="memory" data-i18n="What Alfred knows">What Alfred knows</button>
       <button type="button" data-act="downloads" class="desktop-app-only" data-i18n="Downloads">Downloads</button>
       <button type="button" data-act="devices" data-i18n="Devices">Devices</button>
+      <button type="button" data-act="notify" class="webapp-only" hidden>Notifications: off</button>
       <button type="button" data-act="desk" class="desktop-only" data-i18n="Desk mode">Desk mode</button>
       <hr>
       <button type="button" data-act="access">Access: …</button>
@@ -111,6 +119,7 @@
       <p>In the Alfred app on your phone, enter this address and code. The code works once, for 5 minutes.</p>
       <p class="pair-addr" id="pair-addr" dir="ltr"></p>
       <p class="pair-code" id="pair-code" dir="ltr"></p>
+      <p class="hint" id="pair-iphone" hidden>iPhone: open <b dir="ltr" id="pair-iphone-url"></b> in Safari and follow the steps. It asks for this code at the end.</p>
       <button class="btn solid" type="button" id="pair-close">Done</button>
     </div>
   </div>
