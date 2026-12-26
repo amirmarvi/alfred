@@ -32,7 +32,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 FILE_NAME = re.compile(r"^alfred_\d+(\.\d+){1,4}_amd64\.deb$")
 VERSION_RE = re.compile(r"^\d+(\.\d+){1,4}$")
-CHECK_EVERY = int(os.environ.get("ALFREDO_UPDATE_SECONDS", str(6 * 3600)))
+CHECK_EVERY = int(os.environ.get("ALFREDO_UPDATE_SECONDS", str(3600)))
+CHECK_AGAIN = 120  # a check someone asks for (opening the menu) waits at least this long after the last one
 FIRST_CHECK = 60
 TIMEOUT = 20
 PLATFORM = "windows" if sys.platform == "win32" else "linux"  # which build the hub hands out
@@ -167,6 +168,12 @@ class Updater:
     def _get(self, path: str) -> bytes:
         with self._open(path) as r:
             return r.read()
+
+    def check_soon(self) -> dict | None:
+        """A check someone asked for: skipped if the last one was moments ago. Blocking."""
+        if time.time() - self.checked < CHECK_AGAIN:
+            return self.found
+        return self.check()
 
     def check(self) -> dict | None:
         """Ask the publishing computer; remember a newer, correctly signed version. Blocking."""

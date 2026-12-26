@@ -747,7 +747,10 @@ function voiceLabel() {
 }
 speakLabel();
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
-menuBtn.onclick = () => { menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden)); };
+menuBtn.onclick = () => {
+  menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden));
+  if (!menu.hidden) refreshUpdate(true);  // a new version shows up in the menu without waiting for the hourly check
+};
 document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) { menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); } });
 menu.onclick = async (e) => {
   const a = e.target.dataset.act; if (!a) return;
@@ -794,10 +797,12 @@ $("pair-close").onclick = () => ($("pair").hidden = true);
 // ---------- updates of an installed Alfred (the .deb; release.py) ----------
 // The Android app updates itself (native.updateStatus etc., Updates.java); elsewhere it's the computer's Alfred.
 const nativeUpdates = !!(native && native.updateStatus);
-async function refreshUpdate() {
+async function refreshUpdate(fresh) {
   const item = menu.querySelector('[data-act="update"]');
+  // fresh: ask the computer to check the hub now (it skips this if it checked moments ago)
   const s = nativeUpdates ? JSON.parse(native.updateStatus() || "{}")
-    : await api("/api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    : await api("/api/update" + (fresh ? "/check" : ""), fresh ? { method: "POST" } : undefined)
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null);
   item.dataset.setup = s?.enabled && s.needs_key && !s.has_key ? "1" : "";
   item.hidden = !(s?.enabled && (s.available || item.dataset.setup));
   if (item.hidden) return;

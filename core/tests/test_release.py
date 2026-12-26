@@ -200,3 +200,21 @@ def test_hub_needs_the_persons_key(tmp_path, monkeypatch):
     assert oct((tmp_path / "update.json").stat().st_mode & 0o777) == "0o600"
     assert up.check()["version"] == "2026.12.23.0900"
     assert seen[-1].get_header("Authorization") == "Bearer ak_" + "x" * 32
+
+
+def test_asking_to_check_again_waits_a_couple_of_minutes(tmp_path, monkeypatch):
+    key, pub = keypair()
+    pubdir = tmp_path / "pub"
+    pubdir.mkdir()
+    _, manifest, sig = make_release(pubdir, key)
+    calls = []
+    up = Updater(None, install=str(installed(tmp_path, pub)), source="http://pc:47900", cache=tmp_path / "cache")
+    monkeypatch.setattr(up, "check", lambda: calls.append(1) or up.found)
+    up.check_soon()
+    assert calls == [1]
+    up.checked = int(release.time.time())  # it just checked: opening the menu again asks nothing
+    up.check_soon()
+    assert calls == [1]
+    up.checked -= release.CHECK_AGAIN + 1
+    up.check_soon()
+    assert calls == [1, 1]

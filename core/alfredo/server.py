@@ -350,9 +350,10 @@ async def update_status(request: Request):
 
 @app.post("/api/update/check")
 async def update_check(request: Request):
+    """Check now (the app asks when its menu opens); at most every couple of minutes."""
     _device(request)
     if updater.enabled:
-        await asyncio.to_thread(updater.check)
+        await asyncio.to_thread(updater.check_soon)
     return updater.status()
 
 
