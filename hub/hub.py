@@ -39,7 +39,7 @@ import asyncio
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 DATA = Path(os.environ.get("HUB_DATA", "/data"))
@@ -77,6 +77,7 @@ USER_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,32}$")
 
 import billing  # noqa: E402
 import i18n  # noqa: E402
+import relay  # noqa: E402
 from i18n import t  # noqa: E402
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -104,6 +105,8 @@ def init() -> None:
             file TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, manifest TEXT NOT NULL, sig TEXT NOT NULL,
             notes TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, UNIQUE(platform, version));
         CREATE TABLE IF NOT EXISTS fails(ip TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS pay_requests(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, plan TEXT NOT NULL,
+            months INTEGER NOT NULL, usd INTEGER NOT NULL, created INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS llm_use(user_id INTEGER NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
             tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, day));
         """)
@@ -121,6 +124,8 @@ def init() -> None:
         CREATE TABLE IF NOT EXISTS tokens(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL,
             email TEXT, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS signups(ip TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS computers(rid TEXT PRIMARY KEY, user_id INTEGER NOT NULL, cid TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, last_seen INTEGER, UNIQUE(user_id, cid));
         """)
 
 
@@ -383,8 +388,13 @@ def take_token(c, token: str, kind: str):
 def _send(to: str, subject: str, text: str) -> None:
     import smtplib
     from email.message import EmailMessage
+    from email.utils import formatdate, make_msgid, parseaddr
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = SMTP["sender"] or SMTP["user"], to, subject
+    sender = SMTP["sender"] or SMTP["user"]
+    msg["From"], msg["To"], msg["Subject"] = sender, to, subject
+    # Spam filters (Gmail especially) distrust mail without these, and smtplib doesn't add them.
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=parseaddr(sender)[1].rpartition("@")[2] or None)
     msg.set_content(text)
     port = int(SMTP["port"] or 587)
     cls = smtplib.SMTP_SSL if port == 465 else smtplib.SMTP
@@ -655,19 +665,56 @@ def plan_section(u) -> str:
             f'<h2>{t("Your plan: {plan}", plan=t(info["label"]))}{until}</h2><span class="meta">{today_line}</span></div>')
     if plan == "office":
         return head + "<p>" + t("Your Alfred uses the office model. Nothing to pay.") + "</p></div>"
-    if not billing.ADDRESS:
-        return head + "<p>" + t("Paid plans are coming soon.") + "</p></div>"
+    usdt_on = bool(billing.ADDRESS)
     offers = []
     for key in billing.SOLD:
         p = billing.PLANS[key]
         terms = "".join(f'<option value="{m}">{t("{n} months", n=m) if m > 1 else t("1 month")}: {billing.price(key, m)} USDT'
                         + (" (" + t("2 months free") + ")" if m == 12 else "") + "</option>" for m in billing.TERMS)
         verb = t("Extend {plan}", plan=t(p["label"])) if key == plan else t("Get {plan}", plan=t(p["label"]))
-        offers.append(f'<form method="post" action="/billing/checkout" class="offer"><h3>{t(p["label"])}: {t("{usd} USDT a month", usd=p["usd"])}</h3>'
+        buttons = ((f'<button class="btn small" formaction="/billing/checkout">{verb}: {t("pay with USDT")}</button> ' if usdt_on else "")
+                   + f'<button class="btn small{" ghost" if usdt_on else ""}" formaction="/billing/manual">{t("Ask to pay another way") if usdt_on else verb}</button>')
+        offers.append(f'<form method="post" action="/billing/manual" class="offer"><h3>{t(p["label"])}: {t("{usd} USDT a month", usd=p["usd"])}</h3>'
                       f'<p class="meta">{t("{n} brain requests a day", n=p["daily"])}</p><input type="hidden" name="plan" value="{key}">'
-                      f'<select name="months" aria-label="{t("How long")}">{terms}</select> <button class="btn small">{verb}</button></form>')
-    note = t("Pay with USDT on TRON (TRC20). Your plan starts as soon as the payment is confirmed, about a minute.")
-    return head + f'<p class="meta">{note}</p><div class="row offers">{"".join(offers)}</div></div>'
+                      f'<select name="months" aria-label="{t("How long")}">{terms}</select> <div class="row">{buttons}</div></form>')
+    ways = ([t("Pay with USDT on TRON (TRC20). Your plan starts as soon as the payment is confirmed, about a minute.")] if usdt_on else []) + \
+           [t(MANUAL_NOTE)]
+    contact = f'<p class="meta">{t("Or reach us directly: {contact}", contact=html.escape(PAY_CONTACT))}</p>' if PAY_CONTACT else ""
+    return head + f'<p class="meta">{" ".join(ways)}</p><div class="row offers">{"".join(offers)}</div>{contact}</div>'
+
+
+MANUAL_NOTE = ("Prefer another way to pay, like a bank transfer? Ask, and we'll write to you to arrange it; "
+               "your plan starts once we've received the payment.")
+# Manual payments: who gets the request, and what people see as a way to reach you (any text: an email, a Telegram handle).
+ADMIN_EMAIL = os.environ.get("HUB_ADMIN_EMAIL", "").strip()
+PAY_CONTACT = os.environ.get("HUB_PAY_CONTACT", "").strip()
+
+
+@app.post("/billing/manual")
+async def manual_request(request: Request):
+    """Pay another way: saved for the admin page and emailed to the admin, who sets the plan by hand once paid."""
+    u = need_user(request)
+    form = await request.form()
+    plan = str(form.get("plan", ""))
+    try:
+        months = int(str(form.get("months", "1")) or 1)
+    except ValueError:
+        months = 0
+    if plan not in billing.SOLD or months not in billing.TERMS:
+        return back("/", e=t("Pick a plan and a term."))
+    now = int(time.time())
+    with closing(db()) as c, c:
+        if c.execute("SELECT COUNT(*) FROM pay_requests WHERE user_id=? AND done=0", (u["id"],)).fetchone()[0] >= 3:
+            return back("/", e=t("You already asked; we'll be in touch soon."))
+        c.execute("INSERT INTO pay_requests(user_id,plan,months,usd,created) VALUES(?,?,?,?,?)",
+                  (u["id"], plan, months, billing.price(plan, months), now))
+    if ADMIN_EMAIL:
+        lines = [f"{u['username']} wants {billing.PLANS[plan]['label']} for {months} month(s): {billing.price(plan, months)} USDT or the same in another currency.",
+                 f"Their email: {u['email'] or '(none on file)'}",
+                 "", f"Once they've paid, set their plan on {SITE}/admin (Set plan, days: {months * 30}) and mark the request done."]
+        await send_mail(ADMIN_EMAIL, f"Alfred: {u['username']} wants to pay for {billing.PLANS[plan]['label']}", "\n".join(lines))
+    reach = u["email"] or t("the contact details on your account")
+    return back("/", ok=t("Sent. We'll write to you at {email} to arrange the payment.", email=reach))
 
 
 # ---------- billing ----------
@@ -683,6 +730,10 @@ async def checkout(request: Request):
     return RedirectResponse(f"/billing/{inv['id']}", 303)
 
 
+def plan_words(plan: str, months: int) -> str:
+    return f'{t(billing.PLANS[plan]["label"])}, {t("{n} months", n=months) if months > 1 else t("1 month")}'
+
+
 @app.get("/billing/{inv_id}")
 async def invoice_page(inv_id: str, request: Request):
     u = need_user(request)
@@ -690,8 +741,7 @@ async def invoice_page(inv_id: str, request: Request):
         inv = c.execute("SELECT * FROM invoices WHERE id=? AND user_id=?", (inv_id, u["id"])).fetchone()
     if not inv:
         raise HTTPException(404, "Not found")
-    p = billing.PLANS[inv["plan"]]
-    what = f'{t(p["label"])}, {t("{n} months", n=inv["months"]) if inv["months"] > 1 else t("1 month")}'
+    what = plan_words(inv["plan"], inv["months"])
     amount = billing.usdt(inv["micro"])
     back_btn = f'<p><a class="btn" href="/">{t("Back")}</a></p>'
     if inv["status"] == "paid":
@@ -747,8 +797,78 @@ async def account(request: Request, ok: str = "", e: str = ""):
 <div class="card" style="margin-top:16px"><h2>{t("Change your password")}</h2>
 <form method="post" action="/account/password"><label>{t("Current password")}</label><input type="password" name="old" required autocomplete="current-password">
 <label>{t("Password (8+ characters)")}</label><input type="password" name="new" required minlength="8" autocomplete="new-password">
-<p style="margin-top:18px"><button class="btn">{t("Save")}</button></p></form></div></div>"""
+<p style="margin-top:18px"><button class="btn">{t("Save")}</button></p></form></div>{computers_card(u)}</div>"""
     return page(t("Account") + " · Alfred", body, u, flash=ok or e, err=bool(e))
+
+
+def computers_card(u) -> str:
+    """The connection centre on the hub: each computer that reaches out through the relay, and its address."""
+    if not billing.PLANS[billing.plan_of(u)].get("relay"):
+        return f'<div class="card" style="margin-top:16px"><h2>{t("Your computers")}</h2><p class="meta">{t("Reaching your computer from anywhere (the relay) is part of the Pro plan.")}</p></div>'
+    with closing(db()) as c:
+        rows = c.execute("SELECT * FROM computers WHERE user_id=? ORDER BY last_seen DESC", (u["id"],)).fetchall()
+    items = ""
+    for r in rows:
+        on = relay.online(r["rid"])
+        when = datetime.fromtimestamp(r["last_seen"] or r["created"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        state = f'<b style="color:#5fd38d">{t("online")}</b>' if on else f'{t("offline")}, {t("last seen {when}", when=when)}'
+        items += f"""<li style="margin:12px 0"><b>{html.escape(r["name"] or "Computer")}</b> · {state}<br>
+<a href="{relay.url_of(r["rid"])}" dir="ltr">{relay.url_of(r["rid"])}</a>
+<form method="post" action="/account/computers/{r["rid"]}/forget" style="display:inline" onsubmit="return confirm(this.dataset.q)" data-q="{html.escape(t("Forget this computer? Its address stops working; it gets a new one the next time it connects."))}">
+<button class="btn ghost" style="padding:4px 10px;margin-inline-start:8px">{t("Forget")}</button></form></li>"""
+    inner = f'<ul style="list-style:none;padding:0;margin:0">{items}</ul>' if items else \
+        f'<p class="meta">{t("None yet. In Alfred on your computer, open Devices and turn on Reach from anywhere.")}</p>'
+    return f"""<div class="card" style="margin-top:16px"><h2>{t("Your computers")}</h2>
+<p class="meta">{t("Open a computer's address on your phone to use Alfred away from home. Your phone still needs to be paired with that computer.")}</p>{inner}</div>"""
+
+
+@app.post("/account/computers/{rid}/forget")
+async def account_forget_computer(rid: str, request: Request):
+    u = need_user(request)
+    with closing(db()) as c, c:
+        gone = c.execute("DELETE FROM computers WHERE rid=? AND user_id=?", (rid, u["id"])).rowcount
+    if gone:
+        await relay.kick(rid, 4410)
+    return back("/account", ok=t("Forgotten. Its old address no longer works.") if gone else "")
+
+
+# ---------- relay: a computer's link to the hub (relay.py) ----------
+MAX_COMPUTERS = 10
+
+
+@app.websocket("/relay/link")
+async def relay_link(ws: WebSocket):
+    """A computer's Alfred opens this with the person's key and keeps it open; its address goes in the hello."""
+    key = ws.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    cid = re.sub(r"[^A-Za-z0-9_.-]", "", ws.headers.get("x-alfred-computer", ""))[:64]
+    name = re.sub(r"[\x00-\x1f<>]", "", ws.headers.get("x-alfred-name", "")).strip()[:60] or "Computer"
+    await ws.accept()
+    now = int(time.time())
+    with closing(db()) as c, c:
+        u = c.execute("SELECT * FROM users WHERE ukey=? AND disabled=0", (key,)).fetchone() if key else None
+        if not u or not cid:
+            await ws.close(code=4401)  # no key, or not a valid one
+            return
+        if not billing.PLANS[billing.plan_of(u)].get("relay"):
+            await ws.close(code=4402)  # the plan doesn't include the relay
+            return
+        row = c.execute("SELECT rid FROM computers WHERE user_id=? AND cid=?", (u["id"], cid)).fetchone()
+        if row:
+            rid = row["rid"]
+        elif c.execute("SELECT COUNT(*) FROM computers WHERE user_id=?", (u["id"],)).fetchone()[0] >= MAX_COMPUTERS:
+            await ws.close(code=4429)
+            return
+        else:
+            rid = relay.new_rid()
+            c.execute("INSERT INTO computers(rid, user_id, cid, name, created) VALUES(?,?,?,?,?)", (rid, u["id"], cid, name, now))
+        c.execute("UPDATE computers SET name=?, last_seen=? WHERE rid=?", (name, now, rid))
+        c.execute("UPDATE users SET last_seen=? WHERE id=?", (now, u["id"]))
+    await ws.send_text(json.dumps({"t": "hello", "rid": rid, "url": relay.url_of(rid)}))
+    try:
+        await relay.serve(relay.Link(ws, rid, u["id"]))
+    finally:
+        with closing(db()) as c, c:
+            c.execute("UPDATE computers SET last_seen=? WHERE rid=?", (int(time.time()), rid))
 
 
 @app.post("/account/email")
@@ -797,6 +917,8 @@ async def admin(request: Request, ok: str = "", e: str = ""):
         invs = c.execute("SELECT invoices.*, users.username FROM invoices LEFT JOIN users ON users.id=invoices.user_id "
                          "ORDER BY created DESC LIMIT 20").fetchall()
         strays = c.execute("SELECT * FROM payments WHERE invoice IS NULL ORDER BY at DESC LIMIT 10").fetchall()
+        asks = c.execute("SELECT pay_requests.*, users.username, users.email FROM pay_requests LEFT JOIN users ON users.id=pay_requests.user_id "
+                         "WHERE done=0 ORDER BY created").fetchall()
     rows = []
     for u in users:
         uid, name = u["id"], html.escape(u["username"])
@@ -836,14 +958,35 @@ async def admin(request: Request, ok: str = "", e: str = ""):
 <div><label><input type="checkbox" name="admin" value="1" style="width:auto"> Admin</label></div>
 <div><button class="btn">Add person</button></div></form></div>
 <div class="card" style="margin-top:16px"><table><tr><th>Person</th><th>Last seen</th><th>Brain today</th><th></th></tr>{''.join(rows)}</table></div>
-<section><h3>Payments</h3><div class="card">{payments_table(invs, strays)}</div></section>
+{manual_table(asks)}<section><h3>Payments</h3><div class="card">{payments_table(invs, strays)}</div></section>
 <section><h3>Releases</h3><div class="card"><table><tr><th>Platform</th><th>Version</th><th>Size</th><th>Published</th></tr>{rel_rows}</table></div></section>"""
     return page("Admin · Alfred", body, me, flash=ok or e, err=bool(e))
 
 
+def manual_table(asks) -> str:
+    if not asks:
+        return ""
+    rows = "".join(
+        f'<tr><td><b>{html.escape(a["username"] or "?")}</b><div class="meta">{html.escape(a["email"] or "no email")}</div></td>'
+        f'<td>{billing.PLANS[a["plan"]]["label"]}, {a["months"]} mo</td><td class="mono">{a["usd"]} USDT</td><td class="meta">{fmt_day(a["created"])}</td>'
+        f'<td><form method="post" action="/admin/requests/{a["id"]}/done"><button class="btn ghost small" title="After setting their plan above">Done</button></form></td></tr>'
+        for a in asks)
+    return (f'<section><h3>Asked to pay another way</h3><div class="card"><p class="meta">Contact them, and once they have paid, use '
+            f'<b>Set plan</b> on their row above (days: 30 per month), then mark the request done.</p>'
+            f'<table><tr><th>Person</th><th>What</th><th>Price</th><th>Asked</th><th></th></tr>{rows}</table></div></section>')
+
+
+@app.post("/admin/requests/{req_id}/done")
+async def admin_request_done(req_id: int, request: Request):
+    need_admin(request)
+    with closing(db()) as c, c:
+        c.execute("UPDATE pay_requests SET done=1 WHERE id=?", (req_id,))
+    return back("/admin", ok="Request marked done.")
+
+
 def payments_table(invs, strays) -> str:
     if not billing.ADDRESS:
-        return '<p class="meta">Payments are off. Set HUB_USDT_TRC20 (your TRON wallet address) in .env to turn them on.</p>'
+        return '<p class="meta">USDT payments are off. Set HUB_USDT_TRC20 (your TRON wallet address) in .env to turn them on.</p>'
     rows = []
     for i in invs:
         mark = (f'<form method="post" action="/admin/invoices/{html.escape(i["id"])}/paid" onsubmit="return confirm(\'Mark paid and give the plan?\')">'
@@ -886,6 +1029,7 @@ async def admin_add(request: Request):
 async def admin_act(uid: int, action: str, request: Request):
     me = need_admin(request)
     form = await request.form()
+    kick = False
     with closing(db()) as c, c:
         if not c.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
             raise HTTPException(404, "No such person")
@@ -909,18 +1053,25 @@ async def admin_act(uid: int, action: str, request: Request):
                 return back("/admin", e="Days is a whole number.")
             until = int(time.time()) + int(days or 30) * 86400 if plan in billing.SOLD else None
             c.execute("UPDATE users SET plan=?, plan_until=? WHERE id=?", (plan, until, uid))
+            kick = True  # a plan without the relay: the computer reconnects and is told why
         elif action == "approve":
             c.execute("UPDATE users SET pending=0, disabled=0 WHERE id=?", (uid,))
         elif action == "key":
             c.execute("UPDATE users SET ukey=? WHERE id=?", (new_key(), uid))
+            kick = True
         elif action in ("disable", "enable", "delete") and uid != me["id"]:
+            kick = True
             if action == "delete":
                 c.execute("DELETE FROM users WHERE id=?", (uid,))
+                c.execute("DELETE FROM computers WHERE user_id=?", (uid,))
+                c.execute("DELETE FROM pay_requests WHERE user_id=?", (uid,))
             else:
                 c.execute("UPDATE users SET disabled=? WHERE id=?", (int(action == "disable"), uid))
             c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         else:
             raise HTTPException(400, "Not allowed")
+    if kick:  # an old key, or a person who may no longer use Alfred: their computers' links close now
+        await relay.kick_user(uid)
     return back("/admin", ok="Done.")
 
 
@@ -1169,6 +1320,9 @@ async def errors(request: Request, exc: HTTPException):
     r.status_code = exc.status_code
     return r
 
+
+# Outermost: requests for <rid>.<relay domain> go to that computer and never reach the hub's pages.
+app.add_middleware(relay.RelayMiddleware)
 
 init()
 

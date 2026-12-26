@@ -44,10 +44,11 @@ def _int(name: str, default: int) -> int:
 
 
 PLANS = {
-    "free": {"label": "Free", "daily": _int("HUB_FREE_DAILY", 50), "usd": 0, "brain": "paid"},
-    "pro": {"label": "Pro", "daily": _int("HUB_PRO_DAILY", 1000), "usd": _int("HUB_PRO_USD", 9), "brain": "paid"},
-    "team": {"label": "Team", "daily": _int("HUB_TEAM_DAILY", 2000), "usd": _int("HUB_TEAM_USD", 19), "brain": "paid"},
-    "office": {"label": "Office", "daily": _int("HUB_LLM_DAILY", 300), "usd": 0, "brain": "office"},
+    # relay: the phone reaches the computer from anywhere through the hub (relay.py), a Pro feature.
+    "free": {"label": "Free", "daily": _int("HUB_FREE_DAILY", 50), "usd": 0, "brain": "paid", "relay": _int("HUB_FREE_RELAY", 0) == 1},
+    "pro": {"label": "Pro", "daily": _int("HUB_PRO_DAILY", 1000), "usd": _int("HUB_PRO_USD", 9), "brain": "paid", "relay": True},
+    "team": {"label": "Team", "daily": _int("HUB_TEAM_DAILY", 2000), "usd": _int("HUB_TEAM_USD", 19), "brain": "paid", "relay": True},
+    "office": {"label": "Office", "daily": _int("HUB_LLM_DAILY", 300), "usd": 0, "brain": "office", "relay": True},
 }
 SOLD = ("pro", "team")
 
@@ -127,7 +128,10 @@ def settle(c, inv_id: str, txid: str = "", note: str = "", now: float | None = N
     if not inv or inv["status"] == "paid":
         raise ValueError("No such unpaid invoice.")
     now = int(now or time.time())
-    c.execute("UPDATE invoices SET status='paid', txid=?, paid_at=?, note=? WHERE id=?", (txid or None, now, note, inv_id))
+    # only the first settle wins, even if two arrive at once (a return and a retry, or an admin and the watcher)
+    if c.execute("UPDATE invoices SET status='paid', txid=?, paid_at=?, note=? WHERE id=? AND status!='paid'",
+                 (txid or None, now, note, inv_id)).rowcount != 1:
+        raise ValueError("No such unpaid invoice.")
     return grant(c, inv["user_id"], inv["plan"], inv["months"], now)
 
 

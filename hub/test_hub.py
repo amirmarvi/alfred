@@ -27,6 +27,7 @@ def hub(tmp_path, monkeypatch):
     sys.modules.pop("hub", None)
     sys.modules.pop("billing", None)
     sys.modules.pop("i18n", None)
+    sys.modules.pop("relay", None)
     mod = importlib.import_module("hub")
     mod.add_user("amirmarvi", "admin-pass-1", admin=True)
     return mod
@@ -313,7 +314,8 @@ def test_no_wallet_no_checkout(hub):
     person_key(hub, "buyer", plan="free")
     c = TestClient(hub.app)
     login(c, "buyer", "their-pass-1")
-    assert "coming soon" in c.get("/").text
+    home = c.get("/").text
+    assert "/billing/manual" in home and "/billing/checkout\"" not in home.replace('action="/billing/manual"', "")
     r = c.post("/billing/checkout", data={"plan": "pro", "months": "1"}, follow_redirects=False)
     assert "set+up" in r.headers["location"] or "set%20up" in r.headers["location"]
 
@@ -326,7 +328,7 @@ def test_every_page_string_is_translated():
     keys = {n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "t"
             and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)}
     consts = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
-    for name in ("IPHONE", "INTRO", "KEY_NOTE", "EXPIRED", "EXACT"):
+    for name in ("IPHONE", "INTRO", "KEY_NOTE", "EXPIRED", "EXACT", "MANUAL_NOTE"):
         keys.add(ast.literal_eval(consts[name]))
     keys |= set(ast.literal_eval(consts["LOGIN_MSG"]).values())
     keys |= {x for pair in ast.literal_eval(consts["HOW"]).values() for x in pair}
@@ -401,3 +403,179 @@ def test_pages_speak_the_persons_language(hub):
     assert "ورود" in c.get("/login").text                         # remembered
     assert "Giriş yap" in TestClient(hub.app).get("/login", headers={"accept-language": "tr-TR,tr;q=0.9"}).text
     assert 'dir="ltr"' in TestClient(hub.app).get("/login").text
+
+
+def test_outgoing_mail_has_date_and_message_id(hub, monkeypatch):
+    """Gmail scores mail without Date/Message-ID as spam; smtplib doesn't add them for us."""
+    import smtplib
+    got = []
+
+    class FakeSSL:
+        def __init__(self, host, port, timeout=None): got.append((host, port))
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def login(self, user, pw): pass
+        def send_message(self, msg): got.append(msg)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSSL)
+    monkeypatch.setattr(hub, "SMTP", {"host": "mail.example.com", "port": "465", "user": "info@example.com",
+                                      "password": "x", "sender": "Alfred <info@example.com>"})
+    hub._send("a@example.org", "Hi", "Body")
+    msg = got[-1]
+    assert got[0] == ("mail.example.com", 465)
+    assert msg["Date"] and msg["From"] == "Alfred <info@example.com>"
+    assert msg["Message-ID"].endswith("@example.com>")
+
+
+
+# ---------- relay: the phone reaches the computer through the hub ----------
+def _key(hub, user="amirmarvi"):
+    """The person's key; amirmarvi is on the Office plan, which includes the relay."""
+    import sqlite3
+    c = sqlite3.connect(hub.DATA / "hub.db")
+    if user == "amirmarvi":
+        c.execute("UPDATE users SET plan='office' WHERE username='amirmarvi'")
+        c.commit()
+    return c.execute("SELECT ukey FROM users WHERE username=?", (user,)).fetchone()[0]
+
+
+def _fake_computer(ws, stop):
+    """Plays the computer's side of the link: answers requests and echoes socket messages."""
+    import base64 as b64
+    while not stop.is_set():
+        try:
+            m = ws.receive_json()
+        except Exception:
+            return
+        if m["t"] == "req":
+            heads = dict(m["h"])
+            if m["p"] == "/stream":
+                ws.send_json({"t": "res", "id": m["id"], "s": 200, "h": [["content-type", "text/plain"], ["set-cookie", "x=1"]]})
+                for part in (b"one,", b"two,", b"three"):
+                    ws.send_json({"t": "body", "id": m["id"], "d": b64.b64encode(part).decode(), "end": part == b"three"})
+                continue
+            out = json.dumps({"method": m["m"], "path": m["p"], "query": m["q"], "auth": heads.get("authorization", ""),
+                              "cookie": heads.get("cookie", ""), "body": b64.b64decode(m["b"]).decode()}).encode()
+            ws.send_json({"t": "res", "id": m["id"], "s": 201, "h": [["content-type", "application/json"]]})
+            ws.send_json({"t": "body", "id": m["id"], "d": b64.b64encode(out).decode(), "end": True})
+        elif m["t"] == "ws_open":
+            if "token=bad" in m["q"]:
+                ws.send_json({"t": "ws_ok", "id": m["id"]})
+                ws.send_json({"t": "ws_close", "id": m["id"], "code": 4401})
+            else:
+                ws.send_json({"t": "ws_ok", "id": m["id"]})
+                ws.send_json({"t": "ws", "id": m["id"], "x": "hello from the computer"})
+        elif m["t"] == "ws":
+            ws.send_json({"t": "ws", "id": m["id"], "x": "echo:" + m["x"]})
+
+
+def test_relay_carries_requests_and_sockets(hub):
+    import threading
+    with TestClient(hub.app) as c:
+        with c.websocket_connect("/relay/link", headers={"Authorization": f"Bearer {_key(hub)}", "X-Alfred-Computer": "pc-1",
+                                                         "X-Alfred-Name": "Amir's PC"}) as link:
+            hello = link.receive_json()
+            rid = hello["rid"]
+            assert hello["t"] == "hello" and re.fullmatch(r"[a-z0-9]{16}", rid)
+            assert hello["url"] == f"https://{rid}.relay.vayudev.ir/"
+            stop = threading.Event()
+            th = threading.Thread(target=_fake_computer, args=(link, stop), daemon=True)
+            th.start()
+            host = {"host": f"{rid}.relay.vayudev.ir"}
+            r = c.post("/api/say?x=1", content=b"hi there", headers={**host, "Authorization": "Bearer alf_dev", "Cookie": "alfred_session=secret"})
+            assert r.status_code == 201
+            j = r.json()
+            assert j == {"method": "POST", "path": "/api/say", "query": "x=1", "auth": "Bearer alf_dev", "cookie": "", "body": "hi there"}
+            assert r.headers["x-content-type-options"] == "nosniff"
+            r = c.get("/stream", headers=host)
+            assert r.text == "one,two,three" and "set-cookie" not in r.headers   # streamed; the computer can't set hub cookies
+            with c.websocket_connect("/ws?token=good", headers=host) as phone:
+                assert phone.receive_text() == "hello from the computer"
+                phone.send_text("ping")
+                assert phone.receive_text() == "echo:ping"
+            with c.websocket_connect("/ws?token=bad", headers=host) as phone:
+                with pytest.raises(Exception) as e:
+                    phone.receive_text()
+                assert getattr(e.value, "code", None) == 4401   # the computer's "not paired" reaches the phone
+            # the same computer reconnecting keeps its address
+            stop.set()
+        with c.websocket_connect("/relay/link", headers={"Authorization": f"Bearer {_key(hub)}", "X-Alfred-Computer": "pc-1"}) as link:
+            assert link.receive_json()["rid"] == rid
+        r = c.get("/", headers={"host": f"{rid}.relay.vayudev.ir"})
+        assert r.status_code == 503 and "isn't connected" in r.text   # gone again: a page saying so
+        assert c.get("/api/health", headers={"host": f"{rid}.relay.vayudev.ir"}).status_code == 503
+        assert c.get("/healthz").json() == {"ok": True}   # the hub itself is untouched
+
+
+def test_relay_needs_a_key_and_a_plan_with_it(hub):
+    from starlette.websockets import WebSocketDisconnect
+    with TestClient(hub.app) as c:
+        for headers, code in (({"X-Alfred-Computer": "pc"}, 4401), ({"Authorization": "Bearer ak_wrong", "X-Alfred-Computer": "pc"}, 4401)):
+            with c.websocket_connect("/relay/link", headers=headers) as link:
+                with pytest.raises(WebSocketDisconnect) as e:
+                    link.receive_json()
+                assert e.value.code == code
+        hub.add_user("fran", "pass-pass-1")
+        import sqlite3
+        db = sqlite3.connect(hub.DATA / "hub.db")
+        db.execute("UPDATE users SET plan='free' WHERE username='fran'")
+        db.commit()
+        with c.websocket_connect("/relay/link", headers={"Authorization": f"Bearer {_key(hub, 'fran')}", "X-Alfred-Computer": "pc"}) as link:
+            with pytest.raises(WebSocketDisconnect) as e:
+                link.receive_json()
+            assert e.value.code == 4402   # the relay is a Pro feature
+        login(c, "fran", "pass-pass-1")
+        assert "part of the Pro plan" in c.get("/account").text
+
+
+def test_account_lists_and_forgets_computers(hub):
+    with TestClient(hub.app) as c:
+        with c.websocket_connect("/relay/link", headers={"Authorization": f"Bearer {_key(hub)}", "X-Alfred-Computer": "pc-9",
+                                                         "X-Alfred-Name": "Office <PC>"}) as link:
+            rid = link.receive_json()["rid"]
+            login(c, "amirmarvi", "admin-pass-1")
+            page = c.get("/account").text
+            assert "Your computers" in page and f"https://{rid}.relay.vayudev.ir/" in page and "online" in page
+            assert "Office PC" in page and "<PC>" not in page
+            r = c.post(f"/account/computers/{rid}/forget", follow_redirects=False)
+            assert r.status_code == 303
+            with pytest.raises(Exception):
+                link.receive_json()   # its link was closed
+        assert rid not in c.get("/account").text
+
+
+
+# ---------- paying another way: a request the admin handles by hand ----------
+def test_asking_to_pay_another_way_reaches_the_admin(hub, monkeypatch):
+    mails = []
+
+    async def fake_mail(to, subject, text):
+        mails.append((to, subject, text))
+        return True
+    monkeypatch.setattr(hub, "send_mail", fake_mail)
+    monkeypatch.setattr(hub, "ADMIN_EMAIL", "boss@example.com")
+    monkeypatch.setattr(hub, "PAY_CONTACT", "Telegram @alfred_pay")
+    monkeypatch.setattr(hub.billing, "ADDRESS", WALLET)
+    uid, _ = person_key(hub, "buyer", plan="free")
+    with hub.db() as con:
+        con.execute("UPDATE users SET email='buyer@example.com' WHERE id=?", (uid,))
+    c = TestClient(hub.app)
+    login(c, "buyer", "their-pass-1")
+    home = c.get("/").text
+    assert "/billing/manual" in home and "/billing/checkout" in home and "@alfred_pay" in home
+    r = c.post("/billing/manual", data={"plan": "team", "months": "3"}, follow_redirects=False)
+    assert r.status_code == 303 and "ok=" in r.headers["location"] and "buyer%40example.com" in r.headers["location"]
+    to, subject, text = mails[0]
+    assert to == "boss@example.com" and "buyer" in subject and "57 USDT" in text and "buyer@example.com" in text
+    admin = TestClient(hub.app)
+    login(admin, "amirmarvi", "admin-pass-1")
+    page = admin.get("/admin").text
+    assert "Asked to pay another way" in page and "buyer@example.com" in page
+    rid = hub.db().execute("SELECT id FROM pay_requests").fetchone()[0]
+    admin.post(f"/admin/requests/{rid}/done")
+    assert "Asked to pay another way" not in admin.get("/admin").text
+    # bad input and too many open requests are refused
+    assert "e=" in c.post("/billing/manual", data={"plan": "office", "months": "1"}, follow_redirects=False).headers["location"]
+    for _ in range(3):
+        c.post("/billing/manual", data={"plan": "pro", "months": "1"})
+    r = c.post("/billing/manual", data={"plan": "pro", "months": "1"}, follow_redirects=False)
+    assert "e=" in r.headers["location"] and hub.db().execute("SELECT COUNT(*) FROM pay_requests WHERE done=0").fetchone()[0] == 3

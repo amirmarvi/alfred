@@ -17,6 +17,7 @@ const standalone = window.matchMedia?.("(display-mode: standalone)").matches || 
 const CID = Math.random().toString(36).slice(2, 10);    // this screen, so only it speaks its own answers
 
 // ---------- config: where Alfred lives and our key to it ----------
+let pendingPair = "";  // a code from the QR (#pair=123456): pair without typing (the relay address opens with it)
 const cfg = loadConfig();
 function loadConfig() {
   let c = {};
@@ -26,6 +27,7 @@ function loadConfig() {
     c.token = h.get("t"); history.replaceState(null, "", location.pathname);
     if (!native) { try { localStorage.setItem("alfredo", JSON.stringify({ ...c, server: undefined })); } catch {} }
   }
+  if (/^\d{6}$/.test(h.get("pair") || "")) { pendingPair = h.get("pair"); history.replaceState(null, "", location.pathname); }
   if (!native) c.server = location.origin;
   if (native) {  // the phone can be paired with several computers; one is in use (c.server / c.token)
     if (!Array.isArray(c.computers)) c.computers = c.server && c.token ? [{ id: newId(), name: hostOf(c.server), server: c.server, token: c.token }] : [];
@@ -778,10 +780,12 @@ menu.onclick = async (e) => {
     const r = await api("/api/pair/code", { method: "POST" });
     if (!r.ok) return note("Couldn't make a pairing code.", true);
     const j = await r.json();
-    $("pair-addr").textContent = j.addresses.join("  or  ");
+    $("pair-addr").textContent = j.relay_url ? j.relay_url : j.addresses.join("  or  ");
     $("pair-code").textContent = j.code;
-    $("pair-iphone").hidden = !j.addresses.length;
-    $("pair-iphone-url").textContent = `${j.addresses[0].replace(/\/$/, "")}/iphone.html`;  // addresses are http://ip:port
+    $("pair-qr").innerHTML = j.qr || "";   // an SVG made by this computer's own Alfred
+    $("pair-far").hidden = !j.relay_url;
+    $("pair-iphone").hidden = !!j.relay_url || !j.addresses.length;
+    if (j.addresses.length) $("pair-iphone-url").textContent = `${j.addresses[0].replace(/\/$/, "")}/iphone.html`;  // addresses are http://ip:port
     $("pair").hidden = false;
   }
 };
@@ -913,20 +917,28 @@ function refreshSide() {
   api("/api/usage").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
   loadRituals(); refreshWatch();
 }
+async function redeem(code) {
+  const r = await fetch(cfg.server + "/api/pair/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: phoneName() }) });
+  if (!r.ok) throw new Error(r.status === 429 ? "Too many tries. Make a new code on the computer." : "That code didn't work. Codes last 5 minutes and work once.");
+  cfg.token = (await r.json()).token; saveConfig();
+  $("setup").hidden = true; haptic(30); drop.ripple(0.15);
+  ws?.close(); connect();
+}
+function phoneName() {
+  const ua = navigator.userAgent;
+  return /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android phone" : navigator.platform || "Phone";
+}
+const pairError = (err) => (err.message.startsWith("That") || err.message.startsWith("Too") ? err.message : `Can't reach ${cfg.server}.`);
 $("setup-form").onsubmit = async (e) => {
   e.preventDefault();
-  const code = $("code").value.replace(/\D/g, "");
   $("setup-err").textContent = "";
-  try {
-    const r = await fetch(cfg.server + "/api/pair/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: navigator.platform }) });
-    if (!r.ok) throw new Error(r.status === 429 ? "Too many tries. Make a new code on the computer." : "That code didn't work. Codes last 5 minutes and work once.");
-    cfg.token = (await r.json()).token; saveConfig();
-    $("setup").hidden = true; haptic(30); drop.ripple(0.15);
-    ws?.close(); connect();
-  } catch (err) {
-    $("setup-err").textContent = err.message.startsWith("That") || err.message.startsWith("Too") ? err.message : `Can't reach ${cfg.server}.`;
-  }
+  try { await redeem($("code").value.replace(/\D/g, "")); } catch (err) { $("setup-err").textContent = pairError(err); }
 };
+/** Opened from the computer's QR code: pair at once, no typing. */
+async function autoPair(code) {
+  setState("Pairing with your computer…");
+  try { await redeem(code); } catch (err) { showSetup(pairError(err) + " Type a new code from the computer."); }
+}
 
 // ---------- how much Alfred may do without asking ----------
 let access = "risky";
@@ -1035,6 +1047,6 @@ addEventListener("keydown", (e) => { if (e.key === "Escape" && deskOn) setDesk(f
 applyLang();
 refreshState();
 computersUI?.paintChip(""); computersUI?.poll();
-connect();
+if (pendingPair && !native && !cfg.token) autoPair(pendingPair); else connect();
 loadRituals();
 if (new URLSearchParams(location.search).get("listen") === "1") setTimeout(() => window.__alfredo.listenNow(), 800);

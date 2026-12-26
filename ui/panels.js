@@ -123,9 +123,10 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
         const box = $("wqr"); if (!box) return;
         if (!j) { box.innerHTML = `<p class="hint">Couldn't make a pairing code. Use <b>Pair a phone</b> in the menu later.</p>`; return; }
         box.innerHTML = `${j.qr ? `<div class="qr" aria-hidden="true">${j.qr}</div>` : ""}
-          <p class="hint"><b>iPhone or any phone:</b> point the camera at the code, open the page and follow it.<br>
-          <b>Alfred for Android:</b> enter this address and code in the app.</p>
-          <p class="pair-addr" dir="ltr">${esc(j.addresses.join("  or  "))}</p><p class="pair-code" dir="ltr">${esc(j.code)}</p>
+          ${j.relay_url ? `<p class="hint"><b>Any phone:</b> point the camera at the code. It opens Alfred and pairs, at home or away.<br>
+          <b>Alfred for Android:</b> or enter this address and code in the app.</p>` : `<p class="hint"><b>iPhone or any phone:</b> point the camera at the code, open the page and follow it.<br>
+          <b>Alfred for Android:</b> enter this address and code in the app.</p>`}
+          <p class="pair-addr" dir="ltr">${esc(j.relay_url || j.addresses.join("  or  "))}</p><p class="pair-code" dir="ltr">${esc(j.code)}</p>
           <p class="hint">The code works once, for 5 minutes. No phone now? Skip this; it's in the menu: <b>Pair a phone</b>.</p>`;
       });
     } else {
@@ -145,10 +146,38 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   const inWelcome = () => { const s = localStorage.getItem(WELCOME); return s && s !== "done"; };
 
-  async function devices() {
-    const r = await api("/api/devices"); if (!r.ok) return fail("Devices");
+  // Reach from anywhere (the relay, core/alfredo/relay.py): what each state means, in plain words.
+  const RELAY_SAYS = {
+    off: "Off. Your phone reaches Alfred only on the same network or the VPN.",
+    needs_key: "Needs your Alfred account key, the one from alfred.vayudev.ir.",
+    connecting: "Connecting to alfred.vayudev.ir…",
+    on: "On. Your phone reaches this computer from anywhere at this address:",
+    plan: "Your Alfred plan doesn't include this. It's part of Pro.",
+    key: "alfred.vayudev.ir didn't accept your key. Check it in Accounts and usage.",
+    limit: "You have the most computers your plan allows. Forget one at alfred.vayudev.ir/account.",
+    forgotten: "Getting a new address…",
+    error: "Can't reach alfred.vayudev.ir right now. Trying again.",
+  };
+  function relayCard(rl) {
+    if (!rl) return "";
+    const on = rl.enabled;
+    return `<section class="relay"><h3>Reach from anywhere</h3>
+      <p class="hint">${esc(RELAY_SAYS[rl.state] || RELAY_SAYS.error)}</p>
+      ${rl.state === "on" && rl.url ? `<p class="pair-addr" dir="ltr"><a href="${esc(rl.url)}" target="_blank" rel="noopener">${esc(rl.url)}</a></p>
+        ${isDesktop ? `<p class="hint">Use <b>Pair a phone</b> and scan the code: it pairs through this address.</p>` : ""}` : ""}
+      ${rl.state === "error" && rl.error ? `<p class="hint" dir="ltr"><small>${esc(rl.error)}</small></p>` : ""}
+      ${isDesktop ? `<p>${rl.state === "needs_key" ? `<button class="btn" type="button" data-relaykey>Add your key</button> ` : ""}
+        <button class="btn${on ? "" : " solid"}" type="button" data-relay="${on ? "0" : "1"}">${on ? "Turn off" : "Turn on"}</button>
+        ${rl.state === "on" ? `<button class="btn" type="button" data-relaypair>Pair a phone</button>` : ""}</p>
+      <p class="hint"><small>Your phone still needs to be paired with this computer. alfred.vayudev.ir only passes the traffic along.</small></p>` : ""}
+    </section>`;
+  }
+  async function devices(poll = 0) {
+    const [r, rr] = await Promise.all([api("/api/devices"), api("/api/relay").catch(() => null)]);
+    if (!r.ok) return fail("Devices");
     const { me, devices: list } = await r.json();
-    open("Devices", `<p class="hint">Everything that can talk to Alfred.${isDesktop ? " Remove a phone you lost or gave away; it's locked out at once." : ""}</p><ul class="rows">${list.map((d) => `
+    const rl = rr && rr.ok ? await rr.json() : null;
+    open("Devices", `${relayCard(rl)}<p class="hint">Everything that can talk to Alfred.${isDesktop ? " Remove a phone you lost or gave away; it's locked out at once." : ""}</p><ul class="rows">${list.map((d) => `
       <li class="row">
         <span class="what">${esc(d.name)}${d.id === me ? " <small>(this one)</small>" : ""}</span>
         <span class="how">${d.kind === "desktop" ? "This computer" : "Phone"}, paired ${esc(ago(d.paired))}, last seen ${esc(ago(d.seen))}</span>
@@ -159,6 +188,17 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       await api(`/api/devices/${b.dataset.revoke}/revoke`, { method: "POST" });
       devices();
     }));
+    body.querySelectorAll("[data-relay]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      await api("/api/relay", { method: "POST", body: JSON.stringify({ enabled: b.dataset.relay === "1" }) });
+      devices(10);
+    }));
+    body.querySelector("[data-relaykey]")?.addEventListener("click", () => freeKey());
+    body.querySelector("[data-relaypair]")?.addEventListener("click", () => { close(); document.querySelector('[data-act="pair"]')?.click(); });
+    // just turned on: watch it connect (a few seconds), as long as the panel is still open
+    if (poll > 0 && rl && rl.enabled && ["connecting", "needs_key", "error", "forgotten"].includes(rl.state)) {
+      setTimeout(() => { if (body.querySelector(".relay")) devices(poll - 1); }, 1500);
+    }
   }
 
   // Claude and Codex accounts: a usage dashboard. One card per account, a bar per limit, one tap to switch.

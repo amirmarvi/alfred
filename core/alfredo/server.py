@@ -28,6 +28,8 @@ from .release import Releases, Updater
 from .tls import TLS
 from .webpush import Push
 from .peers import Peers
+from .relay import RELAY_HOST, Relay
+from .api_engine import hub_url
 from .usage import Usage
 from .accounts import label as account_label
 from .records import Records
@@ -98,6 +100,8 @@ async def _reminders_changed() -> None:
 
 reminders = Reminders(HOME, butler.ring, _reminders_changed)
 butler.reminders = reminders
+# Reach this computer from anywhere: a link to the hub with the person's key (relay.py). Off until turned on.
+relay = Relay(HOME, lambda: updater.key, hub_url, lambda: {"id": reminders.me["id"], "name": reminders.me["name"]})
 
 
 @asynccontextmanager
@@ -113,6 +117,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(peers.loop()),
         asyncio.create_task(agents.tidy()),
         asyncio.create_task(updater.loop()),
+        asyncio.create_task(relay.loop()),
     ]
     yield
     for task in tasks:
@@ -124,6 +129,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+relay.app = app  # requests from the relay run against this same app, in this process
 # Token-in-header auth, no cookies: any origin may call (the Android app's pages load from its own host).
 @app.middleware("http")
 async def vpn_gate(request: Request, call_next):
@@ -291,9 +297,12 @@ async def health():
 @app.post("/api/pair/code")
 async def pair_code(request: Request):
     _device(request, desktop=True)
-    addrs = _addresses()
-    return {"code": auth.new_code(), "addresses": addrs, "ttl": 300, "https_port": HTTPS_PORT, "http_port": PORT,
-            "qr": _qr(addrs[0].rstrip("/") + "/iphone.html") if addrs else ""}
+    addrs, code, far = _addresses(), auth.new_code(), relay.online_url()
+    # With the relay on, the QR opens this computer's own https address and pairs in one go (#pair=):
+    # it works on any network and Safari has a real certificate. Otherwise: the local address.
+    target = f"{far}#pair={code}" if far else (addrs[0].rstrip("/") + "/iphone.html" if addrs else "")
+    return {"code": code, "addresses": addrs, "ttl": 300, "https_port": HTTPS_PORT, "http_port": PORT,
+            "relay_url": far, "qr": _qr(target) if target else ""}
 
 
 def _qr(text: str) -> str:
@@ -422,6 +431,21 @@ async def push_test(request: Request):
     if not n:
         raise HTTPException(502, "The push service didn't take it. Try turning notifications off and on again.")
     return {"ok": True, "sent": n}
+
+
+# ---- reach from anywhere (relay.py) ----
+@app.get("/api/relay")
+async def relay_info(request: Request):
+    _device(request)
+    return relay.info()
+
+
+@app.post("/api/relay")
+async def relay_set(body: dict, request: Request):
+    _device(request, desktop=True)
+    if request.client and request.client.host == RELAY_HOST:
+        raise HTTPException(403, "Turn this on or off on the computer itself")
+    return relay.set_enabled(bool(body.get("enabled")))
 
 
 @app.post("/api/pair/redeem")
@@ -758,6 +782,8 @@ async def peer_link(body: dict, request: Request):
 @app.post("/api/peers/accept")
 async def peer_accept(body: dict, request: Request):
     """The other half of linking: no key yet, the one-time code is the proof."""
+    if request.client and request.client.host == RELAY_HOST:  # linking needs the other computer's real address
+        raise HTTPException(403, "Link computers on the same network")
     if auth.locked_out:
         raise HTTPException(429, "Too many tries")
     await asyncio.sleep(0.4)

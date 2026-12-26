@@ -119,7 +119,9 @@
   <div class="overlay" id="pair" hidden>
     <div class="panel">
       <h2>Pair a phone</h2>
-      <p>In the Alfred app on your phone, enter this address and code. The code works once, for 5 minutes.</p>
+      <div class="wqr"><div class="qr" id="pair-qr" aria-hidden="true"></div></div>
+      <p class="hint" id="pair-far" hidden>Point your phone's camera at the code: it opens Alfred and pairs. This works anywhere, at home or away, because Reach from anywhere is on.</p>
+      <p>Or, in the Alfred app on your phone, enter this address and code. The code works once, for 5 minutes.</p>
       <p class="pair-addr" id="pair-addr" dir="ltr"></p>
       <p class="pair-code" id="pair-code" dir="ltr"></p>
       <p class="hint" id="pair-iphone" hidden>iPhone: open <b dir="ltr" id="pair-iphone-url"></b> in Safari and follow the steps. It asks for this code at the end.</p>

@@ -644,3 +644,10 @@ details.skill summary::-webkit-details-marker { display: none; }
 .wqr .qr { display: flex; justify-content: center; margin: 6px 0 10px; }
 .wqr .qr svg { width: 180px; height: 180px; }
 .tour { margin: 6px 0 12px; padding-inline-start: 18px; display: grid; gap: 10px; line-height: 1.55; }
+
+/* Devices: Reach from anywhere (the relay) */
+.panel .relay { border: 1px solid var(--hair); background: var(--surface); padding: 4px 14px 10px; margin: 0 0 16px;
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+.panel .relay h3 { color: var(--lens); margin-top: 12px; }
+.panel .relay .btn { margin: 0 6px 6px 0; }
+.panel .relay a { color: var(--lens); }
