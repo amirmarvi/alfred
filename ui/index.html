@@ -15,10 +15,165 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Alfred">
   <link rel="stylesheet" href="app.css">
+<!-- splash:css -->
+  <link rel="preload" href="fonts/unbounded-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <style>/* Launch splash: inline so it paints before anything else loads */
+#splash{position:fixed;inset:0;z-index:9999;overflow:hidden;background:radial-gradient(75% 60% at 50% 46%,#14314F 0,#0D1726 52%,#050A14 100%);transition:opacity .5s ease}
+#splash svg{position:absolute;inset:0;width:100%;height:100%;transition:transform .5s ease}
+#splash .sp-word{position:absolute;left:0;right:0;display:flex;justify-content:center;font-family:"Unbounded","Vazirmatn",system-ui,sans-serif;font-weight:600;letter-spacing:-.02em;color:#EAF3FC;line-height:1}
+#splash .sp-word span{display:inline-block;opacity:0}
+#splash.out{opacity:0;pointer-events:none}#splash.out svg{transform:scale(1.06)}</style>
+<!-- /splash:css -->
 </head>
 <body class="is-empty">
+<!-- splash -->
+<div id="splash" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><clipPath id="sp-clip"><path d="M124 300A132 132 0 0 1 388 300L388 304Q388 310 382 310L332 310Q326 310 326 304L326 300A70 70 0 0 0 186 300L186 304Q186 310 180 310L130 310Q124 310 124 304Z"/></clipPath>
+<linearGradient id="sp-bg" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1B3556"/><stop offset=".55" stop-color="#0D1726"/><stop offset="1" stop-color="#060C17"/></linearGradient>
+<linearGradient id="sp-metal" x1="0" y1="168" x2="0" y2="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF"/><stop offset=".55" stop-color="#D3E4F3"/><stop offset="1" stop-color="#8FB4D6"/></linearGradient>
+<linearGradient id="sp-leg" x1="0" y1="336" x2="0" y2="404" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#B8E6F7"/><stop offset=".35" stop-color="#86ADD0"/><stop offset="1" stop-color="#4A6E93"/></linearGradient>
+<linearGradient id="sp-beam" x1="92" y1="0" x2="420" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4FD8FF" stop-opacity="0"/><stop offset=".18" stop-color="#4FD8FF"/><stop offset=".5" stop-color="#E8FBFF"/><stop offset=".82" stop-color="#4FD8FF"/><stop offset="1" stop-color="#4FD8FF" stop-opacity="0"/></linearGradient>
+<radialGradient id="sp-spill" cx="256" cy="318" r="230" gradientTransform="translate(0 318) scale(1 .5) translate(0 -318)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4FD8FF" stop-opacity=".55"/><stop offset=".45" stop-color="#4FD8FF" stop-opacity=".14"/><stop offset="1" stop-color="#4FD8FF" stop-opacity="0"/></radialGradient>
+<radialGradient id="sp-halo" cx="256" cy="152" r="64" gradientUnits="userSpaceOnUse"><stop offset=".25" stop-color="#F4C430" stop-opacity=".6"/><stop offset="1" stop-color="#F4C430" stop-opacity="0"/></radialGradient>
+<radialGradient id="sp-knob" cx="248" cy="144" r="30" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFE58A"/><stop offset=".6" stop-color="#F4C430"/><stop offset="1" stop-color="#D99E12"/></radialGradient>
+<linearGradient id="sp-shine" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<filter id="sp-blur" x="-20%" y="-300%" width="140%" height="700%"><feGaussianBlur stdDeviation="7"/></filter>
+</defs>
+<path class="sp-ghost" d="M124 300A132 132 0 0 1 388 300L388 304Q388 310 382 310L332 310Q326 310 326 304L326 300A70 70 0 0 0 186 300L186 304Q186 310 180 310L130 310Q124 310 124 304ZM124 340h62v52a31 31 0 0 1-62 0zM326 340h62v52a31 31 0 0 1-62 0z" fill="none" stroke="#4FD8FF" stroke-width="2" stroke-dasharray="7 8" opacity="0"/>
+<ellipse class="sp-spill" cx="256" cy="320" rx="230" ry="115" fill="url(#sp-spill)" opacity="0"/>
+<g class="sp-dust"></g>
+<path class="sp-legs" d="M124 340h62v52a31 31 0 0 1-62 0zM326 340h62v52a31 31 0 0 1-62 0z" fill="url(#sp-leg)" opacity="0"/>
+<g class="sp-beam" opacity="0"><rect x="92" y="316" width="328" height="16" rx="8" fill="url(#sp-beam)" filter="url(#sp-blur)"/><rect x="92" y="319" width="328" height="10" rx="5" fill="url(#sp-beam)"/></g>
+<g class="sp-motes"></g>
+<g class="sp-dome" opacity="0"><path d="M124 300A132 132 0 0 1 388 300L388 304Q388 310 382 310L332 310Q326 310 326 304L326 300A70 70 0 0 0 186 300L186 304Q186 310 180 310L130 310Q124 310 124 304Z" fill="url(#sp-metal)"/><path d="M150 262A110 110 0 0 1 214 186" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="7" stroke-linecap="round"/><rect x="250" y="160" width="12" height="14" rx="3" fill="#C9DCEE"/>
+<g clip-path="url(#sp-clip)"><rect class="sp-glint" x="0" y="150" width="56" height="170" fill="url(#sp-shine)" opacity="0"/></g></g>
+<circle class="sp-halo" cx="256" cy="148" r="64" fill="url(#sp-halo)" opacity="0"/>
+<circle class="sp-knob" cx="256" cy="148" r="25" fill="url(#sp-knob)" transform="scale(0.001)"/>
+</svg><div class="sp-word"><span>A</span><span>l</span><span>f</span><span>r</span><span>e</span><span>d</span></div></div>
+<script>
+// Alfred's launch splash (motion-effects 16, particle logo, in hold mode). One clock: draw(t) works out
+// every frame from the time alone, window.seek(t) draws any moment. Seeded, so every launch is identical.
+// Motes of light gather into a line, the silver dome settles over it and lifts, light spills out of the
+// gap (the A's crossbar), the amber knob springs on, a glint crosses the metal, "Alfred" rises.
+(function () {
+  var S = document.getElementById("splash");
+  if (!S) return;
+  var render = /[?&]render\b/.test(location.search);
+  var seen = false;
+  try { seen = sessionStorage.getItem("alfred-splash") === "1"; sessionStorage.setItem("alfred-splash", "1"); } catch (e) {}
+  if (seen && !render) { S.remove(); return; }
+  var NS = "http://www.w3.org/2000/svg";
+  var svg = S.querySelector("svg"), word = S.querySelector(".sp-word");
+  function q(c) { return S.querySelector(c); }
+  var dome = q(".sp-dome"), legs = q(".sp-legs"), beam = q(".sp-beam"), spill = q(".sp-spill"), knob = q(".sp-knob"),
+      halo = q(".sp-halo"), ghost = q(".sp-ghost"), glint = q(".sp-glint"), motesG = q(".sp-motes"), dustG = q(".sp-dust");
+  var letters = [].slice.call(word.children);
+
+  var seed = 20261226;
+  function rnd() { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }
+  function clamp(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+  function span(t, a, b) { return clamp((t - a) / (b - a)); }
+  function out3(x) { return 1 - Math.pow(1 - x, 3); }
+  function io3(x) { return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; }
+  function el(tag, attrs, parent) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; }
+
+  // Motes: each lands on the line just as the light reaches it, from the centre outwards.
+  var motes = [];
+  for (var i = 0; i < 72; i++) {
+    var tx = 100 + (i + .5) / 72 * 312, land = .32 + .58 * Math.abs(tx - 256) / 156 + rnd() * .05, dur = .5 + rnd() * .3;
+    var m = { a: rnd() * Math.PI * 2, r: .62 + rnd() * .5, tx: tx, ty: 324 + (rnd() - .5) * 4, t0: land - dur, t1: land,
+              bend: (rnd() - .5) * .9, size: 1.4 + rnd() * 2.2, tw: rnd() * 6.28 };
+    m.trail = el("line", { stroke: "#4FD8FF", "stroke-linecap": "round", "stroke-width": m.size * .9 }, motesG);
+    m.dot = el("circle", { r: m.size, fill: "#CFF6FF" }, motesG);
+    motes.push(m);
+  }
+  // Dust: drifts up through the spilled light for as long as the splash is open.
+  var dust = [];
+  for (var j = 0; j < 22; j++) {
+    dust.push({ x: 140 + rnd() * 232, ph: rnd(), sp: .22 + rnd() * .18, sw: rnd() * 6.28, r: .8 + rnd() * 1.6,
+                dot: el("circle", { fill: "#BFF2FF" }, dustG) });
+  }
+
+  var k = 1, vb = { x: 0, y: 0, w: 512, h: 512 };
+  function layout() {
+    var vw = innerWidth, vh = innerHeight, markPx = Math.max(180, Math.min(290, Math.min(vw, vh) * .5));
+    k = markPx / 328; vb.w = vw / k; vb.h = vh / k; vb.x = 256 - vb.w / 2; vb.y = 326 - vb.h / 2;
+    svg.setAttribute("viewBox", vb.x + " " + vb.y + " " + vb.w + " " + vb.h);
+    word.style.top = ((468 - vb.y) * k) + "px"; word.style.fontSize = (52 * k) + "px";
+  }
+
+  function moteAt(m, p) {               // a gentle arc from outside the screen to its place on the line
+    var R = Math.hypot(vb.w, vb.h) / 2 * m.r, sx = 256 + Math.cos(m.a) * R, sy = 318 + Math.sin(m.a) * R;
+    var cx = (sx + m.tx) / 2 - (m.ty - sy) * m.bend, cy = (sy + m.ty) / 2 + (m.tx - sx) * m.bend, u = 1 - p;
+    return [u * u * sx + 2 * u * p * cx + p * p * m.tx, u * u * sy + 2 * u * p * cy + p * p * m.ty];
+  }
+
+  function draw(t) {
+    // 1. motes fly in (0 to 0.9 s) and fade into the line as they land
+    for (var i = 0; i < motes.length; i++) {
+      var m = motes[i], p = out3(span(t, m.t0, m.t1)), a = t < m.t0 ? 0 : t < m.t1 ? .35 + .65 * p : 1 - span(t, m.t1, m.t1 + .18);
+      var now = moteAt(m, p), back = moteAt(m, out3(span(t - .07, m.t0, m.t1)));
+      m.dot.setAttribute("cx", now[0]); m.dot.setAttribute("cy", now[1]); m.dot.setAttribute("opacity", a * (.75 + .25 * Math.sin(m.tw + t * 9)));
+      m.trail.setAttribute("x1", back[0]); m.trail.setAttribute("y1", back[1]); m.trail.setAttribute("x2", now[0]); m.trail.setAttribute("y2", now[1]);
+      m.trail.setAttribute("opacity", t < m.t1 ? a * .45 : 0);
+    }
+    // 2. the line of light grows from the centre as the motes reach it
+    var bw = out3(span(t, .3, .92)), landed = span(t, 1.02, 1.2), lifted = io3(span(t, 1.2, 1.5));
+    beam.setAttribute("transform", "translate(256 0) scale(" + Math.max(bw, .001) + " 1) translate(-256 0)");
+    beam.setAttribute("opacity", (1 - .6 * landed + .6 * lifted) * Math.min(1, bw * 3));
+    // 3. the ghost of the mark shows where it is going, then gives way
+    ghost.setAttribute("opacity", .4 * span(t, 0, .25) * (1 - span(t, .95, 1.25)));
+    // 4. the dome settles over the light (0.7 to 1.2 s), then lifts a hair: the light spills out
+    var drop = out3(span(t, .68, 1.18)), y = -96 * (1 - drop) + 9 * (1 - lifted);
+    dome.setAttribute("transform", "translate(0 " + y + ")"); dome.setAttribute("opacity", span(t, .68, .92));
+    var lg = out3(span(t, .8, 1.2));
+    legs.setAttribute("transform", "translate(0 " + 44 * (1 - lg) + ")"); legs.setAttribute("opacity", lg);
+    var sp = out3(span(t, 1.22, 1.7));
+    spill.setAttribute("opacity", sp * (.92 + .08 * Math.sin(t * 2.2)));
+    spill.setAttribute("transform", "translate(256 320) scale(" + (.55 + .45 * sp) + ") translate(-256 -320)");
+    // 5. the amber knob springs on (the one bouncy thing: it is the decision)
+    var x = span(t, 1.42, 1.9), s = x >= 1 ? 1 : 1 - Math.exp(-5 * x) * Math.cos(9 * x);
+    knob.setAttribute("transform", "translate(256 148) scale(" + Math.max(s, .001) + ") translate(-256 -148)");
+    halo.setAttribute("opacity", span(t, 1.5, 1.9) * (.82 + .18 * Math.sin(t * 2.6)));
+    // 6. one glint crosses the metal
+    var g = span(t, 1.55, 2.05);
+    glint.setAttribute("transform", "translate(" + (-150 + 470 * io3(g)) + " 0) skewX(-18)");
+    glint.setAttribute("opacity", Math.sin(Math.PI * g));
+    // 7. the name rises, a beat per letter
+    for (var l = 0; l < letters.length; l++) {
+      var w = out3(span(t, 1.62 + l * .06, 2.02 + l * .06));
+      letters[l].style.opacity = w; letters[l].style.transform = "translateY(" + (1 - w) * .32 + "em)";
+    }
+    // hold: dust keeps drifting up through the light
+    for (var d = 0; d < dust.length; d++) {
+      var u = dust[d], f = (u.ph + t * u.sp) % 1;
+      u.dot.setAttribute("cx", u.x + Math.sin(u.sw + t * 1.3) * 6); u.dot.setAttribute("cy", 318 - f * 170);
+      u.dot.setAttribute("r", u.r); u.dot.setAttribute("opacity", sp * .7 * Math.sin(Math.PI * f));
+    }
+  }
+
+  var last = 0;
+  layout(); addEventListener("resize", function () { layout(); draw(last); });
+  window.seek = function (t) { last = t; draw(t); };
+  if (render) { draw(0); window.__ready = true; return; }
+
+  var still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Inside the Android app the system splash has just played the mark: carry on from the knob.
+  var offset = window.AlfredoNative ? 1.5 : 0, least = still ? .7 : 2.25 - offset, start = performance.now(), raf = 0, gone = false;
+  function frame(now) { last = offset + (now - start) / 1000; draw(last); if (!gone) raf = requestAnimationFrame(frame); }
+  if (still) draw(2.4); else raf = requestAnimationFrame(frame);
+  function leave() {
+    if (gone) return;
+    S.classList.add("out");
+    setTimeout(function () { gone = true; cancelAnimationFrame(raf); S.remove(); }, 520);
+  }
+  function ready() { setTimeout(leave, Math.max(0, least * 1000 - (performance.now() - start))); }
+  if (document.readyState === "complete") ready(); else addEventListener("load", ready);
+  setTimeout(leave, 5000);
+})();
+</script>
+<!-- /splash -->
   <header class="bar">
-    <span class="wordmark">Alfred</span>
+    <span class="wordmark"><img class="wm-mark" src="mark.svg" alt="" width="16" height="16">Alfred</span>
     <button class="pc-chip native-only" id="pc-chip" type="button" data-conn="" aria-haspopup="dialog">
       <i class="pc-light" aria-hidden="true"></i><span class="pc-name">Computer</span>
       <svg class="pc-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4.5 6 8l4-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>

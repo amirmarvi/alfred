@@ -163,7 +163,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                           backing: .buffered, defer: false)
         window.title = "Alfred"
         window.titlebarAppearsTransparent = true  // a slim dark bar of its own, so it never covers the page
-        window.backgroundColor = NSColor(red: 0x03 / 255, green: 0x07 / 255, blue: 0x0C / 255, alpha: 1)
+        window.backgroundColor = NSColor(red: 0x0D / 255, green: 0x17 / 255, blue: 0x26 / 255, alpha: 1)
         window.appearance = NSAppearance(named: .darkAqua)
         window.minSize = NSSize(width: 420, height: 560)
         let root = NSView()
@@ -184,7 +184,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         shield = NSView(frame: root.bounds)
         shield.autoresizingMask = [.width, .height]
         shield.wantsLayer = true
-        shield.layer?.backgroundColor = NSColor(red: 0x03 / 255, green: 0x07 / 255, blue: 0x0C / 255, alpha: 1).cgColor
+        shield.layer?.backgroundColor = NSColor(red: 0x0D / 255, green: 0x17 / 255, blue: 0x26 / 255, alpha: 1).cgColor
         let title = NSTextField(labelWithString: "ALFRED IS CLOSED")
         title.font = .systemFont(ofSize: 22, weight: .semibold)
         title.textColor = NSColor(red: 0xF4 / 255, green: 0xC4 / 255, blue: 0x30 / 255, alpha: 1)

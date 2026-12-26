@@ -21,8 +21,9 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gio, GLib, Gtk, WebKit2  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2  # noqa: E402
 
 APP_ID = "app.alfredo.Alfred"
 PORT = int(os.environ.get("ALFREDO_PORT", "47900"))
@@ -117,6 +118,9 @@ class Alfred(Gtk.Application):
 
         policies = WebKit2.WebsitePolicies(autoplay=WebKit2.AutoplayPolicy.ALLOW)
         self.web = WebKit2.WebView(web_context=ctx, user_content_manager=content, website_policies=policies)
+        night = Gdk.RGBA()
+        night.parse("#0D1726")  # the splash's colour from the first frame, so the window never flashes white
+        self.web.set_background_color(night)
         s = self.web.get_settings()
         s.set_enable_media_stream(True)
         s.set_enable_mediasource(True)

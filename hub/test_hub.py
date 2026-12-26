@@ -49,7 +49,9 @@ def publish(c, version="2026.12.23.0900", data=b"deb!", key=KEY, platform="linux
 
 def test_sign_in_and_admin(hub):
     c = TestClient(hub.app)
-    assert c.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert c.get("/account", follow_redirects=False).headers["location"] == "/login"
+    landing = c.get("/", follow_redirects=False)
+    assert landing.status_code == 200 and 'id="prices"' in landing.text and "Your key" not in landing.text
     assert login(c, "amirmarvi", "wrong").headers["location"] == "/login?e=1"
     assert login(c, "amirmarvi", "admin-pass-1").headers["location"] == "/"
     assert "Your key" in c.get("/").text
@@ -579,3 +581,38 @@ def test_asking_to_pay_another_way_reaches_the_admin(hub, monkeypatch):
         c.post("/billing/manual", data={"plan": "pro", "months": "1"})
     r = c.post("/billing/manual", data={"plan": "pro", "months": "1"}, follow_redirects=False)
     assert "e=" in r.headers["location"] and hub.db().execute("SELECT COUNT(*) FROM pay_requests WHERE done=0").fetchone()[0] == 3
+
+
+# ---------- the public page ----------
+def test_landing_shows_plans_and_speaks_the_language(hub):
+    c = TestClient(hub.app)
+    page = c.get("/").text
+    assert "noindex" not in page and "/signup" in page
+    for key in ("free", "pro", "team"):
+        p = hub.billing.PLANS[key]
+        assert f'{p["daily"]} brain requests a day' in page
+    assert f'<span class="m">{hub.billing.PLANS["pro"]["usd"]}</span><span class="y">{hub.billing.price("pro", 12)}</span>' in page
+    assert "noindex" in c.get("/login").text                      # app pages stay out of search engines
+    fa = c.get("/?lang=fa").text
+    assert 'dir="rtl"' in fa and "پیشخدمتی که روی کامپیوتر خودتان زندگی می‌کند." in fa
+    assert c.get("/fonts/unbounded-latin.woff2").headers["content-type"] == "font/woff2"
+    assert c.get("/fonts/..%2Fhub.py").status_code == 404
+
+
+def test_brand_files_and_link_previews(hub):
+    c = TestClient(hub.app)
+    page = c.get("/").text
+    assert 'property="og:image" content="https://alfred.vayudev.ir/brand/og.png"' in page and "/brand/icon.svg" in page
+    assert "og:image" not in c.get("/login").text
+    assert c.get("/brand/og.png").headers["content-type"] == "image/png"
+    assert c.get("/brand/icon.svg").headers["content-type"].startswith("image/svg+xml")
+    assert c.get("/brand/..%2Fhub.py").status_code == 404 and c.get("/brand/nope.png").status_code == 404
+
+
+def test_landing_sky_files(hub):
+    c = TestClient(hub.app)
+    page = c.get("/").text
+    assert 'id="sky"' in page and "/land/land.js" in page and 'data-form="4"' in page
+    r = c.get("/land/land.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/javascript") and "webgl" in r.text
+    assert c.get("/land/..%2Fhub.py").status_code == 404 and c.get("/land/nope.js").status_code == 404

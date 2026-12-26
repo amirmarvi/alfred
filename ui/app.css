@@ -651,3 +651,7 @@ details.skill summary::-webkit-details-marker { display: none; }
 .panel .relay h3 { color: var(--lens); margin-top: 12px; }
 .panel .relay .btn { margin: 0 6px 6px 0; }
 .panel .relay a { color: var(--lens); }
+
+/* Alfred's mark beside the name */
+.wordmark { display: inline-flex; align-items: center; gap: 10px; }
+.wm-mark { width: 16px; height: 16px; flex: none; filter: drop-shadow(0 0 6px rgba(244, 196, 48, .35)); }

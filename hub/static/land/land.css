@@ -1,0 +1,125 @@
+/* The landing page: one night sky (#sky, drawn by land.js) with the page floating over it.
+   Loaded only by the landing page, after the site's own CSS, so it overrides it there and nowhere else. */
+html{background:#050A14;scroll-behavior:smooth}
+body{background:radial-gradient(120% 80% at 70% 0%,#122A47 0,#0B1626 45%,#050A14 100%) fixed;color:#EAF3FC}
+#sky{position:fixed;inset:0;width:100vw;height:100vh;z-index:0;pointer-events:none}
+.no-sky body{background:radial-gradient(60% 50% at 75% 30%,rgba(79,216,255,.18),transparent 70%),radial-gradient(120% 80% at 70% 0%,#122A47 0,#0B1626 45%,#050A14 100%) fixed}
+.scroll-line{position:fixed;top:0;left:0;right:0;height:2px;z-index:20;transform-origin:0 50%;transform:scaleX(0);
+  background:linear-gradient(90deg,rgba(79,216,255,0),#4FD8FF 40%,#E8FBFF);pointer-events:none}
+[dir=rtl] .scroll-line{transform-origin:100% 50%}
+.land,.land~footer{position:relative;z-index:1}
+
+/* header floats over the sky, turns to glass once you scroll */
+.top.on-night{position:fixed;top:0;left:0;right:0;z-index:10;background:transparent;transition:background .4s ease,backdrop-filter .4s ease,box-shadow .4s ease}
+.top.on-night.scrolled{background:rgba(7,13,24,.62);-webkit-backdrop-filter:blur(16px) saturate(140%);backdrop-filter:blur(16px) saturate(140%);box-shadow:0 1px 0 rgba(160,200,240,.08)}
+.top.on-night nav a:not(.btn){color:#C9D6E6}
+.top .mk{box-shadow:0 0 22px -4px rgba(79,216,255,.55)}
+
+/* scenes: each a screen tall, copy on one side, the sky's shape on the other */
+.scene{min-height:100vh;display:flex;align-items:center;padding-block:120px;background:transparent;color:inherit;overflow:visible}
+.hero .wrap,.closing .wrap{display:block;padding-block:0}
+.hero .copy{max-width:780px}
+.scene>.wrap{max-width:1240px}
+.copy{max-width:560px}
+.scene.flip .copy{margin-inline-start:auto}
+.scene h1,.scene h2{color:#fff;text-wrap:balance}
+.scene h1{font-size:clamp(44px,6.3vw,96px);max-width:none;font-weight:700;line-height:.96;letter-spacing:-.045em}
+.scene h2{font-size:clamp(34px,4.6vw,68px);font-weight:700;line-height:1;letter-spacing:-.04em}
+.lede{font-size:clamp(18px,1.55vw,21px);line-height:1.6;color:#B4C4D8;margin:30px 0 36px;max-width:31em}
+.intro{font-size:18px;line-height:1.65;color:#A9BACF;margin:26px 0 0;max-width:34em}
+.ctas{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.fine{margin-top:18px;font-size:14px;color:#7F93AD}
+.btn.ghost{color:#EAF3FC;box-shadow:inset 0 0 0 1.5px rgba(200,225,250,.4)}
+.btn.ghost:hover{box-shadow:inset 0 0 0 1.5px #fff}
+.land .btn:not(.ghost):not(.quiet){box-shadow:0 10px 40px -10px rgba(244,196,48,.55)}
+.cue{position:absolute;bottom:34px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:12px;font-size:13px;color:#8DA3BE;text-decoration:none}
+.cue i{width:1.5px;height:46px;background:linear-gradient(#4FD8FF,transparent);transform-origin:top;animation:drip 2.4s cubic-bezier(.6,0,.2,1) infinite}
+@keyframes drip{0%{transform:scaleY(0);opacity:1}60%{transform:scaleY(1);opacity:1}100%{transform:scaleY(1);opacity:0}}
+.hero{position:relative}
+
+/* words rise into place; blocks arrive (only once JavaScript is there to bring them) */
+[data-split] .w{display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.1em;margin-bottom:-.1em}
+.js [data-split] .w>span{display:inline-block;transform:translateY(108%);transition:transform 1.05s cubic-bezier(.16,.84,.24,1) calc(var(--i)*70ms)}
+.js [data-split].in .w>span{transform:none}
+.js .rv{opacity:0;transform:translateY(34px);transition:opacity .9s ease var(--d,0ms),transform 1.1s cubic-bezier(.16,.84,.24,1) var(--d,0ms)}
+.js .rv.in{opacity:1;transform:none}
+
+/* what you can ask */
+.asks{margin:44px 0 0;padding:0;list-style:none;display:grid;gap:14px}
+.asks li{padding:20px 22px;border-radius:20px;background:linear-gradient(135deg,rgba(28,48,78,.55),rgba(12,22,38,.35));
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(160,200,240,.12)}
+.asks q{display:block;font:500 clamp(17px,1.6vw,21px)/1.35 var(--wide);letter-spacing:-.015em;color:#fff;quotes:"\201C" "\201D"}
+.asks p{margin:8px 0 0;color:#9FB2C9;font-size:15px}
+
+/* you stay in charge */
+.charge .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,.8fr);gap:64px;align-items:center}
+.levels{margin:40px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:1fr;gap:0;border-radius:0;overflow:visible;box-shadow:none;border-top:1px solid rgba(160,200,240,.16)}
+.levels li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:20px;padding:18px 0;border-bottom:1px solid rgba(160,200,240,.16);align-items:baseline}
+.levels h3{font-size:16px;color:#DDE8F5}.levels p{margin:0;color:#9FB2C9;font-size:15px}
+.levels .pick h3{color:#F4C430}
+.levels .pick h3::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#F4C430;margin-inline-start:9px;vertical-align:middle;box-shadow:0 0 12px #F4C430}
+.phone{justify-self:center;width:min(340px,100%);background:rgba(5,10,18,.3);border-radius:44px;padding:13px;
+  -webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);
+  box-shadow:0 50px 120px -40px rgba(0,0,0,.9),0 0 0 1px rgba(160,200,240,.16),0 0 80px -20px rgba(79,216,255,.35)}
+.screen{background:linear-gradient(180deg,rgba(17,32,54,.5),rgba(9,18,32,.62));min-height:500px}
+.levels .pick{background:transparent}
+
+/* every screen you own */
+.where .copy{max-width:600px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:40px}
+.duo h3{font-size:15px;color:#7FD9F5;font-weight:600;margin-bottom:6px;letter-spacing:0}
+.land .list{margin:10px 0 0;padding:0;list-style:none}
+.land .list li{display:flex;flex-direction:column;gap:2px;padding:12px 0;border-top:1px solid rgba(160,200,240,.14)}
+.land .list li span:first-child{color:#fff;font-weight:600}
+.land .list li span:last-child{color:#93A7C0;font-size:14px;text-align:start}
+
+/* prices: glass over the galaxy */
+.prices{display:block;text-align:center}
+.prices .wrap,.faqs .wrap{max-width:1120px}
+.prices h2,.prices .intro{margin-inline:auto}
+.bill{display:inline-flex;margin-top:30px;background:rgba(10,20,36,.6);border-radius:999px;padding:4px;box-shadow:inset 0 0 0 1px rgba(160,200,240,.18);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.bill label{color:#A9BACF;margin:0}
+#bill-m:checked~.bill label[for=bill-m],#bill-y:checked~.bill label[for=bill-y]{background:#EAF3FC;color:#0D1726}
+.tiers{gap:18px;align-items:stretch;text-align:start}
+.tier,.tier:first-child,.tier:last-child{border-radius:26px;min-height:0;color:#EAF3FC;
+  background:linear-gradient(160deg,rgba(30,52,84,.6),rgba(10,20,36,.5));-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
+  box-shadow:inset 0 0 0 1px rgba(160,200,240,.14),0 40px 80px -50px rgba(0,0,0,.8)}
+.tier.lead{min-height:0;transform:translateY(-14px);
+  background:linear-gradient(160deg,rgba(40,70,110,.75),rgba(13,26,46,.65));
+  box-shadow:inset 0 0 0 1px rgba(244,196,48,.55),0 0 90px -30px rgba(244,196,48,.45),0 50px 90px -50px rgba(0,0,0,.9)}
+.tier .price small,.tier .note,.tier.lead .note,.tier.lead .price small{color:#9FB2C9}
+.tier .btn[aria-disabled=true]{background:rgba(160,200,240,.14);color:#A9BACF}
+.btn.quiet{background:rgba(234,243,252,.1);color:#fff;box-shadow:inset 0 0 0 1px rgba(200,225,250,.3)}
+.pay-note{color:#8DA3BE;max-width:44em;margin:26px auto 0}
+
+/* questions */
+.faqs .wrap{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:56px;align-items:start}
+.faq details{border-top:1px solid rgba(160,200,240,.16);padding:22px 0}
+.faq details:last-child{border-bottom:1px solid rgba(160,200,240,.16)}
+.faq summary{color:#fff}.faq details p{color:#A9BACF}
+.faq summary::after{color:#4FD8FF}
+
+/* closing: the mark comes back, above the last line */
+.closing{text-align:center;align-items:flex-end;min-height:110vh;padding-bottom:16vh}
+.closing h2{margin-inline:auto;max-width:14ch}
+.closing p{color:#B4C4D8;margin:20px auto 32px;max-width:30em}
+
+footer{background:rgba(5,10,20,.85);border-top:1px solid rgba(160,200,240,.08)}
+
+@media (max-width:860px){
+  .scene{padding-block:110px 90px;min-height:auto}
+  .hero{min-height:100svh;align-items:flex-end;padding-bottom:110px}
+  .scene .copy,.charge .copy{position:relative}
+  .scene h1{font-size:clamp(40px,11.5vw,64px)}
+  .charge .wrap,.faqs .wrap{grid-template-columns:1fr;gap:44px}
+  .duo{grid-template-columns:1fr}
+  .levels li{grid-template-columns:1fr;gap:4px}
+  .tier.lead{transform:none}
+  .closing{min-height:90svh}
+  .cue{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js [data-split] .w>span,.js .rv{transform:none!important;opacity:1!important}
+  .cue i{animation:none}
+}

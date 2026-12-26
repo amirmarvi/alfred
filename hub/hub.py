@@ -221,62 +221,217 @@ def too_many_fails(addr: str) -> bool:
 
 # ---------- pages ----------
 CSS = """
-:root{--bg:#0b0d12;--line:#232835;--ink:#e9ecf2;--dim:#8b93a5;--sig:#f3c64b;--ok:#7fd1a8;--bad:#ff7b7b}
-*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Vazirmatn",sans-serif}
-body{min-height:100vh;background:radial-gradient(1200px 500px at 70% -10%,rgba(243,198,75,.07),transparent 60%),radial-gradient(900px 400px at -10% 110%,rgba(120,140,190,.08),transparent 60%),var(--bg)}
-a{color:var(--sig);text-decoration:none}a:hover{text-decoration:underline}
-.wrap{max-width:1040px;margin:0 auto;padding:28px 22px 64px}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:40px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:12px;font-family:Georgia,"Times New Roman",serif;font-size:22px;letter-spacing:.02em}
-.drop{width:28px;height:28px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:radial-gradient(circle at 35% 35%,#3a4152,#0d0f14 70%);box-shadow:0 0 18px rgba(243,198,75,.35),inset 0 0 0 1px #2c3240}
-nav{display:flex;gap:18px;align-items:center;color:var(--dim);font-size:14px;flex-wrap:wrap}nav form{margin:0}
-.hero h1{font-family:Georgia,"Times New Roman",serif;font-weight:400;font-size:clamp(30px,5vw,46px);line-height:1.15;margin:0 0 12px}
-.hero p{color:var(--dim);max-width:620px;margin:0 0 34px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
-.card{background:linear-gradient(180deg,#141821,#10131a);border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px}
-.card h2{margin:0;font-size:18px;font-weight:600}.meta{color:var(--dim);font-size:13px}
-.card p{margin:0;color:var(--dim);font-size:14px;flex:1}
-.btn{display:inline-flex;justify-content:center;align-items:center;gap:8px;border:0;border-radius:10px;padding:11px 16px;font:inherit;font-weight:600;cursor:pointer;background:var(--sig);color:#14110a;text-decoration:none}
-.btn:hover{filter:brightness(1.07);text-decoration:none}.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}.btn.small{padding:7px 11px;font-size:13px}.btn.danger{background:transparent;color:var(--bad);border:1px solid #4a2a2a}
-.btn[aria-disabled=true]{background:#1c2029;color:var(--dim);cursor:default;border:0}
-code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}.card p code{overflow-wrap:anywhere}
-section{margin-top:44px}section>h3{font-family:Georgia,serif;font-weight:400;font-size:24px;margin:0 0 14px}
+@font-face{font-family:"Vazirmatn";src:url(/fonts/vazirmatn-latin.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2212}
+@font-face{font-family:"Vazirmatn";src:url(/fonts/vazirmatn-arabic.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0600-06FF,U+0750-077F,U+0870-08FF,U+200C-200E,U+FB50-FDFF,U+FE70-FEFC}
+@font-face{font-family:"Unbounded";src:url(/fonts/unbounded-latin.woff2) format("woff2");font-weight:200 900;font-display:swap;unicode-range:U+0000-00FF,U+2000-206F}
+:root{--night:#0D1726;--night-2:#15233A;--paper:#E9EEF4;--sheet:#F7F9FB;--ink:#0D1726;--slate:#556274;--rule:#CBD4DF;
+  --amber:#F4C430;--amber-ink:#2A2104;--lens:#4FD8FF;--done:#2E9C6A;--bad:#C2413B;
+  --wide:"Unbounded","Vazirmatn",system-ui,sans-serif;--body:"Vazirmatn",system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 var(--body);min-height:100vh;display:flex;flex-direction:column}
+a{color:inherit;text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--lens);outline-offset:2px;border-radius:4px}
+.wrap{width:100%;max-width:1120px;margin-inline:auto;padding-inline:24px}
+main.wrap{flex:1;padding-block:36px 72px}
+/* header */
+.top{position:relative;z-index:2}
+.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:20px;padding-block:20px;flex-wrap:wrap}
+.top.on-night{background:var(--night);color:#fff}
+.brand{display:flex;align-items:center;gap:12px;font:600 19px/1 var(--wide);letter-spacing:-.01em;text-decoration:none}
+.mk{width:32px;height:32px;flex:none;border-radius:8px;box-shadow:0 4px 14px -6px rgba(13,23,38,.5)}
+nav{display:flex;align-items:center;gap:22px;font-size:15px;flex-wrap:wrap}
+nav a{text-decoration:none;opacity:.85}nav a:hover{opacity:1;text-decoration:underline}
+nav form{margin:0}nav .who{opacity:.6}
+/* buttons: amber means you're deciding something */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:999px;padding:12px 22px;font:600 16px/1.2 var(--body);
+  cursor:pointer;background:var(--amber);color:var(--amber-ink);text-decoration:none;transition:transform .12s ease,filter .12s ease}
+.btn:hover{filter:brightness(1.05);text-decoration:none}.btn:active{transform:translateY(1px)}
+.btn.ghost{background:transparent;color:inherit;box-shadow:inset 0 0 0 1.5px currentColor}
+.btn.quiet{background:var(--night);color:#fff}
+.btn.small{padding:8px 14px;font-size:14px}.btn.danger{background:transparent;color:var(--bad);box-shadow:inset 0 0 0 1.5px var(--bad)}
+.btn[aria-disabled=true]{background:var(--rule);color:var(--slate);cursor:default}
+.btn.block{width:100%}
+/* type */
+h1,h2,h3{font-family:var(--wide);font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:0}
+.meta{color:var(--slate);font-size:14px}
+p{margin:0 0 1em}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px}code{direction:ltr;unicode-bidi:isolate;overflow-wrap:anywhere}
+/* landing: hero */
+.hero{background:var(--night);color:#fff;overflow:hidden}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(300px,.85fr);gap:56px;align-items:center;padding-block:56px 88px}
+.hero h1{font-size:clamp(38px,6.2vw,76px);font-weight:700;line-height:1.02;letter-spacing:-.035em;max-width:11ch}
+.hero .lede{font-size:clamp(17px,1.6vw,20px);color:#B9C6D8;max-width:34em;margin:26px 0 34px}
+.hero .ctas{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.hero .fine{margin-top:18px;font-size:14px;color:#8496AE}
+/* the phone */
+.phone{justify-self:center;width:min(340px,100%);background:#060C16;border-radius:42px;padding:14px;box-shadow:0 40px 80px -30px rgba(0,0,0,.8),inset 0 0 0 1.5px #2A3A55}
+.screen{background:linear-gradient(180deg,#0F1D31,#0A1424);border-radius:30px;padding:18px 14px 16px;min-height:470px;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.45}
+.screen .bar{display:flex;align-items:center;gap:10px;padding:2px 4px 12px;border-bottom:1px solid #1F2E46;margin-bottom:4px}
+.screen .bar .mk{width:22px;height:22px;box-shadow:none;border-radius:0}.screen .bar b{font:600 14px var(--wide)}.screen .bar span{font-size:12px;color:#7FA8C4;margin-inline-start:auto}
+.msg{max-width:86%;padding:10px 13px;border-radius:18px;opacity:0;transform:translateY(6px);transition:opacity .35s ease,transform .35s ease}
+.msg.show{opacity:1;transform:none}
+.msg.you{align-self:flex-end;background:#25406A;color:#fff;border-end-end-radius:6px}
+.msg.alf{align-self:flex-start;background:#16263D;color:#DCE7F5;border-end-start-radius:6px}
+.ask{align-self:stretch;background:#1B2A40;border-radius:18px;padding:14px;border-inline-start:4px solid var(--amber)}
+.ask p{margin:0 0 12px;color:#fff}.ask .row{gap:8px}.ask .btn{padding:9px 16px;font-size:14px}
+.ask .btn.ghost{color:#C7D3E3}
+.msg.done{background:rgba(46,156,106,.18);color:#BFF0D6}
+/* landing: sections */
+.band{padding-block:88px}
+.band h2{font-size:clamp(28px,3.6vw,44px);max-width:18ch}
+.band .intro{color:var(--slate);max-width:38em;margin:18px 0 0;font-size:18px}
+.asks{margin-top:44px;display:grid;gap:0}
+.asks div{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:32px;padding-block:28px;border-top:1.5px solid var(--rule);align-items:baseline}
+.asks q{font:500 clamp(20px,2.3vw,28px)/1.3 var(--wide);letter-spacing:-.015em;quotes:"\\201C" "\\201D"}
+.asks p{margin:0;color:var(--slate)}
+.charge{background:var(--sheet)}
+.levels{margin-top:40px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-radius:20px;overflow:hidden;box-shadow:inset 0 0 0 1.5px var(--rule)}
+.levels div{padding:26px 24px}.levels div+div{border-inline-start:1.5px solid var(--rule)}
+.levels h3{font-size:18px;margin-bottom:8px}.levels p{margin:0;color:var(--slate);font-size:15px}
+.levels .pick{background:var(--night);color:#fff}.levels .pick p{color:#B9C6D8}
+.levels .pick h3::after{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);margin-inline-start:10px;vertical-align:middle}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px;align-items:start}
+.list{list-style:none;padding:0;margin:28px 0 0}
+.list li{display:flex;justify-content:space-between;gap:16px;padding:14px 0;border-top:1.5px solid var(--rule)}
+.list li span:last-child{color:var(--slate);text-align:end}
+/* pricing */
+.prices-band{background:var(--sheet)}.prices-band .bill{background:var(--paper)}.prices-band .tier{background:var(--paper)}.prices-band .tier.lead{background:var(--night)}
+.bill{display:inline-flex;margin-top:28px;background:var(--sheet);border-radius:999px;padding:4px;box-shadow:inset 0 0 0 1.5px var(--rule)}
+#bill-m,#bill-y{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0;pointer-events:none}
+.bill label{padding:8px 18px;border-radius:999px;cursor:pointer;font-size:15px;color:var(--slate)}
+#bill-m:checked~.bill label[for=bill-m],#bill-y:checked~.bill label[for=bill-y]{background:var(--night);color:#fff}
+#bill-m:focus-visible~.bill label[for=bill-m],#bill-y:focus-visible~.bill label[for=bill-y]{outline:3px solid var(--lens)}
+.tiers{margin-top:40px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}
+.tier{background:var(--sheet);padding:30px 28px;display:flex;flex-direction:column;gap:6px;min-height:430px;box-shadow:inset 0 0 0 1.5px var(--rule)}
+.tier:first-child{border-start-start-radius:22px;border-end-start-radius:22px}.tier:last-child{border-start-end-radius:22px;border-end-end-radius:22px}
+.tier.lead{background:var(--night);color:#fff;border-radius:22px;min-height:480px;box-shadow:0 30px 60px -30px rgba(13,23,38,.6);position:relative;z-index:1}
+.tier h3{font-size:20px}.tier .price{font:700 44px/1 var(--wide);letter-spacing:-.03em;margin:18px 0 2px;display:flex;align-items:baseline;gap:8px}
+.tier .price small{font:500 15px var(--body);letter-spacing:0;color:var(--slate)}.tier.lead .price small{color:#9FB0C6}
+.tier .note{font-size:14px;color:var(--slate);min-height:1.5em}.tier.lead .note{color:#9FB0C6}
+.tier ul{list-style:none;padding:0;margin:20px 0 26px;display:grid;gap:10px;flex:1;font-size:15px}
+.tier li{padding-inline-start:22px;position:relative}
+.tier li::before{content:"";position:absolute;inset-inline-start:0;top:.62em;width:10px;height:2px;background:currentColor;opacity:.55}
+.tier .y{display:none}#bill-y:checked~.tiers .y{display:inline}#bill-y:checked~.tiers .m{display:none}
+.tier form{margin:0}
+.pay-note{margin-top:22px;color:var(--slate);font-size:15px}
+/* faq */
+.faq details{border-top:1.5px solid var(--rule);padding:20px 0}
+.faq details:last-child{border-bottom:1.5px solid var(--rule)}
+.faq summary{cursor:pointer;font:500 19px/1.35 var(--wide);letter-spacing:-.01em;list-style:none;display:flex;justify-content:space-between;gap:16px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";font-weight:400;transition:transform .2s ease}.faq details[open] summary::after{transform:rotate(45deg)}
+.faq details p{margin:12px 0 0;color:var(--slate);max-width:40em}
+.closing{background:var(--night);color:#fff;text-align:center}
+.closing h2{margin-inline:auto;max-width:16ch}.closing p{color:#B9C6D8;margin:16px auto 30px;max-width:30em}
+/* app pages */
+.panel{background:var(--sheet);border-radius:22px;padding:28px;box-shadow:inset 0 0 0 1.5px var(--rule)}
+main .panel+.panel,main .panel+section,main section+section{margin-top:28px}
+.panel h2{font-size:22px}
+.dash-head{display:flex;justify-content:space-between;align-items:end;gap:20px;flex-wrap:wrap;margin-bottom:28px}
+.dash-head h1{font-size:clamp(28px,3.4vw,40px)}
+.plan-now{display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap}
+.meter{min-width:240px;flex:1;max-width:420px}.meter .track{height:8px;border-radius:99px;background:var(--rule);overflow:hidden;margin-top:8px}
+.meter .fill{height:100%;background:var(--night);border-radius:99px}
+.offers{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:22px}
+.offer{border-radius:18px;padding:22px;background:var(--paper);display:flex;flex-direction:column;gap:6px}
+.offer.lead{background:var(--night);color:#fff}.offer.lead .meta{color:#9FB0C6}
+.offer h3{font-size:18px}.offer select{margin:12px 0;width:100%}
+.offer .row{margin-top:auto}
+.platforms{margin:0;padding:0;list-style:none}
+.platforms li{display:grid;grid-template-columns:140px minmax(0,1fr) auto;gap:24px;align-items:center;padding:22px 0;border-top:1.5px solid var(--rule)}
+.platforms li:first-child{border-top:0}.platforms h3{font-size:18px}.platforms p{margin:0;color:var(--slate);font-size:15px}
+section>h3{font-size:22px;margin:0 0 14px}
+.card{background:var(--sheet);border-radius:22px;padding:28px;box-shadow:inset 0 0 0 1.5px var(--rule);display:flex;flex-direction:column;gap:10px}
+.card h2{font-size:22px}.card p{color:var(--slate)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
 .keybox{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.keybox input{flex:1;min-width:240px}
-.plan{margin-bottom:22px}.offers{gap:14px;margin-top:10px}.offer{flex:1;min-width:230px;border:1px solid var(--line);border-radius:12px;padding:14px}.offer h3{margin:0 0 4px}.offer select{width:auto;margin:8px 8px 0 0;background:#0e1016;border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:8px}.qr{display:flex;justify-content:center;margin:12px 0}.qr svg{width:190px;height:190px}
-input{background:#0e1016;border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:10px 12px;font:inherit;width:100%}
-input:focus{outline:2px solid rgba(243,198,75,.5);outline-offset:1px}
-label{display:block;font-size:13px;color:var(--dim);margin:12px 0 6px}
-.login{max-width:380px;margin:9vh auto 0}.login .card{padding:30px}
-.flash{border-radius:10px;padding:10px 14px;margin:0 0 18px;font-size:14px;background:#14201a;border:1px solid #2b4a3a;color:var(--ok)}.flash.err{background:#2a1416;border-color:#4a2a2a;color:var(--bad)}
-table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}th{color:var(--dim);font-weight:500}
+input,select{background:#fff;border:1.5px solid var(--rule);color:var(--ink);border-radius:12px;padding:11px 13px;font:inherit;font-size:16px;width:100%}
+input:focus,select:focus{outline:none;border-color:var(--night);box-shadow:0 0 0 3px rgba(79,216,255,.35)}
+label{display:block;font-size:14px;color:var(--slate);margin:14px 0 6px}
+.login{max-width:430px;margin:5vh auto 0}.login .card{padding:34px}.login h2{font-size:26px;margin-bottom:8px}
+.flash{border-radius:14px;padding:12px 16px;margin:0 0 22px;font-size:15px;background:#DDF3E8;color:#185C3E}.flash.err{background:#F8E1DF;color:#8C2620}
+table{width:100%;border-collapse:collapse;font-size:15px}th,td{padding:12px 8px;border-bottom:1.5px solid var(--rule);text-align:start;vertical-align:middle}th{color:var(--slate);font-weight:500}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row form{margin:0}
-.pill{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}.pill.sig{color:var(--sig);border-color:#5a4a1c}
-footer{margin-top:56px;color:var(--dim);font-size:13px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.langs a{color:var(--dim)}.langs a[aria-current]{color:var(--ink)}
-.alt{text-align:center;margin-top:14px;font-size:14px}.sep{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:13px;margin:16px 0}.sep:before,.sep:after{content:"";flex:1;border-top:1px solid var(--line)}
+.pill{font-size:12px;padding:2px 9px;border-radius:99px;box-shadow:inset 0 0 0 1px var(--rule);color:var(--slate)}.pill.sig{background:var(--amber);color:var(--amber-ink);box-shadow:none}
+.qr{display:flex;justify-content:center;margin:12px 0}.qr svg{width:200px;height:200px}
+.alt{text-align:center;margin-top:16px;font-size:15px}.sep{display:flex;align-items:center;gap:10px;color:var(--slate);font-size:14px;margin:18px 0}.sep:before,.sep:after{content:"";flex:1;border-top:1.5px solid var(--rule)}
 .hp{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);opacity:0;pointer-events:none}
-input[type=email],input[type=password],input.mono,#u{direction:ltr}code{direction:ltr;unicode-bidi:isolate}
+input[type=email],input[type=password],input.mono,#u{direction:ltr}
+/* footer */
+footer{background:var(--night);color:#8496AE;font-size:14px}
+footer .wrap{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding-block:28px}
+footer .brand{color:#fff;font-size:16px}footer .brand .mk{width:26px;height:26px}
+.langs{display:flex;gap:14px}.langs a{text-decoration:none}.langs a[aria-current]{color:#fff}
+@media (max-width:860px){
+  .hero .wrap,.split{grid-template-columns:1fr;gap:44px}.hero .wrap{padding-block:28px 64px}
+  .asks div{grid-template-columns:1fr;gap:8px}
+  .levels{grid-template-columns:1fr}.levels div+div{border-inline-start:0;border-top:1.5px solid var(--rule)}
+  .tiers{grid-template-columns:1fr;gap:14px}.tier,.tier.lead{border-radius:22px;min-height:0}
+  .platforms li{grid-template-columns:1fr;gap:10px}
+  .band{padding-block:64px}nav{gap:14px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.msg{opacity:1;transform:none}}
 """
 
-ICON = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' "
-        "fill='%230b0d12' stroke='%23f3c64b' stroke-width='2'/%3E%3C/svg%3E")
+ICON = "/brand/icon.svg"
 
 
-def page(title: str, body: str, user=None, flash: str = "", err: bool = False) -> HTMLResponse:
-    nav = ""
+def page(title: str, body: str, user=None, flash: str = "", err: bool = False, full: bool = False, index: bool = False,
+         head: str = "") -> HTMLResponse:
+    """full: the body brings its own full-width bands (the landing page). index: let search engines list it.
+    head: more for <head>, after the site's CSS (the landing page's own styles)."""
     if user:
         admin = '<a href="/admin">Admin</a>' if user["admin"] else ""
-        nav = (f'<nav><span>{html.escape(user["username"])}</span><a href="/">{t("Downloads")}</a><a href="/account">{t("Account")}</a>{admin}'
+        nav = (f'<nav><span class="who">{html.escape(user["username"])}</span><a href="/">{t("Downloads")}</a><a href="/account">{t("Account")}</a>{admin}'
                f'<form method="post" action="/logout"><button class="btn ghost small">{t("Sign out")}</button></form></nav>')
+    else:
+        start = (f'<a class="btn small" href="/signup">{t("Start free")}</a>' if SIGNUP in ("open", "approve") else "")
+        nav = f'<nav><a href="/#prices">{t("Prices")}</a><a href="/login">{t("Sign in")}</a>{start}</nav>'
     lang = i18n.current.get()
-    langs = " · ".join(f'<a href="?lang={k}"{" aria-current=true" if k == lang else ""}>{v}</a>' for k, v in i18n.LANGS.items())
+    langs = "".join(f'<a href="?lang={k}"{" aria-current=true" if k == lang else ""}>{v}</a>' for k, v in i18n.LANGS.items())
     foot = {"open": t("Anyone can sign up."), "approve": t("New accounts are approved by an admin."),
             "off": t("Alfred is shared by invitation.")}[SIGNUP if SIGNUP in ("open", "approve") else "off"]
     note = f'<div class="flash{" err" if err else ""}" role="status">{html.escape(flash)}</div>' if flash else ""
+    brand = '<a class="brand" href="/"><img class="mk" src="/brand/icon.svg" alt="" width="32" height="32">Alfred</a>'
+    inner = (f'{f"<div class=wrap style=padding-top:20px>{note}</div>" if note else ""}{body}' if full
+             else f'<main class="wrap">{note}{body}</main>')
+    robots = "" if index else '<meta name="robots" content="noindex">'
+    desc = html.escape(t("Alfred is a butler that lives on your computer. Ask from your phone; it does the work on your own machine and asks before it changes anything."))
     doc = f"""<!DOCTYPE html><html lang="{lang}" dir="{i18n.direction(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>{html.escape(title)}</title><link rel="icon" href="{ICON}"><style>{CSS}</style></head>
-<body><div class="wrap"><header><div class="brand"><div class="drop"></div>Alfred</div>{nav}</header>{note}{body}
-<footer>{foot} <span class="langs">{langs}</span></footer></div></body></html>"""
+{robots}<meta name="description" content="{desc}"><meta name="theme-color" content="#0D1726"><title>{html.escape(title)}</title><link rel="icon" href="{ICON}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">{share(title, desc) if index else ""}
+<link rel="preload" href="/fonts/unbounded-latin.woff2" as="font" type="font/woff2" crossorigin><style>{CSS}</style>{head}</head>
+<body><header class="top{" on-night" if full else ""}"><div class="wrap">{brand}{nav}</div></header>{inner}
+<footer><div class="wrap">{brand}<span>{foot}</span><span class="langs">{langs}</span></div></footer></body></html>"""
     return HTMLResponse(doc, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin"})
+
+
+def share(title: str, desc: str) -> str:
+    """What a link to the site shows when pasted into Telegram, WhatsApp, X and the like."""
+    img = f"{SITE}/brand/og.png"
+    return (f'<meta property="og:type" content="website"><meta property="og:url" content="{SITE}/"><meta property="og:title" content="{html.escape(title)}">'
+            f'<meta property="og:description" content="{desc}"><meta property="og:image" content="{img}"><meta property="og:image:width" content="1200">'
+            f'<meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{img}">')
+
+
+BRAND_TYPES = {".svg": "image/svg+xml", ".png": "image/png"}
+
+
+@app.get("/brand/{name}")
+async def brand_file(name: str):
+    path = Path(__file__).with_name("static") / "brand" / name
+    if not re.fullmatch(r"[a-z0-9-]+\.(svg|png)", name) or not path.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(path, media_type=BRAND_TYPES[path.suffix], headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/fonts/{name}")
+async def font(name: str):
+    path = Path(__file__).with_name("static") / "fonts" / name
+    if not re.fullmatch(r"[a-z-]+\.woff2", name) or not path.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(path, media_type="font/woff2", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 def back(path: str, ok: str = "", e: str = "") -> RedirectResponse:
@@ -340,7 +495,7 @@ async def login_page(request: Request, e: str = "", ok: str = ""):
         return RedirectResponse("/", 303)
     signup = f'<p class="alt">{t("New here?")} <a href="/signup">{t("Create an account")}</a></p>' if SIGNUP in ("open", "approve") else ""
     forgot = f'<a href="/forgot">{t("Forgot your password?")}</a>' if SMTP["host"] else ""
-    inner = f"""<h2 style="font-family:Georgia,serif;font-weight:400;font-size:26px">{t("Good evening.")}</h2>
+    inner = f"""<h2>{t("Good evening.")}</h2>
 <p>{t("Sign in to download Alfred and manage your plan.")}</p>
 <form method="post" action="/login"><label for="u">{t("Username or email")}</label><input id="u" name="username" autocomplete="username" required autofocus>
 <label for="p">{t("Password")}</label><input id="p" name="password" type="password" autocomplete="current-password" required>
@@ -627,30 +782,153 @@ KEY_NOTE = ("Installed Alfreds use this key to fetch updates and to use Alfred's
             "<b>Set up updates</b> and paste it. Keep it to yourself.")
 
 
+# ---------- the public page: what Alfred is and what it costs ----------
+def tier_list(key: str) -> list[str]:
+    p = billing.PLANS[key]
+    items = [t("{n} brain requests a day", n=p["daily"])]
+    if key == "free":
+        items += [t("Apps for Linux, Windows, Android and iPhone"), t("Use your own Claude, ChatGPT or API key too"),
+                  t("Approvals on your phone at home or on your VPN")]
+        if p.get("relay"):
+            items.append(t("Reach your computer from anywhere"))
+    else:
+        items += [t("Reach your computer from anywhere, no VPN"), t("Up to {n} computers", n=MAX_COMPUTERS), t("Everything in Free")]
+    return items
+
+
+def pricing(u=None) -> str:
+    """The three plans side by side, monthly or yearly. Signed out: start here. Signed in: pay from here."""
+    cols = []
+    for key in ("free", *billing.SOLD):
+        p, lead = billing.PLANS[key], key == "pro"
+        if key == "free":
+            price = '<div class="price">0<small>USDT</small></div>'
+            note = t("Free for as long as you like")
+            act = (f'<a class="btn {"quiet" if not lead else ""} block" href="/signup">{t("Start free")}</a>' if not u
+                   else f'<span class="btn block" aria-disabled="true">{t("Included")}</span>')
+        else:
+            price = (f'<div class="price"><span class="m">{p["usd"]}</span><span class="y">{billing.price(key, 12)}</span>'
+                     f'<small><span class="m">{t("USDT a month")}</span><span class="y">{t("USDT a year")}</span></small></div>')
+            note = f'<span class="m">{t("Or 3 months for {n} USDT", n=billing.price(key, 3))}</span><span class="y">{t("Two months free")}</span>'
+            label = t("Get {plan}", plan=t(p["label"]))
+            act = (f'<a class="btn{"" if lead else " quiet"} block" href="/signup">{label}</a>' if not u else
+                   f'<form method="post" action="/billing/{"checkout" if billing.ADDRESS else "manual"}"><input type="hidden" name="plan" value="{key}">'
+                   f'<input type="hidden" name="months" value="1" class="m-months"><button class="btn{"" if lead else " quiet"} block">{label}</button></form>')
+        items = "".join(f"<li>{x}</li>" for x in tier_list(key))
+        cols.append(f'<div class="tier{" lead" if lead else ""}"><h3>{t(p["label"])}</h3>{price}<div class="note">{note}</div><ul>{items}</ul>{act}</div>')
+    pay = t("Pay with USDT on TRON, or ask us for another way such as a bank transfer. Plans don't renew by themselves: when your time is up you're back on Free.")
+    return (f'<input type="radio" name="bill" id="bill-m" checked><input type="radio" name="bill" id="bill-y">'
+            f'<div class="bill" role="radiogroup" aria-label="{t("Billing period")}"><label for="bill-m">{t("Monthly")}</label><label for="bill-y">{t("Yearly")}</label></div>'
+            f'<div class="tiers">{"".join(cols)}</div><p class="pay-note">{pay}</p>')
+
+
+LAND_CSS = (Path(__file__).with_name("static") / "land" / "land.css").read_text()
+LAND_TYPES = {".js": "application/javascript", ".css": "text/css"}
+
+
+@app.get("/land/{name}")
+async def land_file(name: str):
+    path = Path(__file__).with_name("static") / "land" / name
+    if not re.fullmatch(r"[a-z0-9-]+\.(js|css)", name) or not path.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(path, media_type=LAND_TYPES[path.suffix], headers={"Cache-Control": "public, max-age=3600"})
+
+
+def landing() -> HTMLResponse:
+    """One night sky (static/land/land.js) with the page floating over it. Each scene's data-form picks the
+    shape the motes of light gather into: 0 Alfred's mark, 1 a conversation, 2 the amber yes, 3 your
+    screens, 4 a galaxy. data-x/y/s/dim place it on wide screens, data-my/mdim on phones."""
+    signup = SIGNUP in ("open", "approve")
+    start = (f'<a class="btn" href="/signup">{t("Start free")}</a>' if signup else f'<a class="btn" href="/login">{t("Sign in")}</a>')
+    hero = f"""<section class="scene hero" data-form="0" data-x="1.22" data-y=".04" data-s=".6" data-my=".62" data-mdim=".8"><div class="wrap"><div class="copy">
+<h1 data-split>{t("A butler that lives on your computer.")}</h1>
+<p class="lede rv" style="--d:350ms">{t("Ask from your phone. Alfred checks the servers, finds the file, writes the report and reminds you at five, on your own machine, and asks before it changes anything.")}</p>
+<div class="ctas rv" style="--d:500ms">{start}<a class="btn ghost" href="#prices">{t("See prices")}</a></div>
+<p class="fine rv" style="--d:600ms">{t("Free to start. No card needed.")}</p></div></div>
+<a class="cue" href="#ask"><span>{t("Scroll to see how it works")}</span><i></i></a></section>"""
+    asks = [("Make a PDF of this week's commits for the team.", "A tidy two-page summary, sent to your phone."),
+            ("Remind me at 5 to call the bank.", "At five, your phone and your computer both ring."),
+            ("Why is the site slow today?", "It checks the server, the database and the logs, then tells you what it found and what would fix it."),
+            ("Find the contract I signed in March.", "It searches your files and sends you the one you mean.")]
+    asks_html = "".join(f'<li class="rv" style="--d:{i * 90}ms"><q>{t(a)}</q><p>{t(b)}</p></li>' for i, (a, b) in enumerate(asks))
+    what = f"""<section class="scene flip" id="ask" data-form="1" data-x="-1.1" data-y=".02" data-s=".6"><div class="wrap"><div class="copy">
+<h2 data-split>{t("Say it the way you'd say it to a person.")}</h2>
+<p class="intro rv">{t("Alfred understands plain requests in English, Persian, Arabic and Turkish, and works with what's on your computer: files, terminals, servers, your calendar of reminders.")}</p>
+<ul class="asks">{asks_html}</ul></div></div></section>"""
+    phone = f"""<div class="phone rv" aria-label="{t("An example conversation with Alfred")}"><div class="screen" id="demo">
+<div class="bar"><img class="mk" src="/brand/mark.svg" alt="" width="22" height="22"><b>Alfred</b><span>{t("on your computer")}</span></div>
+<div class="msg you" data-step>{t("Is anything wrong with the servers?")}</div>
+<div class="msg alf" data-step>{t("payments-api keeps restarting: it runs out of memory. Giving it 1 GB fixes it.")}</div>
+<div class="ask msg" data-step><p>{t("Raise payments-api to 1 GB and restart it?")}</p><div class="row">
+<button class="btn" type="button" data-answer="yes">{t("Approve")}</button><button class="btn ghost" type="button" data-answer="no">{t("Not now")}</button></div></div>
+<div class="msg alf done" id="demo-yes" hidden>{t("Done. All 3 copies are running, no restarts since.")}</div>
+<div class="msg alf" id="demo-no" hidden>{t("Left as it is. I'll keep an eye on it and tell you if it gets worse.")}</div>
+</div></div>"""
+    levels = [("Watch only", "Alfred can look at anything but changes nothing."),
+              ("Ask first", "It does the reading on its own and asks you before every change."),
+              ("Trusted", "Routine work runs without asking; anything risky still waits for you.")]
+    lv = "".join(f'<li class="rv{" pick" if i == 1 else ""}" style="--d:{i * 90}ms"><h3>{t(a)}</h3><p>{t(b)}</p></li>' for i, (a, b) in enumerate(levels))
+    charge = f"""<section class="scene charge" data-form="2" data-x="1.2" data-y=".04" data-s=".66" data-dim=".95" data-my=".2" data-mdim=".38"><div class="wrap"><div class="copy">
+<h2 data-split>{t("You stay in charge.")}</h2>
+<p class="intro rv">{t("When Alfred wants to change something, your phone shows exactly what and waits for your answer. Pick how careful it should be; most people start with Ask first.")}</p>
+<ul class="levels">{lv}</ul></div>{phone}</div></section>"""
+    plats = [f'<li><span>{p["name"]}</span><span>{t("Ready to download") if latest(key) else t("Coming soon")}</span></li>' for key, p in PLATFORMS.items()]
+    plats.append(f'<li><span>iPhone</span><span>{t("Home Screen app, set up from your computer")}</span></li>')
+    brains = [("Alfred's own brain", "Included with every plan"), ("Your Claude account", "Pro or Max"),
+              ("Your ChatGPT account", "Through Codex"), ("Any API key", "Anthropic, OpenAI, DeepSeek, OpenRouter")]
+    br = "".join(f"<li><span>{t(a)}</span><span>{t(b)}</span></li>" for a, b in brains)
+    where = f"""<section class="scene flip where" data-form="3" data-x="-1.3" data-y=".02" data-s=".54"><div class="wrap"><div class="copy">
+<h2 data-split>{t("On every screen you own.")}</h2>
+<p class="intro rv">{t("Install it on your computer once. It keeps itself up to date, and your phone pairs with a code.")}</p>
+<div class="duo"><div class="rv"><h3>{t("Apps")}</h3><ul class="list">{"".join(plats)}</ul></div>
+<div class="rv" style="--d:120ms"><h3>{t("Comes with a brain. Or bring yours.")}</h3><ul class="list">{br}</ul></div></div></div></div></section>"""
+    prices = f"""<section class="scene prices" id="prices" data-form="4" data-s="1" data-dim=".5" data-my="0" data-mdim=".35"><div class="wrap">
+<h2 data-split>{t("Simple prices.")}</h2>
+<p class="intro rv">{t("Start free. Upgrade when you want more each day, or to reach your computer from anywhere.")}</p><div class="rv">{pricing()}</div></div></section>"""
+    faqs = [("Where does Alfred run?", "On your own computer. Your phone is a remote control for it, so your files and servers stay where they are."),
+            ("Who sees my messages?", "With Alfred's own brain, your messages pass through our server to the model and aren't kept. With your own Claude, ChatGPT or API key, they go straight to that service."),
+            ("Can it break something?", "Not without you. Before any change it shows you exactly what it will do and waits for your approval, unless you've chosen to trust it with routine work."),
+            ("How do I pay?", "With USDT on the TRON network, confirmed in about a minute. Prefer a bank transfer or another way? Ask from your account page and we'll arrange it."),
+            ("What happens when my plan ends?", "Nothing renews by itself. You're back on Free, with everything still working at the free daily allowance.")]
+    fq = "".join(f'<details class="rv" style="--d:{i * 70}ms"><summary>{t(q)}</summary><p>{t(a)}</p></details>' for i, (q, a) in enumerate(faqs))
+    faq = f"""<section class="scene faqs" data-form="4" data-x=".9" data-s="1.15" data-dim=".4" data-my="0" data-mdim=".3"><div class="wrap">
+<h2 data-split>{t("Questions people ask.")}</h2><div class="faq">{fq}</div></div></section>"""
+    closing = f"""<section class="scene closing" data-form="0" data-y=".64" data-s=".42" data-my=".5" data-mdim=".95"><div class="wrap">
+<h2 data-split>{t("Let Alfred take the next one.")}</h2>
+<p class="rv">{t("Sign up in a minute, install it on your computer, pair your phone.")}</p><div class="rv" style="--d:150ms">{start}</div></div></section>"""
+    sky = '<canvas id="sky" aria-hidden="true"></canvas><div class="scroll-line" aria-hidden="true"></div>'
+    body = f'{sky}<div class="land">{hero}{what}{charge}{where}{prices}{faq}{closing}</div><script src="/land/land.js" defer></script>'
+    head = f"<script>document.documentElement.classList.add('js')</script><style>{LAND_CSS}</style>"
+    return page(t("Alfred: a butler that lives on your computer"), body, full=True, index=True, head=head)
+
+
 @app.get("/")
 async def home(request: Request):
-    u = need_user(request)
-    cards = []
+    u = session_user(request)
+    if not u:
+        return landing()
+    rows = []
     for key, p in PLATFORMS.items():
         r = latest(key)
         req, steps = (t(x) for x in HOW[key])
         if r:
             steps = steps.replace("FILE", html.escape(r["file"]))
             btn = f'<a class="btn" href="/download/{key}">{t("Download for {name}", name=p["name"])}</a>'
-            meta = f'{t("Version")} {html.escape(r["version"])} · {fmt_size(r["size"])} · {fmt_day(r["created"])}'
+            meta = f'{t("Version")} {html.escape(r["version"])}, {fmt_size(r["size"])}'
         else:
             btn = f'<span class="btn" aria-disabled="true">{t("Coming soon")}</span>'
             meta = t("Not published yet")
-        cards.append(f'<div class="card"><h2>{p["name"]}</h2><div class="meta">{meta}</div><p>{req} {steps}</p>{btn}</div>')
-    cards.append(f'<div class="card"><h2>iPhone</h2><div class="meta">{t("Home Screen app")}</div><p>{t(IPHONE)}</p>'
-                 f'<span class="btn" aria-disabled="true">{t("Set up from your computer")}</span></div>')
+        rows.append(f'<li><div><h3>{p["name"]}</h3><div class="meta">{meta}</div></div><p>{req} {steps}</p>{btn}</li>')
+    rows.append(f'<li><div><h3>iPhone</h3><div class="meta">{t("Home Screen app")}</div></div><p>{t(IPHONE)}</p>'
+                f'<span class="btn" aria-disabled="true">{t("Set up from your computer")}</span></li>')
     copied, copy = t("Copied"), t("Copy")
-    body = (f'{plan_section(u)}<div class="hero"><h1>{t("Your butler,<br>on every screen you own.")}</h1><p>{t(INTRO)}</p></div>'
-            f'<div class="grid">{"".join(cards)}</div>'
-            f'<section><h3>{t("Your key")}</h3><div class="card"><p>{t(KEY_NOTE)}</p>'
+    body = (f'<div class="dash-head"><h1>{t("Hello, {name}.", name=html.escape(u["username"]))}</h1><p class="meta" style="margin:0;max-width:34em">{t(INTRO)}</p></div>'
+            f'{plan_section(u)}'
+            f'<section class="panel"><h2 style="margin-bottom:6px">{t("Install Alfred")}</h2><ul class="platforms">{"".join(rows)}</ul></section>'
+            f'<section class="panel"><h2 style="margin-bottom:10px">{t("Your key")}</h2><p class="meta">{t(KEY_NOTE)}</p>'
             f'<div class="keybox"><input class="mono" id="k" value="{html.escape(u["ukey"])}" readonly onclick="this.select()" aria-label="{t("Your key")}">'
             f'<button class="btn small" type="button" onclick="navigator.clipboard.writeText(document.getElementById(\'k\').value);'
-            f'this.textContent=\'{copied}\'">{copy}</button></div></div></section>')
+            f'this.textContent=\'{copied}\'">{copy}</button></div></section>')
     return page("Alfred", body, u)
 
 
@@ -659,12 +937,15 @@ def plan_section(u) -> str:
     info = billing.PLANS[plan]
     r = used_today(u["id"])
     allow = allowance(u)
+    used = r["requests"] if r else 0
     until = " " + t("until {day}", day=fmt_day(u["plan_until"])) if plan in billing.SOLD else ""
-    today_line = t("Today: {used} of {limit} brain requests", used=r["requests"] if r else 0, limit=allow)
-    head = (f'<div class="card plan"><div class="row" style="justify-content:space-between;align-items:baseline">'
-            f'<h2>{t("Your plan: {plan}", plan=t(info["label"]))}{until}</h2><span class="meta">{today_line}</span></div>')
+    today_line = t("Today: {used} of {limit} brain requests", used=used, limit=allow)
+    pct = min(100, round(100 * used / allow)) if allow else 0
+    head = (f'<section class="panel"><div class="plan-now"><h2>{t("Your plan: {plan}", plan=t(info["label"]))}{until}</h2>'
+            f'<div class="meter"><span class="meta">{today_line}</span><div class="track" role="progressbar" aria-valuenow="{used}" aria-valuemin="0" '
+            f'aria-valuemax="{allow}" aria-label="{today_line}"><div class="fill" style="width:{pct}%"></div></div></div></div>')
     if plan == "office":
-        return head + "<p>" + t("Your Alfred uses the office model. Nothing to pay.") + "</p></div>"
+        return head + "<p class=meta style='margin:14px 0 0'>" + t("Your Alfred uses the office model. Nothing to pay.") + "</p></section>"
     usdt_on = bool(billing.ADDRESS)
     offers = []
     for key in billing.SOLD:
@@ -674,13 +955,14 @@ def plan_section(u) -> str:
         verb = t("Extend {plan}", plan=t(p["label"])) if key == plan else t("Get {plan}", plan=t(p["label"]))
         buttons = ((f'<button class="btn small" formaction="/billing/checkout">{verb}: {t("pay with USDT")}</button> ' if usdt_on else "")
                    + f'<button class="btn small{" ghost" if usdt_on else ""}" formaction="/billing/manual">{t("Ask to pay another way") if usdt_on else verb}</button>')
-        offers.append(f'<form method="post" action="/billing/manual" class="offer"><h3>{t(p["label"])}: {t("{usd} USDT a month", usd=p["usd"])}</h3>'
-                      f'<p class="meta">{t("{n} brain requests a day", n=p["daily"])}</p><input type="hidden" name="plan" value="{key}">'
-                      f'<select name="months" aria-label="{t("How long")}">{terms}</select> <div class="row">{buttons}</div></form>')
+        perks = "".join(f"<li>{x}</li>" for x in tier_list(key)[:2])
+        offers.append(f'<form method="post" action="/billing/manual" class="offer{" lead" if key == "pro" else ""}"><h3>{t(p["label"])}: {t("{usd} USDT a month", usd=p["usd"])}</h3>'
+                      f'<ul class="meta" style="margin:6px 0 0;padding-inline-start:18px">{perks}</ul><input type="hidden" name="plan" value="{key}">'
+                      f'<select name="months" aria-label="{t("How long")}">{terms}</select><div class="row">{buttons}</div></form>')
     ways = ([t("Pay with USDT on TRON (TRC20). Your plan starts as soon as the payment is confirmed, about a minute.")] if usdt_on else []) + \
            [t(MANUAL_NOTE)]
-    contact = f'<p class="meta">{t("Or reach us directly: {contact}", contact=html.escape(PAY_CONTACT))}</p>' if PAY_CONTACT else ""
-    return head + f'<p class="meta">{" ".join(ways)}</p><div class="row offers">{"".join(offers)}</div>{contact}</div>'
+    contact = f'<p class="meta" style="margin:14px 0 0">{t("Or reach us directly: {contact}", contact=html.escape(PAY_CONTACT))}</p>' if PAY_CONTACT else ""
+    return head + f'<div class="offers">{"".join(offers)}</div><p class="meta" style="margin:16px 0 0">{" ".join(ways)}</p>{contact}</section>'
 
 
 MANUAL_NOTE = ("Prefer another way to pay, like a bank transfer? Ask, and we'll write to you to arrange it; "
