@@ -468,7 +468,11 @@ input.addEventListener("input", () => { input.style.height = "auto"; input.style
 // when the keyboard opens the page gets shorter: keep the latest words in view
 let lastH = innerHeight;
 addEventListener("resize", () => { if (innerHeight < lastH && document.activeElement === input) log.scrollTop = log.scrollHeight; lastH = innerHeight; });
-input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
+// On a phone (the Android app, or a touch screen without a mouse) Enter is a new line and the send
+// button sends; on a computer Enter sends and Shift+Enter is a new line.
+const enterIsNewline = !!native || (matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches);
+if (enterIsNewline) input.setAttribute("enterkeyhint", "enter");
+input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !enterIsNewline) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("composer").onsubmit = (e) => { e.preventDefault(); sayText(input.value); input.value = ""; input.style.height = "auto"; };
 $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
 
