@@ -49,7 +49,8 @@ final class Updates {
     // While downloading: bytes so far, the whole size, and which try this is (1..TRIES).
     static volatile long done = 0, total = 0;
     static volatile int attempt = 0;
-    private static final int TRIES = 5;
+    static volatile int tries = 5;
+    static volatile String via = "";
     private static final int STALL_MS = 20000;  // no bytes for this long: drop the connection and resume
 
     private Updates() {}
@@ -97,7 +98,7 @@ final class Updates {
             return new JSONObject().put("enabled", true).put("needs_key", true).put("has_key", !key(c).isEmpty())
                     .put("current", current(c)).put("available", m == null ? JSONObject.NULL : m.optString("version"))
                     .put("state", state).put("error", error)
-                    .put("done", done).put("total", total).put("attempt", attempt).put("tries", TRIES).toString();
+                    .put("done", done).put("total", total).put("attempt", attempt).put("tries", tries).put("via", via).toString();
         } catch (Exception e) { return "{}"; }
     }
 
@@ -224,39 +225,71 @@ final class Updates {
      */
     private static void download(Context c, JSONObject m, File apk) throws Exception {
         long want = m.optLong("size");
+        String file = m.optString("file");
         total = want; done = 0; attempt = 0;
+        // Where to get it, in order: each paired computer first (it fetches the file from the hub for the
+        // phone, /api/phone-update: a phone's own path to the hub can stall on big files while small
+        // requests work), then the hub itself. Two tries per computer, three for the hub; resumes across them.
+        java.util.List<Object[]> sources = new java.util.ArrayList<>();
+        for (JSONObject pc : AlfredoService.computers(c)) sources.add(new Object[] { pc, 2 });
+        sources.add(new Object[] { null, 3 });
+        int planned = 0;
+        for (Object[] src : sources) planned += (int) src[1];
+        tries = planned;
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         IOException last = null;
         long lastNote = 0;
-        while (done < want && attempt < TRIES) {
-            attempt++;
-            if (attempt > 1) { try { Thread.sleep(Math.min(8000, 2000L * (attempt - 1))); } catch (InterruptedException ignored) {} }
-            HttpURLConnection con = null;
-            try {
-                con = get(c, "/api/release/file/" + m.optString("file"), done);
-                boolean resumed = done > 0 && con.getResponseCode() == 206;
-                if (!resumed) { done = 0; sha.reset(); }  // the hub sent the whole file: start over
-                try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(apk, resumed)) {
-                    byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) {
-                        out.write(buf, 0, n); sha.update(buf, 0, n); done += n;
-                        if (done > want) throw new IOException("the download is bigger than the release");
-                        long now = System.currentTimeMillis();
-                        if (now - lastNote > 1000) { lastNote = now; progress(c, (int) (done * 100 / want)); }
+        for (Object[] src : sources) {
+            JSONObject pc = (JSONObject) src[0];
+            via = pc == null ? "the download site" : pc.optString("name", "your computer");
+            for (int t = 0; t < (int) src[1] && done < want; t++) {
+                attempt++;
+                if (t > 0) { try { Thread.sleep(2000L * t); } catch (InterruptedException ignored) {} }
+                HttpURLConnection con = null;
+                try {
+                    con = pc == null ? get(c, "/api/release/file/" + file, done) : fromComputer(c, pc, file, done);
+                    boolean resumed = done > 0 && con.getResponseCode() == 206;
+                    if (!resumed) { done = 0; sha.reset(); }  // the whole file came: start over
+                    try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(apk, resumed)) {
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = in.read(buf)) > 0; ) {
+                            out.write(buf, 0, n); sha.update(buf, 0, n); done += n;
+                            if (done > want) throw new IOException("the download is bigger than the release");
+                            long now = System.currentTimeMillis();
+                            if (now - lastNote > 1000) { lastNote = now; progress(c, (int) (done * 100 / want)); }
+                        }
                     }
+                    last = null;
+                } catch (IOException e) {
+                    last = e;
+                    if (pc == null && e.getMessage() != null && e.getMessage().contains("update key")) throw e;
+                    if (pc != null && e.getMessage() != null && e.getMessage().startsWith("answered")) break;  // this computer can't: next
+                } finally {
+                    if (con != null) con.disconnect();
                 }
-                last = null;
-            } catch (IOException e) {
-                last = e;
-                if (e.getMessage() != null && e.getMessage().contains("update key")) throw e;  // retrying won't help
-            } finally {
-                if (con != null) con.disconnect();
             }
+            if (done >= want) break;
         }
         if (done < want) throw new IOException("the connection kept dropping (" + (done * 100 / Math.max(1, want)) + "% after "
                 + attempt + " tries" + (last != null && last.getMessage() != null ? ": " + last.getMessage() : "") + ")");
         if (done != want || !hex(sha.digest()).equals(m.optString("sha256")))
             throw new IOException("the download doesn't match the release");
+    }
+
+    /** The update file through a paired computer (server.py /api/phone-update), resuming at from. */
+    private static HttpURLConnection fromComputer(Context c, JSONObject pc, String file, long from) throws IOException {
+        String server = pc.optString("server").replaceAll("/+$", "");
+        HttpURLConnection con = (HttpURLConnection) new URL(server + "/api/phone-update/" + file).openConnection();
+        con.setConnectTimeout(8000);
+        con.setReadTimeout(STALL_MS + 15000);  // the computer may first fetch it from the hub
+        con.setRequestProperty("Authorization", "Bearer " + pc.optString("token"));
+        con.setRequestProperty("X-Update-Key", key(c));
+        con.setRequestProperty("User-Agent", "Alfred-Android-updater");
+        con.setRequestProperty("Accept-Encoding", "identity");
+        if (from > 0) con.setRequestProperty("Range", "bytes=" + from + "-");
+        int code = con.getResponseCode();
+        if (code >= 400) throw new IOException("answered " + code);
+        return con;
     }
 
     /** A quiet progress notification while downloading; pct < 0 removes it. */
@@ -269,7 +302,7 @@ final class Updates {
         nm.notify(NOTIFY_ID + 1, new Notification.Builder(c, CHANNEL + "_progress")
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("Downloading Alfred update")
-                .setContentText(pct + "%" + (attempt > 1 ? " · try " + attempt + " of " + TRIES : ""))
+                .setContentText(pct + "%" + (via.isEmpty() ? "" : " · via " + via) + (attempt > 1 ? " · try " + attempt + " of " + tries : ""))
                 .setProgress(100, pct, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

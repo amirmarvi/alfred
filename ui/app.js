@@ -979,9 +979,10 @@ async function installUpdate() {
       if (s.state === "downloading") {
         seen = true;
         const pct = s.total ? Math.floor((s.done * 100) / s.total) : 0;
-        n.textContent = (s.done ? `Downloading the update… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
-          : `Connecting to the download site… ${secs}s`)
-          + (s.attempt > 1 ? `, reconnected, try ${s.attempt} of ${s.tries}` : "");
+        const via = s.via ? ` from ${s.via}` : "";
+        n.textContent = (s.done ? `Downloading the update${via}… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
+          : `Connecting${s.via ? " to " + s.via : ""}… ${secs}s`)
+          + (s.attempt > 1 ? `, try ${s.attempt} of ${s.tries}` : "");
       } else if (s.state === "installing") {
         seen = true;
         n.textContent = `Downloaded in ${secs}s. Android will ask you to confirm installing it.`;

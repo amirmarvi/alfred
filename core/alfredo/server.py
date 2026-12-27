@@ -393,6 +393,46 @@ async def release_file(name: str):
     return FileResponse(path, media_type="application/vnd.debian.binary-package", filename=name)
 
 
+# ---- the phone app's update, fetched by this computer (phones whose own path to the hub stalls) ----
+PHONE_APK = re.compile(r"^alfred_\d+(\.\d+){1,4}\.apk$")
+_phone_apk_lock = asyncio.Lock()
+
+
+def _fetch_phone_apk(name: str, key: str, dest: Path) -> None:
+    import urllib.request
+    from .release import _tls
+    req = urllib.request.Request(f"{hub_url()}/api/release/file/{name}",
+                                 headers={"User-Agent": "Alfred-updater", "Authorization": f"Bearer {key}"})
+    tmp = dest.with_suffix(".part")
+    with urllib.request.urlopen(req, timeout=30, context=_tls()) as r, open(tmp, "wb") as f:  # noqa: S310
+        shutil.copyfileobj(r, f, 1 << 20)
+    tmp.rename(dest)
+
+
+@app.get("/api/phone-update/{name}")
+async def phone_update(name: str, request: Request):
+    """The Android app's update file, from the hub through this computer. The phone sends its update key
+    (X-Update-Key) and checks size and sha256 against the signed manifest itself; Range requests resume."""
+    _device(request)
+    if not PHONE_APK.match(name):
+        raise HTTPException(400, "Not an Alfred phone app")
+    key = request.headers.get("x-update-key", "").strip() or updater.key
+    if not key:
+        raise HTTPException(404, "No update key")
+    cache = HOME / "phone-update"
+    dest = cache / name
+    async with _phone_apk_lock:
+        if not dest.is_file():
+            cache.mkdir(exist_ok=True, mode=0o700)
+            for old in cache.iterdir():
+                old.unlink(missing_ok=True)
+            try:
+                await asyncio.to_thread(_fetch_phone_apk, name, key, dest)
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(502, f"Couldn't get it from the hub: {e}") from e
+    return FileResponse(dest, media_type="application/vnd.android.package-archive")
+
+
 @app.get("/api/update")
 async def update_status(request: Request):
     _device(request)
