@@ -124,11 +124,11 @@ final class Updates {
         if ("downloading".equals(state) || "installing".equals(state)) return found(c);
         state = "checking";
         try {
-            HttpURLConnection con = get(c, "/api/release/latest?platform=" + BuildConfig.UPDATE_PLATFORM);
+            HttpURLConnection con = get(c, "/api/release/latest?platform=android");
             String body;
             try (InputStream in = con.getInputStream()) { body = read(in); }
             JSONObject m = new JSONObject(new JSONObject(body).getString("manifest"));
-            if (!"alfred".equals(m.optString("package")) || !m.optString("file").matches("alfred_\\d+(\\.\\d+){1,4}" + ("android".equals(BuildConfig.UPDATE_PLATFORM) ? "" : "_samsung") + "\\.apk")
+            if (!"alfred".equals(m.optString("package")) || !m.optString("file").matches("alfred_\\d+(\\.\\d+){1,4}\\.apk")
                     || !m.optString("sha256").matches("[0-9a-f]{64}") || m.optLong("size") <= 0) throw new IOException("bad manifest");
             prefs(c).edit().putString("found", m.toString()).putLong("last_check", System.currentTimeMillis()).apply();
             error = "";

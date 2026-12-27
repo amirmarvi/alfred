@@ -70,7 +70,6 @@ PLATFORMS = {
     "linux": {"name": "Linux", "file": re.compile(r"^alfred_\d+(\.\d+){1,4}_amd64\.deb$"), "type": "application/vnd.debian.binary-package"},
     "windows": {"name": "Windows", "file": re.compile(r"^alfred_\d+(\.\d+){1,4}_setup\.exe$"), "type": "application/vnd.microsoft.portable-executable"},
     "android": {"name": "Android", "file": re.compile(r"^alfred_\d+(\.\d+){1,4}\.apk$"), "type": "application/vnd.android.package-archive"},
-    "android-samsung": {"name": "Android (Samsung Now Bar)", "file": re.compile(r"^alfred_\d+(\.\d+){1,4}_samsung\.apk$"), "type": "application/vnd.android.package-archive"},
     "macos": {"name": "Mac", "file": re.compile(r"^alfred_\d+(\.\d+){1,4}_mac\.zip$"), "type": "application/zip"},
 }
 VERSION_RE = re.compile(r"^\d+(\.\d+){1,4}$")
@@ -771,7 +770,6 @@ HOW = {
     "windows": ("Windows 10 or 11.", "Run the file. Windows may warn about an unknown publisher: choose More info, then Run anyway. "
                 "Allow Alfred on private networks when asked, so your phone can reach it."),
     "android": ("Android 8 or newer.", "Open the file on your phone and allow installing from your browser when asked."),
-    "android-samsung": ("Android 8 or newer.", "Open the file on your phone and allow installing from your browser when asked."),
     "macos": ("macOS 13 or newer.", "Unzip, move Alfred to Applications, then right-click it and choose Open the first time."),
 }
 
