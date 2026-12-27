@@ -671,6 +671,7 @@ window.__alfredo = {
   },
   shake() { send({ type: "interrupt" }); stopSpeaking(); if (listening) (rec ? rec.cancel() : stopListening()); haptic(80); drop.ripple(0.2); setState("Stopped."); },
   listenNow() { if (!listening) startListening(); },
+  lockPanel() { panels.phoneLockRefresh?.(); }, // back from Android's "Display over other apps" page
 };
 
 function toggleListening() {
@@ -942,12 +943,20 @@ async function installUpdate() {
   if (item.dataset.setup) return setUpdateKey();
   if (nativeUpdates) {
     native.installUpdate();
-    note("Downloading the update. Android will ask you to confirm installing it.");
-    let tries = 0;  // report how it went: the download takes a moment, then Android's screen takes over
+    const n = note("Downloading the update…");
+    const mb = (b) => (b / 1048576).toFixed(1);
+    let ticks = 0;  // live progress (Updates.java resumes dropped downloads by itself), then Android's screen takes over
     const t = setInterval(() => {
       const s = JSON.parse(native.updateStatus() || "{}");
-      if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); note(s.error, true); }
-      if (s.state === "idle" || ++tries > 120) clearInterval(t);
+      if (s.state === "downloading" && s.total) {
+        const pct = Math.floor((s.done * 100) / s.total);
+        n.textContent = `Downloading the update… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
+          + (s.attempt > 1 ? `, reconnected, try ${s.attempt} of ${s.tries}` : "");
+      } else if (s.state === "installing") {
+        n.textContent = "Downloaded. Android will ask you to confirm installing it.";
+      }
+      if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); n.remove(); note(s.error, true); }
+      if ((s.state === "idle" && ++ticks > 2) || ticks > 1800) clearInterval(t);
     }, 1000);
     return;
   }
@@ -1034,6 +1043,8 @@ function refreshSide() {
   api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
   api("/api/usage").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
 // the screensaver: the GNOME extension on Linux, Alfred.app on the Mac; never offered on a phone
+// on the phone: Alfred on the lock screen (LockActivity) and the Always On brief widget, both native
+if (native?.lockStatus) { $("saver-item").hidden = false; const it = $("saver-item"); it.dataset.i18n = it.textContent = "Lock screen and Always On"; }
 if (!native) api("/api/screensaver").then((r) => r.ok && r.json()).then((j) => { if (j?.gnome || j?.mac) $("saver-item").hidden = false; }).catch(() => {});
   loadRituals(); refreshWatch();
 }

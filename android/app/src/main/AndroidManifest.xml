@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- "Display over other apps": lets Alfred open its lock screen (LockActivity) when the screen goes off -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Android 16 Live Updates: the brief in Samsung's Now Bar on the Always On Display and lock screen (LiveBrief) -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Reminders ring on time from the phone itself, even with every computer off. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
@@ -40,6 +44,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Alfred above the phone's lock screen; the phone's own PIN/fingerprint still opens it -->
+        <activity
+            android:name=".LockActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="app.alfredo.lock"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
+            android:theme="@style/Alfred.Lock" />
+
         <service android:name=".AlfredoService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <receiver android:name=".AlfredoService$ActionReceiver" android:exported="false" />
         <receiver android:name=".Reminders$ActionReceiver" android:exported="false" />
@@ -58,6 +74,11 @@
         <receiver android:name=".AlfredoService$DropWidget" android:exported="false" android:label="@string/tile_label">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+        </receiver>
+        <!-- The brief of every computer: home screen, lock screen and Samsung's Always On Display -->
+        <receiver android:name=".BriefWidget" android:exported="false" android:label="@string/brief_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_brief_info" />
         </receiver>
     </application>
 </manifest>

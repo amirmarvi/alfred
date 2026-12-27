@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- keyguard: allowed on lock screens that host widgets (Samsung One UI's lock screen / AOD widgets, Good Lock LockStar) -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp" android:minHeight="100dp"
+    android:minResizeWidth="180dp" android:minResizeHeight="60dp"
+    android:targetCellWidth="4" android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_brief"
+    android:initialKeyguardLayout="@layout/widget_brief"
+    android:previewLayout="@layout/widget_brief"
+    android:description="@string/brief_desc"
+    android:widgetCategory="home_screen|keyguard"/>

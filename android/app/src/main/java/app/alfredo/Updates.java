@@ -46,6 +46,11 @@ final class Updates {
 
     static volatile String state = "idle";  // idle | checking | downloading | installing | needs_permission | error
     static volatile String error = "";
+    // While downloading: bytes so far, the whole size, and which try this is (1..TRIES).
+    static volatile long done = 0, total = 0;
+    static volatile int attempt = 0;
+    private static final int TRIES = 5;
+    private static final int STALL_MS = 20000;  // no bytes for this long: drop the connection and resume
 
     private Updates() {}
 
@@ -91,16 +96,22 @@ final class Updates {
             JSONObject m = found(c);
             return new JSONObject().put("enabled", true).put("needs_key", true).put("has_key", !key(c).isEmpty())
                     .put("current", current(c)).put("available", m == null ? JSONObject.NULL : m.optString("version"))
-                    .put("state", state).put("error", error).toString();
+                    .put("state", state).put("error", error)
+                    .put("done", done).put("total", total).put("attempt", attempt).put("tries", TRIES).toString();
         } catch (Exception e) { return "{}"; }
     }
 
-    private static HttpURLConnection get(Context c, String path) throws IOException {
+    private static HttpURLConnection get(Context c, String path) throws IOException { return get(c, path, 0); }
+
+    /** from > 0 asks for the rest of the file only (the hub answers 206). */
+    private static HttpURLConnection get(Context c, String path, long from) throws IOException {
         HttpURLConnection con = (HttpURLConnection) new URL(HUB + path).openConnection();
         con.setConnectTimeout(15000);
-        con.setReadTimeout(60000);
+        con.setReadTimeout(path.startsWith("/api/release/file/") ? STALL_MS : 60000);
         con.setRequestProperty("Authorization", "Bearer " + key(c));
         con.setRequestProperty("User-Agent", "Alfred-Android-updater");
+        con.setRequestProperty("Accept-Encoding", "identity");
+        if (from > 0) con.setRequestProperty("Range", "bytes=" + from + "-");
         int code = con.getResponseCode();
         if (code == 401) throw new IOException("the update key isn't valid any more");
         if (code >= 400) throw new IOException("the download site answered " + code);
@@ -113,11 +124,11 @@ final class Updates {
         if ("downloading".equals(state) || "installing".equals(state)) return found(c);
         state = "checking";
         try {
-            HttpURLConnection con = get(c, "/api/release/latest?platform=android");
+            HttpURLConnection con = get(c, "/api/release/latest?platform=" + BuildConfig.UPDATE_PLATFORM);
             String body;
             try (InputStream in = con.getInputStream()) { body = read(in); }
             JSONObject m = new JSONObject(new JSONObject(body).getString("manifest"));
-            if (!"alfred".equals(m.optString("package")) || !m.optString("file").matches("alfred_\\d+(\\.\\d+){1,4}\\.apk")
+            if (!"alfred".equals(m.optString("package")) || !m.optString("file").matches("alfred_\\d+(\\.\\d+){1,4}" + ("android".equals(BuildConfig.UPDATE_PLATFORM) ? "" : "_samsung") + "\\.apk")
                     || !m.optString("sha256").matches("[0-9a-f]{64}") || m.optLong("size") <= 0) throw new IOException("bad manifest");
             prefs(c).edit().putString("found", m.toString()).putLong("last_check", System.currentTimeMillis()).apply();
             error = "";
@@ -177,15 +188,8 @@ final class Updates {
                 dir.mkdirs();
                 File[] old = dir.listFiles();
                 if (old != null) for (File f : old) f.delete();
-                MessageDigest sha = MessageDigest.getInstance("SHA-256");
-                long size = 0;
-                HttpURLConnection con = get(c, "/api/release/file/" + m.optString("file"));
-                try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
-                    byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) { out.write(buf, 0, n); sha.update(buf, 0, n); size += n; }
-                }
-                if (size != m.optLong("size") || !hex(sha.digest()).equals(m.optString("sha256")))
-                    throw new IOException("the download doesn't match the release");
+                download(c, m, apk);
+                progress(c, -1);
 
                 state = "installing";
                 PackageInstaller pi = c.getPackageManager().getPackageInstaller();
@@ -207,8 +211,68 @@ final class Updates {
                 state = "error";
                 error = "Update failed: " + e.getMessage();
                 apk.delete();
+                progress(c, -1);
             }
         }).start();
+    }
+
+    /**
+     * Fetches the APK into apk, resuming where a dropped or stalled connection left off
+     * (up to TRIES tries, a short pause between), then checks size and sha256.
+     */
+    private static void download(Context c, JSONObject m, File apk) throws Exception {
+        long want = m.optLong("size");
+        total = want; done = 0; attempt = 0;
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        IOException last = null;
+        long lastNote = 0;
+        while (done < want && attempt < TRIES) {
+            attempt++;
+            if (attempt > 1) { try { Thread.sleep(Math.min(8000, 2000L * (attempt - 1))); } catch (InterruptedException ignored) {} }
+            HttpURLConnection con = null;
+            try {
+                con = get(c, "/api/release/file/" + m.optString("file"), done);
+                boolean resumed = done > 0 && con.getResponseCode() == 206;
+                if (!resumed) { done = 0; sha.reset(); }  // the hub sent the whole file: start over
+                try (InputStream in = con.getInputStream(); OutputStream out = new FileOutputStream(apk, resumed)) {
+                    byte[] buf = new byte[65536];
+                    for (int n; (n = in.read(buf)) > 0; ) {
+                        out.write(buf, 0, n); sha.update(buf, 0, n); done += n;
+                        if (done > want) throw new IOException("the download is bigger than the release");
+                        long now = System.currentTimeMillis();
+                        if (now - lastNote > 1000) { lastNote = now; progress(c, (int) (done * 100 / want)); }
+                    }
+                }
+                last = null;
+            } catch (IOException e) {
+                last = e;
+                if (e.getMessage() != null && e.getMessage().contains("update key")) throw e;  // retrying won't help
+            } finally {
+                if (con != null) con.disconnect();
+            }
+        }
+        if (done < want) throw new IOException("the connection kept dropping (" + (done * 100 / Math.max(1, want)) + "% after "
+                + attempt + " tries" + (last != null && last.getMessage() != null ? ": " + last.getMessage() : "") + ")");
+        if (done != want || !hex(sha.digest()).equals(m.optString("sha256")))
+            throw new IOException("the download doesn't match the release");
+    }
+
+    /** A quiet progress notification while downloading; pct < 0 removes it. */
+    private static void progress(Context c, int pct) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (pct < 0) { nm.cancel(NOTIFY_ID + 1); return; }
+        NotificationChannel ch = new NotificationChannel(CHANNEL + "_progress", "Update download", NotificationManager.IMPORTANCE_LOW);
+        ch.setSound(null, null);
+        nm.createNotificationChannel(ch);
+        nm.notify(NOTIFY_ID + 1, new Notification.Builder(c, CHANNEL + "_progress")
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("Downloading Alfred update")
+                .setContentText(pct + "%" + (attempt > 1 ? " · try " + attempt + " of " + TRIES : ""))
+                .setProgress(100, pct, false)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(AlfredoService.openApp(c, false))
+                .build());
     }
 
     /** Android reports back here: either it needs the person's OK (show its screen) or it's done. */

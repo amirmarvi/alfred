@@ -870,6 +870,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   // The Linux screensaver (desk mode while you're away) and Alfred on the lock screen: GNOME extension
   // alfred@vayudev.ir, settings in ~/.config/alfredo/screensaver.json through /api/screensaver.
   async function saver(msg = "") {
+    if (window.AlfredoNative?.lockStatus) return phoneLock(msg);
     const r = await api("/api/screensaver"); if (!r.ok) return fail("Screensaver and lock screen");
     drawSaver(await r.json(), msg);
   }
@@ -911,6 +912,65 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     };
   }
 
-  return { activity, projects, memory, skills, history, saver, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+  // The phone: Alfred above Android's lock screen (LockActivity) and the brief widget (BriefWidget), which
+  // Samsung's One UI can place on the lock screen and the Always On Display. Settings live on the phone.
+  let phoneLockOpen = false;
+  function phoneLock(msg = "") {
+    const n = window.AlfredoNative;
+    let v = {};
+    try { v = JSON.parse(n.lockStatus()); } catch { /* old app */ }
+    phoneLockOpen = true;
+    const row = (name, title, help, on) => `<label class="saver-row"><span><b>${title}</b><small>${help}</small></span><input type="checkbox" name="${name}" ${on ? "checked" : ""}></label>`;
+    const needOverlay = (v.on || v.aod) && !v.allowed;
+    open("Lock screen and Always On", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <form class="saver-form" id="plock-form">
+        ${row("live", "Brief on the Always On Display", v.samsung
+          ? "Samsung's own AOD and lock screen, in the Now Bar: a dark line or two about your computers, kept fresh. Needs One UI 8 (Android 16)."
+          : "A Live Update on the lock screen and Always On Display (Android 16).", v.live)}
+        ${row("aod", "Alfred's own Always On", "For phones without the Now Bar: when the screen goes off, a black screen at the lowest brightness with the time and a short brief. Dark in your pocket or face down; press power on it to rest until you next unlock. Uses more battery than Samsung's AOD; off below 15 % unless charging.", v.aod)}
+        ${row("on", "Alfred on the lock screen", "The full night page above the phone's lock when you wake it. Swipe up and your PIN or fingerprint opens the phone, as always.", v.on)}
+      </form>
+      ${v.live && !v.android16 ? `<p class="hint err">This phone runs Android 15 or older, so Samsung can't put it in the Now Bar: it stays an ordinary quiet notification. "Alfred's own Always On" works here.</p>` : ""}
+      ${v.live && v.android16 && !v.promotable ? `<p class="hint err">Live updates are switched off for Alfred.</p><p><button type="button" class="btn amber" id="plock-live">Turn them on</button></p>` : ""}
+      ${v.live && v.diag ? (() => {
+        // What Android reports about the brief (LiveBrief.diag), so a missing Now Bar chip can be traced.
+        const d = v.diag, y = (b) => (b ? "yes" : "no");
+        const why = d.error ? "The check itself failed." : !d.notifications ? "Notifications are off for this Alfred."
+          : !d.computers ? "No computer's brief has arrived yet, so there's nothing to show. Pair a computer, or wait a minute."
+          : !d.posted ? "The brief notification isn't showing. Turn this switch off and on again."
+          : !d.promotable ? "Live updates are off for this Alfred."
+          : !d.shape_ok ? "Android doesn't accept the notification's shape as a Live Update."
+          : !d.promoted ? "Android hasn't promoted it to a Live Update."
+          : "Android has it as a Live Update. If the Now Bar still doesn't show it, Samsung is filtering it out.";
+        return `<p class="hint">Check: ${esc(why)}</p><p class="hint" dir="ltr" style="font-family:monospace;font-size:12px">posted ${y(d.posted)} · shape ${y(d.shape_ok)} · promoted ${y(d.promoted)} · live ${y(d.promotable)} · notif ${y(d.notifications)} · ch ${d.channel} · pcs ${d.computers} · sdk ${d.sdk} · ${esc(d.package || "")}${d.error ? " · " + esc(d.error) : ""}</p>`;
+      })() : ""}
+      ${needOverlay ? `<p class="hint err">Android needs "Display over other apps" for Alfred first: it's what lets Alfred appear when the screen goes off.</p>
+        <p><button type="button" class="btn amber" id="plock-allow">Allow it</button></p>` : ""}
+      <p style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" class="btn" id="plock-aodprev">Preview Always On</button><button type="button" class="btn" id="plock-preview">Preview lock screen</button></p>
+      <p class="hint">Anyone holding the phone can read these, so they never show addresses, costs or commit messages.${v.samsung ? " If you use Alfred's own Always On, you may want Samsung's AOD off (Settings, Lock screen and AOD) so the two don't take turns." : ""}</p>
+      <h3 style="margin:22px 0 4px;font-weight:500">Home screen widget</h3>
+      <p class="hint">The <b>Alfred brief</b> widget: a line per computer, the city and your next reminder.</p>
+      <p><button type="button" class="btn" id="plock-widget">${v.widgets ? "Add another" : "Add the widget"}</button></p>`);
+    const form = body.querySelector("#plock-form");
+    form.onchange = (e) => {
+      const name = e.target.name, on = e.target.checked;
+      if (name === "live") n.setLiveBrief(on);
+      if (name === "aod") n.setAlwaysOn(on);
+      if (name === "on") n.setLockScreen(on);
+      if (on && name !== "live" && !v.allowed) return n.allowLockScreen();
+      phoneLock(!on ? "Off." : name === "live" ? (v.android16 ? "On. Lock the phone and look at the Always On Display." : "On.") : name === "aod" ? "On. Turn the screen off to see it." : "On. Lock the phone to see it.");
+    };
+    body.querySelector("#plock-allow")?.addEventListener("click", () => n.allowLockScreen());
+    body.querySelector("#plock-live")?.addEventListener("click", () => n.liveSettings());
+    body.querySelector("#plock-preview").onclick = () => n.previewLockScreen();
+    body.querySelector("#plock-aodprev").onclick = () => n.previewAlwaysOn?.();
+    body.querySelector("#plock-widget").onclick = () => {
+      if (!n.pinBriefWidget()) phoneLock("This launcher can't add widgets for apps. Long-press the home screen, Widgets, Alfred, Alfred brief.");
+    };
+  }
+  const phoneLockRefresh = () => { if (phoneLockOpen && !drawer.hidden && $("drawer-title").textContent === "Lock screen and Always On") phoneLock(); };
+
+  return { phoneLockRefresh, activity, projects, memory, skills, history, saver, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

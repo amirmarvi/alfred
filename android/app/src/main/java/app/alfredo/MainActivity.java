@@ -180,6 +180,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onResume() {
         super.onResume();
         visible = true;
+        js("window.__alfredo && window.__alfredo.lockPanel && window.__alfredo.lockPanel()"); // back from Android's settings
         Updates.maybeCheck(this, true, Updates.ON_OPEN_MS, () -> js("window.__alfredo.updates && window.__alfredo.updates()"));
         SensorManager sm = getSystemService(SensorManager.class);
         Sensor acc = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
@@ -210,7 +211,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
     @Override public void onAccuracyChanged(Sensor s, int a) {}
 
-    private static String mime(String path) {
+    static String mime(String path) {
         if (path.endsWith(".html")) return "text/html";
         if (path.endsWith(".js")) return "text/javascript";
         if (path.endsWith(".css")) return "text/css";
@@ -442,6 +443,62 @@ public class MainActivity extends Activity implements SensorEventListener {
             return err;
         }
         @JavascriptInterface public void installUpdate() { runOnUiThread(() -> Updates.install(MainActivity.this)); }
+
+        // The phone's lock screen (LockActivity) and the Always On widget (BriefWidget), for the menu panel.
+        @JavascriptInterface public String lockStatus() {
+            try {
+                return new org.json.JSONObject().put("on", LockActivity.Lock.enabled(MainActivity.this))
+                        .put("allowed", LockActivity.Lock.allowed(MainActivity.this))
+                        .put("widgets", Brief.anyWidgets(MainActivity.this))
+                        .put("aod", LockActivity.Lock.aod(MainActivity.this))
+                        .put("live", LiveBrief.enabled(MainActivity.this))
+                        .put("android16", Build.VERSION.SDK_INT >= 36)
+                        .put("promotable", LiveBrief.promotable(MainActivity.this))
+                        .put("samsung", "samsung".equalsIgnoreCase(Build.MANUFACTURER))
+                        .put("diag", LiveBrief.diag(MainActivity.this)).toString();
+            } catch (Exception e) { return "{}"; }
+        }
+        @JavascriptInterface public void setLockScreen(boolean on) {
+            LockActivity.Lock.set(MainActivity.this, on);
+            if (on) Brief.refreshAsync(MainActivity.this, null);
+        }
+        @JavascriptInterface public void setLiveBrief(boolean on) { LiveBrief.set(MainActivity.this, on); }
+        /** Android 16: the per-app "Live updates" switch, if the person turned it off. */
+        @JavascriptInterface public void liveSettings() {
+            runOnUiThread(() -> {
+                Intent i = Build.VERSION.SDK_INT >= 36
+                        ? new Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS")
+                        : new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
+                try { startActivity(i); } catch (Exception e) {
+                    try { startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName())); } catch (Exception ignored) { }
+                }
+            });
+        }
+        @JavascriptInterface public void setAlwaysOn(boolean on) {
+            LockActivity.Lock.setAod(MainActivity.this, on);
+            if (on) Brief.refreshAsync(MainActivity.this, null);
+        }
+        @JavascriptInterface public void previewAlwaysOn() {
+            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, LockActivity.class).putExtra("preview", true).putExtra("mode", "aod")));
+        }
+        /** "Display over other apps": what lets Alfred open its lock screen when the screen goes off. */
+        @JavascriptInterface public void allowLockScreen() {
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); }
+                catch (Exception ignored) { }
+            });
+        }
+        /** Asks the launcher to place the brief widget (home screen; from there One UI can show it on the lock screen). */
+        @JavascriptInterface public boolean pinBriefWidget() {
+            android.appwidget.AppWidgetManager m = getSystemService(android.appwidget.AppWidgetManager.class);
+            Brief.refreshAsync(MainActivity.this, null);
+            return m != null && m.isRequestPinAppWidgetSupported()
+                    && m.requestPinAppWidget(new android.content.ComponentName(MainActivity.this, BriefWidget.class), null, null);
+        }
+        @JavascriptInterface public void previewLockScreen() {
+            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, LockActivity.class).putExtra("preview", true)));
+        }
 
         @JavascriptInterface public void vibrate(int ms) {
             Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);

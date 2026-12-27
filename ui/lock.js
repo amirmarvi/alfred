@@ -27,7 +27,7 @@ function tick() {
 let part = "evening";
 
 // ---- butler's footnotes ----
-const QUIPS = [
+const QUIPS = [ // the Mac's; the phone swaps in PHONE_QUIPS
   "The Mac is locked. I shall keep watch.",
   "Everything is where you left it, and I intend to keep it so.",
   "Touch ID, if you please. I don't open the door to strangers.",
@@ -105,7 +105,8 @@ function render(d) {
   $("hello").textContent = `Good ${part}. ${issues ? `${issues === 1 ? "One thing wants" : `${issues} things want`} your eye when you're back.` : "All is well in the cave."}`;
 }
 function seen() {
-  $("seen").textContent = seenAt ? `Updated ${Math.round((Date.now() - seenAt) / 1000)}s ago` : "Alfred is watching";
+  const s = Math.round((Date.now() - seenAt) / 1000);
+  $("seen").textContent = !seenAt ? "Alfred is watching" : s < 90 ? `Updated ${s}s ago` : `Updated ${ago(seenAt / 1000)} ago`;
 }
 async function poll() {
   try {
@@ -127,6 +128,7 @@ function sky() {
   };
   let prev = performance.now();
   const frame = () => {
+    if (document.body.classList.contains("aod") || document.body.classList.contains("blank")) { prev = performance.now(); setTimeout(frame, 1000); return; }
     const t = performance.now(), dt = Math.min(0.1, (t - prev) / 1000); prev = t;
     ctx.clearRect(0, 0, w, h);
     for (const m of motes) {
@@ -141,4 +143,92 @@ function sky() {
   build(); addEventListener("resize", build); frame();
 }
 
-tick(); quip(); setInterval(quip, 45000); seen(); setInterval(seen, 5000); sky(); poll();
+// ---- the phone (Android's LockActivity opens lock.html#phone=1) ----
+// No token and no fetch here: the app hands over its brief of every paired computer (Brief.java)
+// through window.AlfredoLock, and calls window.__lock() whenever a fresher one arrives.
+const PHONE = args.get("phone") === "1" && window.AlfredoLock;
+const PHONE_QUIPS = [
+  "The phone is locked. I shall keep watch.",
+  "Every computer accounted for, sir.",
+  "Your fingerprint, if you please. I don't open the door to strangers.",
+  "The cave is quiet. Suspiciously so, but quiet.",
+  "Should anything catch fire, you'll hear it from me first.",
+];
+function phoneRender(b) {
+  const pcs = b.computers || [], others = b.others || [], c = b.cluster, rems = b.reminders || [];
+  const state = (p) => (!p.online ? "off" : p.health === "ok" && !p.issues ? "" : "bad");
+  const mini = (label, v) => v == null ? "" : `<div class="mini"><span>${label}</span><b>${v}%</b><div class="bar"><i class="${v >= 90 ? "hot" : ""}" style="width:${Math.min(100, v)}%"></i></div></div>`;
+  const cards = pcs.map((p) => `<article class="card pc ${p.online ? "" : "away"}">
+      <div class="pchead"><span class="dot ${state(p)}"></span><h2>${esc(p.name)}</h2><em>${!p.online ? "out of reach" : p.issues ? `${p.issues} issue${p.issues === 1 ? "" : "s"}` : p.health === "ok" ? "all in order" : "needs a look"}</em></div>
+      ${p.online || p.cpu != null ? `<div class="minis">${mini("CPU", p.cpu)}${mini("RAM", p.mem)}${mini("Disk", p.disk)}${mini("Battery", p.battery)}</div>` : ""}
+      ${!p.online ? `<p class="sub">${p.seen ? `Last heard ${ago(p.seen / 1000)} ago` : "Not heard from yet"}</p>` : p.docker_all ? `<p class="sub">Docker ${p.docker_run}/${p.docker_all} running</p>` : ""}
+    </article>`);
+  if (c?.nodes) cards.push(`<article class="card"><h3>The city</h3><div class="pchead"><span class="dot ${c.ready < c.nodes ? "bad" : ""}"></span><h2>${esc(c.context || "Kubernetes")}</h2></div>
+      <p class="sub">${c.ready}/${c.nodes} nodes ready${c.pods ? ` · ${c.run}/${c.pods} pods running` : ""}${c.warnings ? ` · ${c.warnings} warning${c.warnings === 1 ? "" : "s"}` : ""}${c.stale ? " · as last seen" : ""}</p></article>`);
+  if (rems.length) cards.push(`<article class="card"><h3>Coming up</h3><ul class="list">${rems.map((r) =>
+      `<li><span class="dot ${r.state === "ringing" ? "bad" : ""}"></span><span>${esc(r.text)}</span><time>${r.next && r.state !== "ringing" ? new Date(r.next * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "now"}</time></li>`).join("")}</ul></article>`);
+  if (others.length) cards.push(`<article class="card"><h3>Also linked</h3><div class="chips" style="margin-top:0">${others.map((o) => `<span class="${o.online ? "" : "off"}">${esc(o.name)}</span>`).join("")}</div></article>`);
+  if (!cards.length) cards.push(`<article class="card"><h3>Alfred</h3><p class="sub">Gathering the brief from your computers…</p></article>`);
+  const box = $("cards"), html = cards.join("");
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+
+  const bad = pcs.filter((p) => state(p)).length + (c && c.ready < c.nodes ? 1 : 0);
+  const up = pcs.filter((p) => p.online).length;
+  $("host").textContent = "";
+  $("topstat").innerHTML = `<span><span class="dot ${bad ? "bad" : ""}"></span>${up}/${pcs.length} online</span>`
+    + (b.at ? `<span><i>${new Date(b.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</i></span>` : "");
+  $("hello").textContent = `Good ${part}. ${bad ? `${bad === 1 ? "One thing wants" : `${bad} things want`} your eye.` : "All is well in the cave."}`;
+  seenAt = b.at || 0;
+  seen();
+  aodRender(b, state);
+}
+// The Always On brief: one dim line per computer, the city if it's unwell or always one line, the next reminder.
+function aodRender(b, state) {
+  const pcs = b.computers || [], c = b.cluster, r = (b.reminders || [])[0];
+  const line = (cls, name, text) => `<div><i class="${cls}"></i><b>${esc(name)}</b><em>${esc(text)}</em></div>`;
+  const rows = pcs.slice(0, 4).map((p) => line(state(p), p.name,
+    !p.online ? "away" : p.issues ? `${p.issues} issue${p.issues === 1 ? "" : "s"}` : p.cpu != null ? `cpu ${p.cpu}% · ram ${p.mem ?? "–"}%` : "well"));
+  if (c?.nodes) rows.push(line(c.ready < c.nodes ? "bad" : "", "City", `${c.ready}/${c.nodes} nodes`));
+  if (r) rows.push(line("", r.state === "ringing" || !r.next ? "Now" : new Date(r.next * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), r.text));
+  const html = rows.join("") || `<div><em>Alfred is gathering the brief…</em></div>`;
+  if ($("aod-lines").dataset.html !== html) { $("aod-lines").innerHTML = html; $("aod-lines").dataset.html = html; }
+}
+function aodClock() {
+  const now = new Date();
+  $("aod-time").textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: false });
+  $("aod-date").innerHTML = `${esc(now.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }))}<span class="fa" dir="rtl">${esc(faDate.format(now))}</span>`;
+  // against burn-in: a few pixels somewhere else each minute
+  document.body.style.setProperty("--dx", `${Math.round(Math.random() * 28 - 14)}px`);
+  document.body.style.setProperty("--dy", `${Math.round(Math.random() * 40 - 20)}px`);
+}
+let mode = "full";
+function phone() {
+  document.body.classList.add("phone");
+  window.__mode = (m) => {
+    mode = m;
+    document.body.classList.toggle("aod", m === "aod");
+    document.body.classList.toggle("blank", m === "blank");
+    if (m === "aod") aodClock();
+  };
+  (function minute() { if (mode === "aod") aodClock(); setTimeout(minute, 60000 - (Date.now() % 60000) + 50); })();
+  let lastTap = 0;
+  addEventListener("click", () => { // the Always On: a double tap opens the full page (single touches in a pocket don't)
+    if (mode !== "aod") return;
+    const t = Date.now(); if (t - lastTap < 400) window.AlfredoLock.wake(); lastTap = t;
+  });
+  window.__lock = () => { try { phoneRender(JSON.parse(window.AlfredoLock.brief() || "{}")); } catch { /* keep the last picture */ } };
+  window.__lock();
+  setInterval(() => { window.AlfredoLock.refresh(); window.__lock(); }, 30000); // Java limits it to every 5 min on the Always On
+  // Swipe up (or tap the hint): Android's own PIN / fingerprint takes over; Alfred never opens the phone itself.
+  let y0 = null;
+  addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
+  addEventListener("touchend", (e) => {
+    if (y0 != null && Math.abs(y0 - e.changedTouches[0].clientY) > 70) (mode === "full" ? window.AlfredoLock.unlock() : window.AlfredoLock.wake());
+    y0 = null;
+  });
+  $("unlock").onclick = (e) => { e.stopPropagation(); window.AlfredoLock.unlock(); };
+}
+
+tick(); seen(); setInterval(seen, 5000); sky();
+if (PHONE) { QUIPS.splice(0, QUIPS.length, ...PHONE_QUIPS); phone(); } else poll();
+quip(); setInterval(quip, 45000);

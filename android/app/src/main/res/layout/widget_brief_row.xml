@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"
+    android:gravity="center_vertical" android:paddingTop="2dp" android:paddingBottom="2dp">
+    <TextView android:id="@+id/row_dot" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="●" android:textSize="9sp" android:layout_marginEnd="7dp" android:textColor="#FF7FB89A"/>
+    <TextView android:id="@+id/row_name" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:maxWidth="120dp" android:maxLines="1" android:ellipsize="end"
+        android:textSize="13sp" android:textColor="#FFE3F5FF" android:fontFamily="sans-serif-medium" android:layout_marginEnd="8dp"/>
+    <TextView android:id="@+id/row_detail" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:gravity="end" android:maxLines="1" android:ellipsize="end"
+        android:textSize="12sp" android:textColor="#FF8AA0B2" android:fontFamily="sans-serif-light"/>
+</LinearLayout>

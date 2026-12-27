@@ -1,4 +1,6 @@
 <resources>
     <string name="widget_desc">Tap the drop and Alfred is listening.</string>
     <string name="tile_label">Talk to Alfred</string>
+    <string name="brief_label">Alfred brief</string>
+    <string name="brief_desc">Every computer at a glance. Black, for the lock screen and Always On Display.</string>
 </resources>

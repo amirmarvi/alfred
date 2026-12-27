@@ -19,6 +19,23 @@ android {
         // The release's version (packaging/release-android.sh sets it); the app compares it with the hub's.
         versionName = System.getenv("ALFRED_VERSION") ?: new java.text.SimpleDateFormat("yyyy.MM.dd.HHmm").format(new Date())
     }
+    buildFeatures { buildConfig = true }
+    // Two builds of the same app. "samsung" carries the package name of an app on Samsung's Now Bar
+    // allowlist (KakaoMap's navigation, as LiveBridge does), because One UI only puts Live Updates from
+    // allowlisted apps in the Now Bar and on the AOD. It installs next to the standard app and has its
+    // own update track on the hub (android-samsung). Can't coexist with the real KakaoMap app.
+    flavorDimensions = ["build"]
+    productFlavors {
+        standard {
+            dimension = "build"
+            buildConfigField "String", "UPDATE_PLATFORM", '"android"'
+        }
+        samsung {
+            dimension = "build"
+            applicationId = "com.locnall.KimGiSa"
+            buildConfigField "String", "UPDATE_PLATFORM", '"android-samsung"'
+        }
+    }
     sourceSets { main { assets.srcDirs += [uiAssets.get().asFile] } }
     // Optional release signing; the key never lives in the repo. Without it, build the debug APK
     // (signed with the building computer's debug key, as the installed app is).

@@ -10,6 +10,7 @@ import android.appwidget.AppWidgetProvider;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -156,7 +157,36 @@ public class AlfredoService extends Service {
         if (Build.VERSION.SDK_INT >= 34) startForeground(ONGOING_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
         else startForeground(ONGOING_ID, n);
         updateTick.run();
+        IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_USER_PRESENT);
+        registerReceiver(screen, f, Context.RECEIVER_NOT_EXPORTED);
+        updateHandler.postDelayed(briefTick, 5000);
+        LiveBrief.show(this, Brief.load(this)); // back after a restart: the Live Update returns at once
     }
+
+    // The lock screen and the Always On widget: Alfred goes above the lock as the screen goes off,
+    // and the brief is fetched then, on unlock, and every 15 minutes while a widget wants it.
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context ctx, Intent i) {
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                LockActivity.maybeShow(ctx);
+                if (wanted(ctx)) Brief.refreshIfOlder(ctx, 60_000L);
+            } else {
+                LockActivity.resting = false; // unlocked: the Always On may light again next time
+                if (Brief.anyWidgets(ctx)) Brief.refreshIfOlder(ctx, 2 * 60_000L);
+            }
+        }
+    };
+    private static boolean wanted(Context c) {
+        return Brief.anyWidgets(c) || LockActivity.Lock.enabled(c) || LockActivity.Lock.aod(c) || LiveBrief.enabled(c);
+    }
+    private final Runnable briefTick = new Runnable() {
+        @Override public void run() {
+            if (wanted(AlfredoService.this))
+                Brief.refreshIfOlder(AlfredoService.this, 10 * 60_000L);
+            updateHandler.postDelayed(this, 15 * 60_000L);
+        }
+    };
 
     // Looks for a new version of this app every hour; Updates asks the hub at most once an hour.
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -315,6 +345,8 @@ public class AlfredoService extends Service {
     @Override
     public void onDestroy() {
         updateHandler.removeCallbacks(updateTick);
+        updateHandler.removeCallbacks(briefTick);
+        try { unregisterReceiver(screen); } catch (Exception ignored) { }
         for (Watcher w : watchers.values()) w.halt();
         watchers.clear();
         super.onDestroy();

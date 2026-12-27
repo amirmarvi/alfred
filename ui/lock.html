@@ -97,6 +97,62 @@ ul.list li .dot { margin: 0; }
 .foot.r { left: auto; right: 4vw; text-align: right; font: 500 10px/1.6 "Unbounded", sans-serif; letter-spacing: .16em; text-transform: uppercase; }
 /* secondary displays: no hole, so the cards may sit lower and the clock larger */
 body:not(.main) .cards { top: 46vh; height: 34vh; }
+
+/* ---- the phone (Android LockActivity, #phone=1): portrait, a card per computer, swipe up to unlock ---- */
+.unlock { display: none; }
+body.phone { cursor: auto; }
+body.phone .veil { background: radial-gradient(120% 60% at 50% 18%, #14314F 0%, #0D1726 50%, #050A14 100%); }
+body.phone .top { top: calc(env(safe-area-inset-top, 0px) + 18px); left: 22px; right: 22px; font-size: 10px; }
+body.phone .top .stat { gap: 12px; }
+body.phone .brand img { width: 22px; height: 20px; }
+body.phone .clock { top: calc(env(safe-area-inset-top, 0px) + 54px); }
+body.phone .clock .time { font-size: 68px; }
+body.phone .clock .date { font-size: 10.5px; letter-spacing: .16em; }
+body.phone .clock .date .fa { display: block; margin: 8px 0 0; font-size: 14px; }
+body.phone .clock .hello { font-size: 19px; padding: 0 24px; }
+body.phone .cards { top: calc(env(safe-area-inset-top, 0px) + 268px); bottom: 112px; left: 14px; right: 14px; height: auto;
+  display: flex; flex-direction: column; justify-content: flex-start; gap: 9px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
+/* drawn once per change, no rise each refresh: the page is redrawn every 30 s */
+body.phone .card { flex: none; padding: 11px 14px; border-radius: 14px; opacity: 1; transform: none; animation: none; }
+body.phone .card h3 { margin-bottom: 8px; font-size: 9px; }
+body.phone .card h2 { margin: 0; font-size: 15px; min-width: 0; }
+body.phone .card .sub { margin: 6px 0 0; font-size: 12px; }
+body.phone ul.list { gap: 6px; }
+body.phone ul.list li { font-size: 12.5px; }
+body.phone .card.away { opacity: .55 !important; }
+.pchead { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.pchead em { margin-left: auto; padding-left: 10px; font: italic 400 15px/1 "Cormorant Garamond", serif; color: var(--mute); white-space: nowrap; }
+.pchead .dot.off { background: #55606B; box-shadow: none; }
+.minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); gap: 12px; margin-top: 8px; }
+.mini { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 6px; }
+.mini span { font-size: 10.5px; color: var(--mute); letter-spacing: .04em; }
+.mini b { font: 400 13px/1.2 "Unbounded", sans-serif; text-align: right; }
+.mini .bar { grid-column: 1 / -1; height: 3px; margin-top: 5px; }
+body.phone .foot { left: 22px; right: 22px; max-width: none; bottom: 72px; text-align: center; font-size: 14px; }
+body.phone .foot.r { display: none; }
+body.phone .unlock { display: flex; flex-direction: column; align-items: center; gap: 6px; position: fixed; left: 0; right: 0;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px); margin: 0 auto; width: 220px; padding: 6px; background: none; border: 0;
+  color: var(--mute); font: 500 9.5px/1 "Unbounded", sans-serif; letter-spacing: .2em; text-transform: uppercase; animation: nudge 2.8s ease-in-out infinite; }
+body.phone .unlock svg { color: var(--lens); }
+@keyframes nudge { 0%, 70%, 100% { transform: none; opacity: .75; } 82% { transform: translateY(-6px); opacity: 1; } }
+
+/* ---- the phone's Always On: pure black (an OLED's pixels off), a small dim clock and a brief ---- */
+#aod { display: none; }
+body.aod, body.blank { background: #000; }
+body.aod > *:not(#aod), body.blank > * { display: none !important; }
+body.aod #aod { display: block; position: fixed; left: 0; right: 0; top: 30vh; text-align: center; color: #8C9AA6;
+  transform: translate(var(--dx, 0px), var(--dy, 0px)); transition: transform 2s; }
+.aod-time { font: 200 64px/1 "Unbounded", sans-serif; letter-spacing: -.03em; color: #B9C6D0; }
+.aod-date { margin-top: 10px; font: 400 12px/1 "Unbounded", sans-serif; letter-spacing: .18em; text-transform: uppercase; color: #5E6C78; }
+.aod-date .fa { font-family: "Vazirmatn"; letter-spacing: 0; margin-left: 10px; text-transform: none; font-size: 13px; }
+.aod-lines { display: inline-grid; gap: 7px; margin-top: 34px; text-align: left; font-size: 13px; color: #7D8B97; max-width: 82vw; }
+.aod-lines div { display: flex; gap: 9px; align-items: baseline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aod-lines i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #4F7F66; align-self: center; }
+.aod-lines i.bad { background: #A4524B; }
+.aod-lines i.off { background: #3A434B; }
+.aod-lines b { font-weight: 500; color: #A3B1BC; }
+.aod-lines em { font-style: normal; color: #5E6C78; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
@@ -111,8 +167,11 @@ body:not(.main) .cards { top: 46vh; height: 34vh; }
   <div class="hello" id="hello"></div>
 </section>
 <main class="cards" id="cards"></main>
+<!-- the phone's Always On (#phone=1, mode "aod"): black, small and dim, moved a little every minute -->
+<section class="aod" id="aod"><div class="aod-time" id="aod-time"></div><div class="aod-date" id="aod-date"></div><div class="aod-lines" id="aod-lines"></div></section>
 <div class="foot" id="quip"></div>
 <div class="foot r" id="seen"></div>
+<button class="unlock" id="unlock" type="button" aria-label="Unlock"><svg viewBox="0 0 24 12" width="26" height="13"><path d="M2 10 L12 2 L22 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Swipe up to unlock</span></button>
 <script type="module" src="lock.js"></script>
 </body>
 </html>
