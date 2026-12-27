@@ -119,6 +119,7 @@ class ApiEngine:
         self.url = conf["url"].rstrip("/")
         self.key = conf.get("key", "")
         self.model = conf.get("model") or "default"
+        self.effort = conf.get("effort") or ""  # Model and effort: sent as reasoning_effort, dropped if the service refuses it
         self.label = conf.get("label") or self.model
         self.context = int(conf.get("context") or 16384)
         self.cap_reply = self.context <= 32768  # small windows keep room for the answer; big ones let the service decide
@@ -219,12 +220,23 @@ class ApiEngine:
                 "stream_options": {"include_usage": True}}
         if self.cap_reply:  # the free brain's small window; other services pick their own (OpenAI's newer models refuse max_tokens)
             body["max_tokens"] = REPLY_TOKENS
+        if self.effort:
+            body["reasoning_effort"] = self.effort
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
         threading.Thread(target=self._stream, args=(body, loop, events), daemon=True).start()
         content, calls, used, started = [], {}, {}, False
         while True:
             kind, data = await events.get()
+            if (kind == "error" and getattr(data, "status", 0) in (400, 422) and "reasoning_effort" in body
+                    and re.search(r"reason|effort|unsupported|unknown|unrecognized|extra", str(data), re.I)):
+                body.pop("reasoning_effort")
+                # this model doesn't take an effort: ask again without it, and leave it out for the rest of the conversation
+                self.effort = ""
+                await b._emit({"type": "alert", "level": "warn", "kind": "account",
+                               "text": f"{self.label} doesn't take an effort setting for {self.model}; carrying on without it."})
+                threading.Thread(target=self._stream, args=(body, loop, events), daemon=True).start()
+                continue
             if kind == "error":
                 raise data
             if kind == "done":

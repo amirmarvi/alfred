@@ -703,6 +703,34 @@ async def set_account(body: dict, request: Request):
     return butler.accounts.public()
 
 
+# Model and effort, per account (menu: Model and effort). Each brain is asked for its own list (brains.py).
+@app.get("/api/accounts/brain")
+async def brain_choices(request: Request, name: str = "", force: int = 0):
+    _device(request)
+    from . import brains
+    try:
+        return await brains.choices(butler, name or butler.accounts.active(), force=bool(force))
+    except KeyError:
+        raise HTTPException(404, "No such account")
+
+
+@app.post("/api/accounts/brain")
+async def brain_set(body: dict, request: Request):
+    _device(request)
+    name = str(body.get("name", "") or butler.accounts.active())
+    try:
+        got = await butler.set_brain(name, str(body.get("model", "") or ""), str(body.get("effort", "") or ""))
+    except KeyError:
+        raise HTTPException(404, "No such account")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:  # the engine didn't come back up with it: say so, the choice is kept
+        raise HTTPException(502, f"Saved, but {butler.engine_label} didn't start with it: {str(e)[:200]}")
+    return {"name": name, **got}
+
+
 # Adding an account from the app: Alfred runs `claude setup-token`, the screen gets only the link,
 # the person pastes back the code from the sign-in page, the token goes straight to accounts.json.
 @app.get("/api/usage")

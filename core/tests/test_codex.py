@@ -223,3 +223,20 @@ def test_codex_usage_report(tmp_path, fake):
     r = asyncio.run(Usage(acc).report("cx"))
     assert r["ok"] and r["email"] == "someone@example.com"
     assert [(m["key"], m["pct"]) for m in r["meters"]] == [("five_hour", 12.0), ("seven_day", 40.0)]
+
+
+def test_model_and_effort_reach_codex(butler, fake):
+    butler.accounts.set_brain("cx", "gpt-6.2-sol", "high")
+    butler.accounts.set_active("cx")
+
+    async def go():
+        await butler.start()
+        try:
+            await one_turn(butler, "hi")
+        finally:
+            await butler.stop()
+    asyncio.run(go())
+    start = next(m for m in fake() if m.get("got") == "thread/start")["params"]
+    turn = next(m for m in fake() if m.get("got") == "turn/start")["params"]
+    assert start["model"] == "gpt-6.2-sol"
+    assert turn["model"] == "gpt-6.2-sol" and turn["effort"] == "high"

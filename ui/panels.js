@@ -267,7 +267,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       : a.kind === "hub" ? `<button class="link" data-freekey type="button">${a.has_key ? "Change key" : "Paste your key"}</button>` : "";
     return `<li class="acct ${a.active ? "in-use" : ""}">
         <div class="acct-head">
-          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : a.engine === "codex" ? "Codex" : a.engine === "api" ? "API" : a.kind === "apikey" ? "Claude API" : "Claude"}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
+          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" || a.engine === "antigravity" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : ENGINE[a.engine] || (a.kind === "apikey" ? "Claude API" : "Claude")}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
             ${who ? `<div class="how" dir="ltr">${esc(who)}</div>` : ""}</div>
           <div class="acct-actions">
             ${a.active ? "" : `<button class="link" data-use="${esc(a.name)}" type="button">Use this</button>`}
@@ -275,14 +275,19 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
             ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" && a.kind !== "hub" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
           </div>
         </div>
+        ${a.kind === "hub" ? "" : `<div class="acct-brain"><span dir="ltr">${esc(brainLine(a))}</span>
+          <button class="link" data-brain="${esc(a.name)}" type="button">Change</button></div>`}
         ${body}
       </li>`;
   }
+  const ENGINE = { codex: "Codex", antigravity: "Antigravity", api: "API" };
+  const EFFORT = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent", minimal: "Minimal", none: "None" };
+  const brainLine = (a) => `Model: ${a.model || "default"} · Effort: ${a.effort ? EFFORT[a.effort] || a.effort : "default"}`;
   let accountsOpen = false, lastView = null;
   function drawAccounts(view, msg = "") {
     lastView = view;
     open("Accounts and usage", `
-      <p class="hint">Alfred runs on one of these: its free brain (included, with a daily allowance), your own Claude or Codex (ChatGPT) account, or your own API key (pay as you go). Switch when one runs low; the conversation carries on.</p>
+      <p class="hint">Alfred runs on one of these: its free brain (included, with a daily allowance), your own Claude, Codex (ChatGPT) or Antigravity (Google) account, or your own API key (pay as you go). Switch when one runs low; the conversation carries on. Each one keeps its own model and effort: tap Change.</p>
       ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
       <ul class="accts">${view.accounts.map(card).join("")}</ul>
       <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button>
@@ -298,11 +303,72 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     }));
     body.querySelectorAll("[data-resign]").forEach((b) => (b.onclick = () => addAccount("", b.dataset.resign)));
     body.querySelectorAll("[data-freekey]").forEach((b) => (b.onclick = () => freeKey()));
+    body.querySelectorAll("[data-brain]").forEach((b) => (b.onclick = () => brain(b.dataset.brain)));
     body.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
       if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
       const res = await api("/api/accounts/remove", { method: "POST", body: JSON.stringify({ name: b.dataset.remove }) });
       accounts(res.ok ? "" : await detail(res, "Couldn't remove it."));
     }));
+  }
+  // Model and effort for one account (the active one from the menu). Each brain says what it has (/api/accounts/brain).
+  let brainView = null;
+  async function brain(name = "", msg = "", force = false) {
+    accountsOpen = false;
+    if (!lastView) { const r = await api("/api/accounts").catch(() => null); if (r && r.ok) lastView = await r.json(); }
+    const acct = (lastView?.accounts || []).find((a) => a.name === (name || lastView?.active));
+    const title = acct ? acct.label : "this account";
+    if (!brainView || brainView.name !== name || force) {
+      open("Model and effort", `<p class="hint">Asking ${esc(title)} which models it has…</p>`);
+      const r = await api(`/api/accounts/brain?name=${encodeURIComponent(name)}${force ? "&force=1" : ""}`).catch(() => null);
+      if (!r || !r.ok) return fail("Model and effort");
+      brainView = await r.json();
+      if (!name) name = brainView.name;
+    }
+    const v = brainView;
+    const label = (lastView?.accounts || []).find((a) => a.name === v.name)?.label || v.name;
+    if (!v.can_choose) {
+      return open("Model and effort", `<p class="hint">${esc(v.why)}</p>
+        <div class="panel-actions"><button class="btn ghost" id="brain-back" type="button">Back</button></div>`), ($("brain-back").onclick = () => accounts());
+    }
+    let pick = { model: v.model, effort: v.effort };
+    const known = v.models.some((m) => m.id === pick.model);
+    const draw = () => {
+      const m = v.models.find((x) => x.id === pick.model);
+      const efforts = m ? m.efforts : v.models.length ? [] : ["low", "medium", "high", "xhigh", "max"];
+      if (pick.effort && efforts.length && !efforts.includes(pick.effort)) pick.effort = "";
+      const row = (x) => `<li><button class="row-btn" type="button" role="radio" aria-checked="${x.id === pick.model}" data-pick="${esc(x.id)}">
+          <span class="what">${esc(x.label)}${x.id ? ` <small dir="ltr">${esc(x.id)}</small>` : ""}</span>${x.note ? `<span class="how">${esc(x.note)}</span>` : ""}</button></li>`;
+      const main = v.models.filter((x) => !x.more), more = v.models.filter((x) => x.more);
+      $("brain-models").innerHTML = `<ul class="rows brain-list" role="radiogroup" aria-label="Model">${main.map(row).join("")}</ul>
+        ${more.length ? `<details class="brain-more" ${more.some((x) => x.id === pick.model) ? "open" : ""}><summary>Older models</summary><ul class="rows brain-list" role="radiogroup">${more.map(row).join("")}</ul></details>` : ""}`;
+      $("brain-efforts").innerHTML = efforts.length || !v.models.length
+        ? `<h3>Effort</h3><div class="effort-seg" role="radiogroup" aria-label="Effort">${["", ...efforts].map((e) => `<button type="button" role="radio" aria-checked="${e === pick.effort}" data-effort="${e}">${e ? esc(EFFORT[e] || e) : "Default"}</button>`).join("")}</div>
+           <p class="hint">${m && m.default_effort ? `Default for this model: ${esc(EFFORT[m.default_effort] || m.default_effort)}. ` : ""}More effort thinks longer and uses more of the allowance.</p>`
+        : `<p class="hint">This model has no effort setting.</p>`;
+      $("brain-models").querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => { pick.model = b.dataset.pick; $("brain-custom").value = ""; draw(); }));
+      $("brain-efforts").querySelectorAll("[data-effort]").forEach((b) => (b.onclick = () => { pick.effort = b.dataset.effort; draw(); }));
+    };
+    open("Model and effort", `
+      <p class="hint">For <b>${esc(label)}</b> (${esc(ENGINE[v.engine] || "Claude")}). It takes effect from the next message; the conversation carries on.</p>
+      ${msg || v.why ? `<p class="hint" role="status">${esc(msg || v.why)}</p>` : ""}
+      <div id="brain-models"></div>
+      <div id="brain-efforts"></div>
+      <label class="field">Or type a model <input id="brain-custom" dir="ltr" autocomplete="off" spellcheck="false" placeholder="model id" value="${known ? "" : esc(pick.model)}"></label>
+      <div class="panel-actions sticky-actions"><button class="btn ghost" id="brain-back" type="button">Back</button><button class="btn ghost" id="brain-refresh" type="button">Refresh</button><button class="btn solid" id="brain-save" type="button">Save</button></div>`);
+    draw();
+    $("brain-custom").oninput = (e) => { if (e.target.value.trim()) { pick.model = e.target.value.trim(); draw(); } };
+    $("brain-back").onclick = () => accounts();
+    $("brain-refresh").onclick = () => brain(v.name, "", true);
+    $("brain-save").onclick = async () => {
+      const btn = $("brain-save"); btn.disabled = true; btn.textContent = "Saving…";
+      const res = await api("/api/accounts/brain", { method: "POST", body: JSON.stringify({ name: v.name, model: pick.model, effort: pick.effort }) }).catch(() => null);
+      if (!res || !res.ok) { btn.disabled = false; btn.textContent = "Save"; const why = res ? await detail(res, "Couldn't save it.") : "Couldn't reach the computer.";
+        const st = body.querySelector('[role="status"]'); if (st) st.textContent = why; else $("brain-models").insertAdjacentHTML("beforebegin", `<p class="hint" role="status">${esc(why)}</p>`); return; }
+      const got = await res.json();
+      brainView = { ...v, model: got.model, effort: got.effort };
+      const mm = v.models.find((x) => x.id === got.model);
+      accounts(`${label}: ${mm ? mm.label : got.model || "default model"}, ${got.effort ? (EFFORT[got.effort] || got.effort).toLowerCase() : "default"} effort.`, true);
+    };
   }
   // The free brain opens with the person's key from the download site (the same one that fetches updates).
   function freeKey(msg = "") {
@@ -529,7 +595,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
 
   // Another computer: forget what this one showed.
-  const reset = () => { lastView = null; accountsOpen = false; };
+  const reset = () => { lastView = null; accountsOpen = false; brainView = null; };
 
   // Files Alfred sent that the Linux app saved into ~/Downloads/Alfred, newest first.
   async function downloads(app) {
@@ -971,6 +1037,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   const phoneLockRefresh = () => { if (phoneLockOpen && !drawer.hidden && $("drawer-title").textContent === "Lock screen and Always On") phoneLock(); };
 
-  return { phoneLockRefresh, activity, projects, memory, skills, history, saver, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+  return { phoneLockRefresh, activity, projects, memory, skills, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

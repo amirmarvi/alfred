@@ -17,6 +17,13 @@ Your own API keys (pay as you go, billed by the provider; the official way to us
 Codex kinds (codex.py runs them):
   codex-default  "codex": this computer's own Codex login (~/.codex), listed once Codex is signed in here
   codex    a ChatGPT sign-in Alfred made into its own folder ~/.config/alfredo/accounts/<id>/ (CODEX_HOME)
+Antigravity (antigravity.py runs it):
+  agy-default  "antigravity": this computer's own `agy` sign-in (Google), listed once agy is installed here
+
+Every account may have its own model and effort (menu: Model and effort), kept under "brains":
+  {"brains": {"work": {"model": "opus", "effort": "high"}}}   "" = the brain's own default.
+For "api" accounts the model lives in the account itself (it's required there); only the effort is in "brains".
+The free brain's model is set by the hub, so it has no choice here.
 
 Add accounts from the app (menu: Account, Add an account; see login.py) or from a terminal:
     core/.venv/bin/python -m alfredo.accounts list | use <name> | remove <name>
@@ -41,8 +48,10 @@ from pathlib import Path
 
 DEFAULT = "default"
 CODEX_DEFAULT = "codex"  # this computer's own Codex login
+AGY_DEFAULT = "antigravity"  # this computer's own Antigravity (agy) login
 FREE = "free"            # Alfred's free brain on the hub
-RESERVED = {DEFAULT, CODEX_DEFAULT, FREE}
+RESERVED = {DEFAULT, CODEX_DEFAULT, AGY_DEFAULT, FREE}
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent", "minimal", "none")
 FREE_CONTEXT = 16384     # the cluster model's window (vLLM --max-model-len)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,39}$")
 LIMIT_LABEL = {"five_hour": "5-hour", "seven_day": "weekly", "seven_day_opus": "weekly Opus",
@@ -77,6 +86,7 @@ class Accounts:
         d.setdefault("active", FREE if os.environ.get("ALFREDO_INSTALL") else DEFAULT)
         d.setdefault("accounts", {})
         d.setdefault("limits", {})
+        d.setdefault("brains", {})
         for a in d["accounts"].values():
             a.setdefault("kind", "token" if "token" in a else "login")
         if d["active"] not in RESERVED and d["active"] not in d["accounts"]:
@@ -95,6 +105,7 @@ class Accounts:
     # ---- reading ----
     def names(self) -> list[str]:
         own = [CODEX_DEFAULT] if codex_here() else []
+        own += [AGY_DEFAULT] if agy_here() else []
         return [FREE, DEFAULT, *own, *sorted(self._load()["accounts"])]
 
     def active(self) -> str:
@@ -106,6 +117,8 @@ class Accounts:
             return {"kind": "default"}
         if name == CODEX_DEFAULT:
             return {"kind": "codex-default"}
+        if name == AGY_DEFAULT:
+            return {"kind": "agy-default"}
         if name == FREE:
             return {"kind": "hub"}
         return dict(self._load()["accounts"][name])
@@ -131,10 +144,45 @@ class Accounts:
                     "missing_key": "The free brain needs your key. Copy it from your page on " + hub_url().split("//")[-1]
                                    + " and paste it under Menu: Accounts and usage, Alfred's free brain."}
         return {"url": a["url"], "key": a.get("key", ""), "model": a.get("model", ""), "label": a.get("label") or name,
-                "context": a.get("context") or 32768}
+                "context": a.get("context") or 32768, "effort": self.brain(name)["effort"]}
+
+    def brain(self, name: str | None = None) -> dict:
+        """The model and effort chosen for an account: {"model", "effort"}, "" meaning the brain's own default."""
+        name = name or self.active()
+        d = self._load()
+        pick = d["brains"].get(name) or {}
+        model = str(pick.get("model") or "")
+        if name in d["accounts"] and d["accounts"][name].get("kind") == "api":
+            model = d["accounts"][name].get("model", "")
+        return {"model": model, "effort": str(pick.get("effort") or "")}
+
+    def set_brain(self, name: str, model: str = "", effort: str = "") -> dict:
+        """Choose the model and effort for an account (checked against the brain's list by the caller)."""
+        model, effort = str(model or "").strip(), str(effort or "").strip().lower()
+        if name not in self.names():
+            raise KeyError(name)
+        kind = self.get(name)["kind"]
+        if kind == "hub":
+            raise ValueError("The free brain's model is set by the hub; there's nothing to choose here.")
+        if len(model) > 120 or not re.fullmatch(r"[A-Za-z0-9._:/@\[\]-]*", model):
+            raise ValueError("That isn't a model name.")
+        if effort and effort not in EFFORTS:
+            raise ValueError(f"Effort is one of {', '.join(EFFORTS)}, or empty for the default.")
+        if kind == "api" and not model:
+            raise ValueError("An API account needs a model.")
+        d = self._load()
+        if kind == "api":
+            d["accounts"][name]["model"] = model
+            model = ""
+        if model or effort:
+            d["brains"][name] = {"model": model, "effort": effort}
+        else:
+            d["brains"].pop(name, None)
+        self._save(d)
+        return self.brain(name)
 
     def engine(self, name: str | None = None) -> str:
-        """Which engine runs this account, "claude" or "codex" (the active one by default)."""
+        """Which engine runs this account: "claude", "codex", "antigravity" or "api" (the active one by default)."""
         return engine_of(self.get(name or self.active())["kind"])
 
     def env(self, name: str | None = None) -> dict[str, str]:
@@ -157,14 +205,15 @@ class Accounts:
         out = []
         for n in self.names():
             a = self.get(n) if n in RESERVED else d["accounts"][n]
-            out.append({"name": n, "label": label(n), "kind": a["kind"], "engine": engine_of(a["kind"]),
+            out.append({"name": n, "label": label(n), "kind": a["kind"], "engine": engine_of(a["kind"]), **self.brain(n),
                         "email": a.get("email", "") or (f"{PROVIDERS.get(a.get('provider', ''), {}).get('label', 'API')} key"
                                                          + (f", {a['model']}" if a.get("model") else "") if a["kind"] in ("api", "apikey") else ""),
                         "plan": a.get("plan", ""), "active": n == d["active"], "limit": d["limits"].get(n),
                         **({"has_key": bool(self.update_key())} if a["kind"] == "hub" else {})})
         from .codex import find_codex
+        from .antigravity import find_agy
         return {"active": d["active"], "engine": self.engine(d["active"]), "codex_installed": find_codex() is not None,
-                "accounts": out}
+                "agy_installed": find_agy() is not None, "accounts": out}
 
     # ---- changing ----
     def check_name(self, name: str) -> str:
@@ -250,6 +299,7 @@ class Accounts:
             raise KeyError(name)
         gone = d["accounts"].pop(name)
         d["limits"].pop(name, None)
+        d["brains"].pop(name, None)
         if d["active"] == name:
             d["active"] = DEFAULT
         self._save(d)
@@ -337,6 +387,8 @@ def check_key(provider: str, key: str, url: str = "") -> dict:
 def engine_of(kind: str) -> str:
     if kind in ("hub", "api"):
         return "api"
+    if kind == "agy-default":
+        return "antigravity"
     return "codex" if kind in ("codex", "codex-default") else "claude"
 
 
@@ -347,9 +399,15 @@ def codex_here() -> bool:
     return (home / "auth.json").is_file() and find_codex() is not None
 
 
+def agy_here() -> bool:
+    """This computer has Antigravity's CLI (its sign-in is checked by the usage report)."""
+    from .antigravity import find_agy
+    return find_agy() is not None
+
+
 def label(name: str) -> str:
     return {DEFAULT: "This computer's Claude login", CODEX_DEFAULT: "This computer's Codex login",
-            FREE: "Alfred's free brain"}.get(name, name)
+            AGY_DEFAULT: "This computer's Antigravity login", FREE: "Alfred's free brain"}.get(name, name)
 
 
 def describe_limit(name: str, lim: dict) -> str:

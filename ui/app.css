@@ -405,6 +405,15 @@ body.is-empty .rituals::before { display: none; }
 .acct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .acct-head .how { font-size: 13px; color: var(--mute); margin-top: 2px; }
 .acct-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; }
+.acct-brain { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: -4px 0 8px; font-size: 13px; color: var(--mute); }
+.brain-list .row-btn[aria-checked="true"] { box-shadow: inset 3px 0 0 var(--lens); padding-inline-start: 12px; }
+.brain-list .row-btn[aria-checked="true"] .what { color: var(--lens); }
+.brain-more summary { padding: 10px 0; color: var(--mute); cursor: pointer; font-size: 14px; }
+.effort-seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 4px; padding: 3px; border-radius: 12px; background: var(--surface); border: 1px solid var(--hair); }
+.effort-seg button { min-height: 36px; padding: 6px 10px; font-size: 13.5px; color: var(--mute); background: none; border: 0; border-radius: 9px; cursor: pointer; }
+.sticky-actions { position: sticky; bottom: 0; margin: 14px -4px 0; padding: 12px 4px; background: linear-gradient(transparent, var(--solid) 30%); }
+#brain-efforts h3 { margin-top: 18px; }
+.effort-seg button[aria-checked="true"] { color: var(--fog); background: var(--lens); }
 .pill { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--lens); border: 1px solid var(--lens); padding: 1px 6px; margin-inline-start: 6px; }
 .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 18px; }
 .meter-head { display: flex; justify-content: space-between; font-size: 13px; color: var(--mute); }

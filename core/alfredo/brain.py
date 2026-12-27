@@ -38,8 +38,9 @@ from claude_agent_sdk import (
 )
 
 from .accounts import Accounts, describe_limit, label
+from .antigravity import AntigravityEngine
 from .api_engine import ApiEngine, ApiError
-from . import devops, documents, skills
+from . import brains, devops, documents, skills
 from .codex import CodexEngine, limit_info
 from .conversations import Conversations
 from .guard import assess
@@ -118,6 +119,15 @@ You're running on Codex here, not Claude Code. Where these notes say the Read, E
 files with shell commands (cat, sed -n, rg) and change them with apply_patch. Look at a picture with
 view_image. send_to_phone, the reminder tools, the agent tools, use_skill, make_document, cluster_health and
 find_logs are functions you can call directly.
+"""
+
+# Added to the persona when Alfred runs on Antigravity (agy): its own tool names, Alfred's tools over MCP.
+AGY_NOTE = """
+You're running on Antigravity here, not Claude Code. Where these notes say the Read, Edit or Write tool, use
+your own file tools (view_file, write_to_file, replace_file_content) and run_command for the shell.
+send_to_phone, the reminder tools, the agent tools, use_skill, make_document, cluster_health and find_logs are
+tools on the MCP server "alfred": call them with call_mcp_tool. Don't start background workflows, swarms or
+schedules of your own; reminders and daily rules are Alfred's, as described above.
 """
 
 MAX_SEND = 200 * 1024 * 1024
@@ -265,8 +275,9 @@ class Butler:
         self.client: ClaudeSDKClient | None = None
         self.session_id: str | None = None
         self.codex: CodexEngine | None = None   # when the active account runs on Codex
-        self.codex_threads: dict[str, str] = {}  # Codex account -> its thread (conversation) id
+        self.codex_threads: dict[str, str] = {}  # Codex/Antigravity account -> its thread (session) id
         self.api: ApiEngine | None = None        # when the active account runs on a chat API (the free brain)
+        self.agy: AntigravityEngine | None = None  # when the active account runs on Antigravity (agy)
         self.handoff: str | None = None  # recent conversation to give an engine that takes over
         self._worker: asyncio.Task | None = None
         # What Alfred is doing right now, live on every screen (never kept in the history).
@@ -291,7 +302,10 @@ class Butler:
 
     # ---- lifecycle ----
     def _options(self, resume: str | None) -> ClaudeAgentOptions:
+        pick = self.accounts.brain()
         return ClaudeAgentOptions(
+            model=pick["model"] or brains.env_default("claude") or None,
+            effort=pick["effort"] or None,  # Model and effort, per account; None = Claude Code's own default
             cwd=str(self.workdir),
             mcp_servers={"alfred": self._tools},
             system_prompt={"type": "preset", "preset": "claude_code",
@@ -343,27 +357,46 @@ class Butler:
     def engine_label(self) -> str:
         if self.engine == "api":
             return self.accounts.api_conf()["label"]
-        return "Codex" if self.engine == "codex" else "Claude"
+        return {"codex": "Codex", "antigravity": "Antigravity"}.get(self.engine, "Claude")
 
     def _thread_key(self, name: str | None = None) -> str:
         """Which conversation an account continues: every Claude account shares one session (same
-        projects folder); each Codex account keeps its own thread (Codex stores them in its own home)."""
+        projects folder); each Codex or Antigravity account keeps its own thread (they store them themselves)."""
         name = name or self.accounts.active()
         engine = self.accounts.engine(name)
         return "claude" if engine == "claude" else f"{engine}:{name}"
 
     async def _connect(self, quiet: bool = True) -> None:
         if self.engine == "api":
-            self.client, self.codex = None, None
+            self.client, self.codex, self.agy = None, None, None
             name = self.accounts.active()
             self.api = ApiEngine(self, name, self.accounts.api_conf(name), self._persona())
             await self.api.connect()
             return
         self.api = None
+        if self.engine == "antigravity":
+            self.client, self.codex = None, None
+            name, pick = self.accounts.active(), self.accounts.brain()
+            agy = AntigravityEngine(self, self.codex_threads.get(name), self._persona() + AGY_NOTE,
+                                    pick["model"] or brains.env_default("antigravity"), pick["effort"])
+            try:
+                await agy.connect()
+            except Exception as exc:  # keep serving: the next turn tries again and says what's wrong
+                await agy.close()
+                if not quiet:
+                    raise
+                print(f"[alfred] Antigravity didn't start: {exc}", file=sys.stderr, flush=True)
+                return
+            self.agy = agy
+            self.codex_threads[name] = agy.session_id
+            self._save()
+            return
+        self.agy = None
         if self.engine == "codex":
             self.client = None
-            name = self.accounts.active()
-            engine = CodexEngine(self, self.accounts.env(), self.codex_threads.get(name), self._persona() + CODEX_NOTE)
+            name, pick = self.accounts.active(), self.accounts.brain()
+            engine = CodexEngine(self, self.accounts.env(), self.codex_threads.get(name), self._persona() + CODEX_NOTE,
+                                 pick["model"] or brains.env_default("codex"), pick["effort"])
             try:
                 await engine.connect()
             except Exception as exc:  # keep serving: the next turn tries again and says what's wrong
@@ -401,6 +434,9 @@ class Butler:
         if self.api:
             await self.api.close()
             self.api = None
+        if self.agy:
+            await self.agy.close()
+            self.agy = None
 
     def _put_away(self) -> None:
         """Keep the current conversation with the past ones (the brains' own memory of it included), then forget it here."""
@@ -504,6 +540,24 @@ class Butler:
         await self.alert("good", f"Now using the {label(name)} account ({self.engine_label}). The conversation carries on.",
                          kind="account")
 
+    async def set_brain(self, name: str, model: str, effort: str) -> dict:
+        """Choose an account's model and effort; the active one switches at once and the conversation carries on."""
+        if name not in self.accounts.names():
+            raise KeyError(name)
+        active = name == self.accounts.active()
+        if active and self.busy:
+            raise RuntimeError("Alfred is in the middle of something. Change it when that's done, or stop it first.")
+        before = self.accounts.brain(name)
+        got = self.accounts.set_brain(name, model, effort)
+        if active and got != before:
+            if self.agy and self.agy.srv and self.agy.srv.alive:
+                await self.agy.apply(got["model"], got["effort"])  # Antigravity changes it in the same session
+            else:
+                await self.stop()
+                await self.start()  # resumes the same conversation with the new model
+        await self.broadcast({"type": "account", **self.accounts.public()})
+        return got
+
     # ---- talking ----
     async def say(self, text: str, cid: str | None) -> None:
         await self.queue.put((text, cid, None))
@@ -515,6 +569,8 @@ class Butler:
     async def interrupt(self) -> None:
         if self.api and self.busy:
             await self.api.interrupt()
+        elif self.agy and self.busy:
+            await self.agy.interrupt()
         elif self.codex and self.busy:
             await self.codex.interrupt()
         elif self.client and self.busy:
@@ -606,6 +662,12 @@ class Butler:
                     if not self.api:
                         await self._connect(quiet=False)
                     final = await self.api.turn(prompt)
+                elif self.engine == "antigravity":
+                    if not self.agy:
+                        await self._connect(quiet=False)
+                    final = await self.agy.turn(prompt)
+                    if self.agy.session_id:
+                        self.codex_threads[self.accounts.active()] = self.agy.session_id
                 elif self.engine == "codex":
                     if not self.codex:
                         await self._connect(quiet=False)

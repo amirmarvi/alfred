@@ -242,6 +242,9 @@ class Usage:
                      "Alfred's own costs are under Activity and cost."}
             elif entry["kind"] in ("codex", "codex-default"):
                 r = await codex_report(name, self.accounts.env(name))
+            elif entry["kind"] == "agy-default":
+                from .antigravity import usage_report
+                r = await usage_report(name)
             else:
                 # Renew only Alfred's own sign-ins, and never the one the engine is using right now.
                 may_renew = entry["kind"] == "login" and name != self.accounts.active()

@@ -20,6 +20,7 @@ class Model:
     """Plays a model: first asks for a command, then answers with what it saw. `status` forces an error."""
     def __init__(self):
         self.seen, self.status, self.command = [], 200, "echo hello-from-alfred"
+        self.no_effort = False  # answer 400 to reasoning_effort, like a model that doesn't reason
 
 
 @pytest.fixture
@@ -33,6 +34,12 @@ def model(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             m.seen.append({"auth": self.headers.get("Authorization"), "body": body})
+            if m.no_effort and "reasoning_effort" in body:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": {"message": "Unrecognized request argument supplied: reasoning_effort"}}).encode())
+                return
             if m.status != 200:
                 self.send_response(m.status)
                 self.send_header("Content-Type", "application/json")
@@ -164,3 +171,22 @@ def test_long_conversations_are_trimmed_to_fit():
     msgs = api_engine.fit(system, big, 2500)
     assert msgs[1]["content"] == "do it" and msgs[2]["role"] == "assistant" and msgs[-1]["tool_call_id"] == "b29"
     assert api_engine.tokens(msgs[1:]) <= 2500 - api_engine.tokens(system)
+
+
+def test_effort_is_sent_and_dropped_when_refused(butler, model, monkeypatch):
+    import os
+    url = os.environ["ALFREDO_HUB_URL"] + "/v1"
+    butler.accounts.add_key("mine", "custom", "sk-" + "x" * 30, "m1", url)
+    butler.accounts.set_brain("mine", "m2", "high")
+    butler.accounts.set_active("mine")
+    butler.records.set_access("full")
+    end, = run(butler, "say hello")
+    assert end["text"] == "It said: hello-from-alfred"
+    assert model.seen[0]["body"]["model"] == "m2" and model.seen[0]["body"]["reasoning_effort"] == "high"
+    model.seen.clear()
+    model.no_effort = True
+    end, = run(butler, "say hello")
+    assert end["text"] == "It said: hello-from-alfred"
+    assert "reasoning_effort" in model.seen[0]["body"] and "reasoning_effort" not in model.seen[1]["body"]
+    assert "reasoning_effort" not in model.seen[-1]["body"]  # left out for the rest of the conversation
+    assert any(e["type"] == "alert" and "effort" in e["text"] for e in butler.sent)

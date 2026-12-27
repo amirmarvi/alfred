@@ -125,6 +125,8 @@ class AppServerError(RuntimeError):
 class AppServer:
     """One `codex app-server` process and its JSON-RPC line protocol."""
 
+    NAME = "Codex"  # who's talking, in error messages (antigravity.AcpServer reuses this class)
+
     def __init__(self, env: dict[str, str] | None = None,
                  on_notify: Callable[[str, dict], Awaitable[None]] | None = None,
                  on_request: Callable[[str, dict], Awaitable[Any]] | None = None):
@@ -166,7 +168,7 @@ class AppServer:
 
     async def _send(self, obj: dict) -> None:
         if not self.alive:
-            raise AppServerError("Codex stopped. " + self.why())
+            raise AppServerError(f"{self.NAME} stopped. " + self.why())
         self.proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
         await self.proc.stdin.drain()
 
@@ -201,7 +203,7 @@ class AppServer:
                     fut = self._waiting.get(msg.get("id"))
                     if fut and not fut.done():
                         if "error" in msg:
-                            fut.set_exception(AppServerError((msg["error"] or {}).get("message") or "Codex refused"))
+                            fut.set_exception(AppServerError((msg["error"] or {}).get("message") or f"{self.NAME} refused"))
                         else:
                             fut.set_result(msg.get("result"))
                 elif "id" in msg:  # Codex asks us something (approval, tool call): answer without blocking the reader
@@ -210,12 +212,12 @@ class AppServer:
                     try:
                         await self.on_notify(msg["method"], msg.get("params") or {})
                     except Exception as e:  # one bad event must never stop the conversation
-                        print(f"[alfred codex] {msg['method']}: {e!r}", file=sys.stderr, flush=True)
+                        print(f"[alfred {self.NAME.lower()}] {msg['method']}: {e!r}", file=sys.stderr, flush=True)
         finally:
             self.closed.set()
             for fut in self._waiting.values():
                 if not fut.done():
-                    fut.set_exception(AppServerError("Codex stopped. " + self.why()))
+                    fut.set_exception(AppServerError(f"{self.NAME} stopped. " + self.why()))
 
     async def _answer(self, msg: dict) -> None:
         try:
@@ -266,9 +268,11 @@ async def probe(env: dict[str, str]) -> dict:
 class CodexEngine:
     """Alfred's conversation on Codex. Butler calls connect, turn, interrupt, compact and close."""
 
-    def __init__(self, butler, env: dict[str, str], thread_id: str | None, instructions: str):
+    def __init__(self, butler, env: dict[str, str], thread_id: str | None, instructions: str,
+                 model: str = "", effort: str = ""):
         self.butler = butler
         self.env = env
+        self.model, self.effort = model, effort  # Model and effort for this account ("" = Codex's own)
         self.thread_id = thread_id
         self.instructions = instructions
         self.srv: AppServer | None = None
@@ -283,7 +287,7 @@ class CodexEngine:
     def _thread_params(self) -> dict:
         return {"cwd": str(self.butler.workdir), "approvalPolicy": "untrusted", "sandbox": "danger-full-access",
                 "developerInstructions": self.instructions,
-                **({"model": os.environ["ALFREDO_CODEX_MODEL"]} if os.environ.get("ALFREDO_CODEX_MODEL") else {})}
+                **({"model": self.model} if self.model else {})}
 
     async def connect(self) -> None:
         self.srv = AppServer(self.env, self._notify, self._request)
@@ -320,7 +324,9 @@ class CodexEngine:
         self._final, self._error, self._items = "", "", {}
         self._usage = {"input_tokens": 0, "output_tokens": 0}
         self._done = asyncio.get_running_loop().create_future()
-        res = await self.srv.request("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": prompt}]})
+        res = await self.srv.request("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": prompt}],
+                                                    **({"model": self.model} if self.model else {}),
+                                                    **({"effort": self.effort} if self.effort else {})})
         self.turn_id = (res or {}).get("turn", {}).get("id")
         closed = asyncio.create_task(self.srv.closed.wait())
         try:

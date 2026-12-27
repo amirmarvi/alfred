@@ -505,7 +505,7 @@ const FA = {
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
   "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
-  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Past conversations": "گفتگوهای قبلی", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
+  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Past conversations": "گفتگوهای قبلی", "Model and effort": "مدل و میزان تلاش", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
   "Read replies aloud": "خواندن پاسخ‌ها با صدا", "Keep listening after a reply": "گوش دادن بعد از پاسخ", "type": "نوشتن", "menu": "منو", "Latest": "تازه‌ترین",
   "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
@@ -913,6 +913,7 @@ menu.onclick = async (e) => {
   if (a === "agents") panels.agents();
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
+  if (a === "brain") panels.brain();
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
   if (a === "saver") panels.saver();
@@ -1154,7 +1155,7 @@ api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.ac
 
 let lastUsage = {};
 let engineName = "Claude";  // what Alfred runs on now: Claude, Codex or the free brain (accounts.py)
-function engineOf(e) { return e === "codex" ? "Codex" : e === "api" ? "Alfred's free brain" : "Claude"; }
+function engineOf(e) { return e === "codex" ? "Codex" : e === "antigravity" ? "Antigravity" : e === "api" ? "Alfred's free brain" : "Claude"; }
 let welcomeChecked = false;
 function setAccount(pub) {
   const a = pub.accounts?.find((x) => x.active);
