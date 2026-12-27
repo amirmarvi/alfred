@@ -976,6 +976,7 @@ async function installUpdate() {
     const tick = () => {
       const s = JSON.parse(native.updateStatus() || "{}");
       const secs = Math.round((Date.now() - started) / 1000);
+      if (s.state === "checking") n.textContent = "Checking for the newest version…";
       if (s.state === "downloading") {
         seen = true;
         const pct = s.total ? Math.floor((s.done * 100) / s.total) : 0;

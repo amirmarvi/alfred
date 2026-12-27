@@ -171,8 +171,7 @@ final class Updates {
 
     /** Downloads, checks and installs the newer version (Android asks the person to confirm). */
     static void install(Activity a) {
-        JSONObject m = found(a);
-        if (m == null || "downloading".equals(state) || "installing".equals(state)) return;
+        if ("downloading".equals(state) || "installing".equals(state) || "checking".equals(state)) return;
         if (!a.getPackageManager().canRequestPackageInstalls()) {
             state = "needs_permission";
             error = "Allow Alfred to install updates, then tap Update Alfred again.";
@@ -180,9 +179,13 @@ final class Updates {
             return;
         }
         Context c = a.getApplicationContext();
-        // Say so at once (the page polls status every second), before the first byte arrives.
-        state = "downloading"; error = ""; done = 0; total = m.optLong("size"); attempt = 1;
+        // Ask the hub first: what the phone remembers may be old (a version it has since installed).
+        state = "checking"; error = ""; done = 0; total = 0; attempt = 0; via = "";
         new Thread(() -> {
+            state = "idle";
+            JSONObject m = check(c);
+            if (m == null) return;  // nothing newer (or the check failed: error says why)
+            state = "downloading"; error = ""; total = m.optLong("size"); attempt = 1;
             File dir = new File(c.getCacheDir(), "updates");
             File apk = new File(dir, m.optString("file"));
             try {
