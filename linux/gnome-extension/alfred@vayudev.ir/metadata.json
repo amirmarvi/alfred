@@ -1,0 +1,9 @@
+{
+  "uuid": "alfred@vayudev.ir",
+  "name": "Alfred",
+  "description": "Alfred's desk mode as your screensaver, and Alfred's live slides on the lock screen. GNOME still checks your password: this only draws beside it. Needs Alfred running on this computer.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "session-modes": ["user", "unlock-dialog"],
+  "url": "https://alfred.vayudev.ir",
+  "version": 1
+}

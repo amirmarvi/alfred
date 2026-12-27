@@ -1,0 +1,34 @@
+/* Alfred on GNOME's lock screen: the night palette of the app (night #0D1726, lens cyan #4FD8FF, ink #E3F5FF,
+   amber #F4C430 only for "needs a look"). Drawn beside GNOME's own clock and password box. */
+.alfred-lock-panel {
+  margin-left: 72px;
+  padding: 28px 30px 24px;
+  border-radius: 22px;
+  background-color: rgba(9, 18, 31, 0.72);
+  border: 1px solid rgba(79, 216, 255, 0.22);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  spacing: 6px;
+}
+.alfred-lock-head { spacing: 16px; padding-bottom: 18px; margin-bottom: 8px; border-bottom: 1px solid rgba(79, 216, 255, 0.14); }
+.alfred-lock-drop { color: #4FD8FF; }
+.alfred-lock-word { font-size: 18px; font-weight: 600; letter-spacing: 5px; color: #E3F5FF; }
+.alfred-lock-status { font-size: 13px; color: #8FB3C8; padding-top: 3px; }
+.alfred-lock-chapter { font-size: 12.5px; color: #4FD8FF; padding-top: 10px; }
+.alfred-lock-title { font-size: 22px; font-weight: 600; color: #E3F5FF; padding-bottom: 10px; }
+.alfred-lock-body { spacing: 12px; min-height: 230px; }
+.alfred-lock-big { spacing: 12px; padding-bottom: 6px; }
+.alfred-lock-big-n { font-size: 40px; font-weight: 600; color: #E3F5FF; }
+.alfred-lock-big-w { font-size: 14px; color: #8FB3C8; padding-bottom: 6px; }
+.alfred-lock-row { spacing: 14px; }
+.alfred-lock-name { font-size: 13.5px; color: #E3F5FF; width: 150px; }
+.alfred-lock-track { height: 6px; border-radius: 3px; background-color: rgba(79, 216, 255, 0.10); }
+.alfred-lock-fill { height: 6px; border-radius: 3px; background-color: #4FD8FF; }
+.alfred-lock-fill.hot { background-color: #F4C430; }
+.alfred-lock-value { font-size: 13px; color: #8FB3C8; width: 64px; text-align: right; font-feature-settings: "tnum"; }
+.alfred-lock-value.hot { color: #F4C430; }
+.alfred-lock-line { font-size: 13.5px; color: #C9DCE8; }
+.alfred-lock-line.warn { color: #F4C430; }
+.alfred-lock-line.dim { color: #6F8CA0; }
+.alfred-lock-rail { spacing: 5px; padding-top: 18px; }
+.alfred-lock-step { width: 18px; height: 4px; border-radius: 2px; background-color: rgba(79, 216, 255, 0.18); }
+.alfred-lock-step.on { width: 34px; background-color: #4FD8FF; }

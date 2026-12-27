@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import socket
 import time
 from collections import deque
@@ -506,6 +507,68 @@ async def overview(request: Request):
             "alfred": {"version": updater.current, "engine": butler.engine, "account": butler.accounts.active(),
                        "today": records.today(), "access": records.access(), "peers": peers.public(),
                        "health": watchdog.health, "issues": list(watchdog.issues.values())[:3]}}
+
+
+# ---- the Linux screensaver and lock screen (GNOME extension linux/gnome-extension/alfred@vayudev.ir) ----
+SAVER_FILE = HOME / "screensaver.json"
+SAVER_DEFAULTS = {"enabled": True, "after_min": 5, "lock_after_min": 10, "lock_screen": True}
+SAVER_EXT = "alfred@vayudev.ir"
+
+
+async def _saver_view() -> dict:
+    try:
+        saved = json.loads(SAVER_FILE.read_text())
+    except (OSError, ValueError):
+        saved = {}
+    view = {**SAVER_DEFAULTS, **{k: saved[k] for k in SAVER_DEFAULTS if k in saved}}
+    tool = shutil.which("gnome-extensions")
+    installed = any((d / SAVER_EXT / "extension.js").exists() for d in
+                    (Path.home() / ".local/share/gnome-shell/extensions", Path("/usr/share/gnome-shell/extensions")))
+    state, blank = "", 0
+    if tool and installed:
+        p = await asyncio.create_subprocess_exec(tool, "info", SAVER_EXT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await p.communicate()
+        state = next((l.split(":", 1)[1].strip() for l in out.decode(errors="replace").splitlines() if l.strip().startswith("State:")), "")
+        g = await asyncio.create_subprocess_exec("gsettings", "get", "org.gnome.desktop.session", "idle-delay",
+                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        gout, _ = await g.communicate()
+        blank = int(gout.split()[-1]) if gout.split() and gout.split()[-1].isdigit() else 0
+    # GNOME loads a newly installed extension only at login: until then it is not ACTIVE
+    return {**view, "gnome": bool(tool), "available": bool(tool and installed), "state": state.upper(), "active": state.upper() in ("ACTIVE", "ENABLED"),
+            "gnome_blank_after": blank}
+
+
+@app.get("/api/screensaver")
+async def get_screensaver(request: Request):
+    _device(request, desktop=True)
+    return await _saver_view()
+
+
+@app.put("/api/screensaver")
+async def put_screensaver(body: dict, request: Request):
+    _device(request, desktop=True)
+    cur = await _saver_view()
+    new = {k: cur[k] for k in SAVER_DEFAULTS}
+    for k in ("enabled", "lock_screen"):
+        if k in body:
+            new[k] = bool(body[k])
+    for k in ("after_min", "lock_after_min"):
+        if k in body:
+            try:
+                new[k] = max(0, min(240, int(body[k])))
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{k} must be a number of minutes")
+    if new["lock_after_min"] and new["after_min"] and new["lock_after_min"] < new["after_min"]:
+        new["lock_after_min"] = new["after_min"]  # it locks after the screensaver has started, never before
+    SAVER_FILE.write_text(json.dumps({**new, "port": PORT}, indent=1))
+    os.chmod(SAVER_FILE, 0o600)
+    tool = shutil.which("gnome-extensions")
+    if tool and cur["available"]:
+        on = new["enabled"] or new["lock_screen"] or new["lock_after_min"] > 0
+        p = await asyncio.create_subprocess_exec(tool, "enable" if on else "disable", SAVER_EXT,
+                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        await p.wait()
+    return await _saver_view()
 
 
 @app.post("/api/brief")

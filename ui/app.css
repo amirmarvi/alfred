@@ -1110,3 +1110,16 @@ details.skill summary::-webkit-details-marker { display: none; }
 }
 /* the conversation's scrollbar: a thin line in the night palette instead of the system's grey one */
 .log, .menu, .drawer, .sw-sheet { scrollbar-width: thin; scrollbar-color: rgba(79,216,255,.22) transparent; }
+
+/* the Linux screensaver window: desk mode with nothing to click */
+body.saver, body.saver * { cursor: none !important; }
+body.saver .desk-hint, body.saver .dk-nav { display: none; }
+/* screensaver and lock screen settings */
+.saver-form { display: grid; gap: 2px; margin-bottom: 14px; }
+.saver-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--hair); cursor: pointer; }
+.saver-row span { display: grid; gap: 3px; }
+.saver-row b { font-weight: 500; }
+.saver-row small { color: var(--mute); font-size: 12.5px; line-height: 1.45; }
+.saver-row input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--lens); }
+.saver-row select { min-height: 36px; padding: 0 10px; background: var(--solid-2); color: var(--ink); border: 1px solid var(--hair); border-radius: 8px; font: inherit; }
+.hint.err { color: var(--amber); }

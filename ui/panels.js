@@ -867,6 +867,44 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     if (near) log.scrollTop = log.scrollHeight;
   }
 
-  return { activity, projects, memory, skills, history, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+  // The Linux screensaver (desk mode while you're away) and Alfred on the lock screen: GNOME extension
+  // alfred@vayudev.ir, settings in ~/.config/alfredo/screensaver.json through /api/screensaver.
+  async function saver(msg = "") {
+    const r = await api("/api/screensaver"); if (!r.ok) return fail("Screensaver and lock screen");
+    drawSaver(await r.json(), msg);
+  }
+  function drawSaver(v, msg = "") {
+    const mins = (list, cur, never) => list.map((m) => `<option value="${m}"${m === cur ? " selected" : ""}>${m ? `${m} min` : never}</option>`).join("");
+    const note = !v.available
+      ? `<p class="hint err">The GNOME part isn't installed on this computer. Install Alfred again (or run <code>linux/install.sh</code>), then log out and back in once.</p>`
+      : !v.active
+        ? `<p class="hint">Log out and back in once to start it: GNOME only loads a new extension at login.</p>`
+        : `<p class="hint">Running. Leave the computer alone for ${v.after_min} minutes to see it.</p>`;
+    const blank = v.gnome_blank_after && v.gnome_blank_after < v.after_min * 60
+      ? `<p class="hint err">GNOME turns the screen off after ${Math.round(v.gnome_blank_after / 60)} min, before the screensaver starts. Change it in Settings: Power, Screen Blank.</p>` : "";
+    open("Screensaver and lock screen", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <form class="saver-form" id="saver-form">
+        <label class="saver-row"><span><b>Desk mode while I'm away</b><small>Alfred's desk mode fills the screen; the first touch brings your windows back.</small></span>
+          <input type="checkbox" name="enabled" ${v.enabled ? "checked" : ""}></label>
+        <label class="saver-row"><span><b>Start after</b></span><select name="after_min">${mins([1, 2, 3, 5, 10, 15, 20, 30], v.after_min)}</select></label>
+        <label class="saver-row"><span><b>Lock the computer after</b><small>Counted from your last touch. Your Linux password opens it, as always.</small></span>
+          <select name="lock_after_min">${mins([0, 5, 10, 15, 20, 30, 45, 60], v.lock_after_min, "Never")}</select></label>
+        <label class="saver-row"><span><b>Alfred on the lock screen</b><small>Live slides beside GNOME's password box. Anyone at the locked screen can read them.</small></span>
+          <input type="checkbox" name="lock_screen" ${v.lock_screen ? "checked" : ""}></label>
+      </form>
+      ${note}${blank}`);
+    const form = body.querySelector("#saver-form");
+    form.onchange = async () => {
+      const f = new FormData(form);
+      const payload = { enabled: f.has("enabled"), lock_screen: f.has("lock_screen"), after_min: +f.get("after_min"), lock_after_min: +f.get("lock_after_min") };
+      const r = await api("/api/screensaver", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      if (!r.ok) return drawSaver(v, "Couldn't save that. Check the connection.");
+      const nv = await r.json();
+      drawSaver(nv, nv.lock_after_min !== payload.lock_after_min ? "It locks only after the screensaver has started, so the lock time moved to match." : "Saved.");
+    };
+  }
+
+  return { activity, projects, memory, skills, history, saver, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

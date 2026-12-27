@@ -52,6 +52,7 @@ BRIDGE = """
     reveal: (path) => call("reveal", { path }),
     list: () => call("list"),
     folder: () => call("folder"),
+    saverOff: () => call("saver_off"),
   };
 })();
 """
@@ -105,10 +106,22 @@ class Alfred(Gtk.Application):
         self.win.set_default_size(1280, 860)
         self.win.set_icon_name("alfredo")
 
-        data = WebKit2.WebsiteDataManager(base_data_directory=str(CONF / "webkit" / "data"),
-                                          base_cache_directory=str(CONF / "webkit" / "cache"))
-        ctx = WebKit2.WebContext.new_with_website_data_manager(data)
-        ctx.connect("download-started", self.on_download)
+        self.web = self.make_web()
+        self.web.connect("web-process-terminated", lambda *_: self.load())
+        self.web.connect("load-failed", self.on_load_failed)
+
+        self.win.add(self.web)
+        self.add_shortcuts()
+        self.win.show_all()
+        self.load()
+
+    def make_web(self):
+        """A page view signed in to this computer's Alfred; the main window and the screensaver share one context."""
+        if not getattr(self, "ctx", None):
+            data = WebKit2.WebsiteDataManager(base_data_directory=str(CONF / "webkit" / "data"),
+                                              base_cache_directory=str(CONF / "webkit" / "cache"))
+            self.ctx = WebKit2.WebContext.new_with_website_data_manager(data)
+            self.ctx.connect("download-started", self.on_download)
 
         content = WebKit2.UserContentManager()
         content.add_script(WebKit2.UserScript.new(BRIDGE, WebKit2.UserContentInjectedFrames.TOP_FRAME,
@@ -117,11 +130,11 @@ class Alfred(Gtk.Application):
         content.connect("script-message-received::alfred", self.on_message)
 
         policies = WebKit2.WebsitePolicies(autoplay=WebKit2.AutoplayPolicy.ALLOW)
-        self.web = WebKit2.WebView(web_context=ctx, user_content_manager=content, website_policies=policies)
+        web = WebKit2.WebView(web_context=self.ctx, user_content_manager=content, website_policies=policies)
         night = Gdk.RGBA()
         night.parse("#0D1726")  # the splash's colour from the first frame, so the window never flashes white
-        self.web.set_background_color(night)
-        s = self.web.get_settings()
+        web.set_background_color(night)
+        s = web.get_settings()
         s.set_enable_media_stream(True)
         s.set_enable_mediasource(True)
         s.set_enable_webaudio(True)
@@ -129,16 +142,34 @@ class Alfred(Gtk.Application):
         s.set_javascript_can_access_clipboard(True)
         s.set_enable_developer_extras(bool(os.environ.get("ALFREDO_DEVTOOLS")))
         s.set_user_agent_with_application_details("Alfred", "1")
+        web.connect("permission-request", self.on_permission)
+        web.connect("decide-policy", self.on_policy)
+        return web
 
-        self.web.connect("permission-request", self.on_permission)
-        self.web.connect("decide-policy", self.on_policy)
-        self.web.connect("web-process-terminated", lambda *_: self.load())
-        self.web.connect("load-failed", self.on_load_failed)
+    # ---- screensaver: desk mode full screen while you're away (asked for by the GNOME extension) ----
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.saver = None
+        act = Gio.SimpleAction.new("screensaver", GLib.VariantType.new("b"))
+        act.connect("activate", lambda _a, on: self.screensaver(on.get_boolean()))
+        self.add_action(act)
 
-        self.win.add(self.web)
-        self.add_shortcuts()
-        self.win.show_all()
-        self.load()
+    def screensaver(self, on: bool):
+        if not on:
+            if self.saver:
+                self.saver.destroy()
+                self.saver = None
+            return
+        if self.saver or not token():
+            return
+        self.saver = Gtk.Window(application=self, title="Alfred screensaver")
+        self.saver.set_icon_name("alfredo")
+        web = self.make_web()
+        self.saver.add(web)
+        self.saver.connect("destroy", lambda *_: setattr(self, "saver", None))
+        self.saver.fullscreen()
+        self.saver.show_all()
+        web.load_uri(f"{BASE}/#t={token()}&saver=1")
 
     def add_shortcuts(self):
         for name, keys, fn in (("reload", ["<Control>r", "F5"], lambda *_: self.load()),
@@ -251,6 +282,8 @@ class Alfred(Gtk.Application):
             self.reply(rid, {"ok": True})
         elif cmd == "list":
             self.reply(rid, self.listing())
+        elif cmd == "saver_off":  # a key or click in the screensaver window
+            self.screensaver(False)
 
     def save(self, rid, fid: str, name: str):
         """Fetch a file Alfred sent (/api/files/<id>) straight into ~/Downloads/Alfred."""

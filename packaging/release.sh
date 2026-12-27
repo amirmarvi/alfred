@@ -73,6 +73,9 @@ fi
 # 5. System files: the service every user gets, the launcher, the icon, the sudo rule for updates, settings.
 install -Dm644 "$ROOT/packaging/debian/alfredo.service" "$P/usr/lib/systemd/user/alfredo.service"
 install -Dm644 "$ROOT/packaging/debian/alfredo.desktop" "$P/usr/share/applications/alfredo.desktop"
+# the screensaver and lock screen extension, for every user on GNOME (each one turns it on in Alfred's menu)
+mkdir -p "$P/usr/share/gnome-shell/extensions/alfred@vayudev.ir"
+cp -r "$ROOT/linux/gnome-extension/alfred@vayudev.ir/." "$P/usr/share/gnome-shell/extensions/alfred@vayudev.ir/"
 install -Dm644 "$ROOT/ui/icon.svg" "$P/usr/share/icons/hicolor/scalable/apps/alfredo.svg"
 install -Dm440 "$ROOT/packaging/debian/sudoers" "$P/etc/sudoers.d/alfred-update"
 visudo -cqf "$P/etc/sudoers.d/alfred-update"

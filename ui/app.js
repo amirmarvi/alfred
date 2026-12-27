@@ -20,6 +20,9 @@ const CID = Math.random().toString(36).slice(2, 10);    // this screen, so only 
 
 // ---------- config: where Alfred lives and our key to it ----------
 let pendingPair = "";  // a code from the QR (#pair=123456): pair without typing (the relay address opens with it)
+// the Linux screensaver window (#saver=1): desk mode, silent, closes at the first key or click. Read before
+// loadConfig clears the address, and never saved, so the main window never turns into a screensaver.
+const SAVER = new URLSearchParams(location.hash.slice(1)).get("saver") === "1";
 const cfg = loadConfig();
 function loadConfig() {
   let c = {};
@@ -481,6 +484,7 @@ const FA = {
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
   "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
+  "Screensaver and lock screen": "محافظ صفحه و صفحه‌ی قفل",
   "Previous slide": "اسلاید قبلی", "Next slide": "اسلاید بعدی", "Pause slides": "توقف اسلایدها", "Play slides": "پخش اسلایدها", "This computer": "این کامپیوتر", "Projects": "پروژه‌ها",
   "Nodes": "نودها", "Busiest nodes": "پرکارترین نودها", "by memory": "بر اساس حافظه", "Node": "نود", "Pods": "پادها", "worker": "کارگر", "Containers": "کانتینرها", "Namespaces": "فضاها", "in all": "در کل",
   "Ready and running": "آماده و در حال اجرا", "Every workload has all its copies running.": "همه‌ی بارهای کاری همه‌ی نسخه‌هایشان را دارند.", "Some workloads are short of copies.": "بعضی بارهای کاری نسخه کم دارند.",
@@ -799,6 +803,7 @@ function spoken(text) {
   return out || t.slice(0, 320);
 }
 function say(text) {
+  if (SAVER) return; // the main window speaks; the screensaver stays silent
   const t = spoken(text); if (!t) return;
   const lang = /[\u0600-\u06FF]/.test(t) ? "fa-IR" : "en-US";
   if (useSpeak(lang.slice(0, 2))) return speakLocal(t, lang.slice(0, 2)).catch(() => deviceSay(t, lang));
@@ -882,6 +887,7 @@ menu.onclick = async (e) => {
   if (a === "account") panels.accounts();
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
+  if (a === "saver") panels.saver();
   if (a === "notify") toggleNotify();
   if (a === "update") installUpdate();
   if (a === "computers") computersUI?.open();
@@ -1026,6 +1032,8 @@ function switchTo(c) {
 function refreshSide() {
   api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
   api("/api/usage").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
+// the screensaver lives in a GNOME extension: offer its settings only on a computer with GNOME, never on a phone
+if (!native) api("/api/screensaver").then((r) => r.ok && r.json()).then((j) => { if (j?.gnome) $("saver-item").hidden = false; }).catch(() => {});
   loadRituals(); refreshWatch();
 }
 async function redeem(code) {
@@ -1199,7 +1207,13 @@ function setDesk(on) {
   if (on) { renderDesk(); deskTimer = setInterval(renderDesk, 15000); document.documentElement.requestFullscreen?.().catch(() => {}); }
   else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
-addEventListener("keydown", (e) => { if (e.key === "Escape" && deskOn) setDesk(false); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && deskOn && !SAVER) setDesk(false); });
+if (SAVER) {
+  document.body.classList.add("saver");
+  setDesk(true);
+  const wake = () => window.AlfredDesktop?.saverOff?.();
+  addEventListener("keydown", wake); addEventListener("pointerdown", wake);
+}
 
 applyLang();
 refreshState();

@@ -9,6 +9,12 @@ mkdir -p ~/.config/systemd/user ~/.local/share/applications ~/.local/share/icons
 sed "s#%h/projects/myjarvis#$ROOT#g" "$ROOT/linux/alfredo.service" > ~/.config/systemd/user/alfredo.service
 sed "s#%h/projects/myjarvis#$ROOT#g" "$ROOT/linux/alfredo.desktop" > ~/.local/share/applications/alfredo.desktop
 cp "$ROOT/ui/icon.svg" ~/.local/share/icons/hicolor/scalable/apps/alfredo.svg
+# the screensaver and Alfred on the lock screen (GNOME only); GNOME loads it at the next login
+if command -v gnome-extensions >/dev/null; then
+  EXT=~/.local/share/gnome-shell/extensions/alfred@vayudev.ir
+  mkdir -p "$EXT" && cp -r "$ROOT/linux/gnome-extension/alfred@vayudev.ir/." "$EXT/"
+  gnome-extensions enable alfred@vayudev.ir 2>/dev/null || true
+fi
 systemctl --user daemon-reload
 systemctl --user enable --now alfredo.service
 /usr/bin/python3 -c 'import gi; gi.require_version("WebKit2", "4.1")' 2>/dev/null \
