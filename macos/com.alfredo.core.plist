@@ -13,9 +13,14 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>ALFREDO_WATCH_CLUSTER</key><string>off</string>
+    <!-- Filled by install.sh for a packaged install (~/Library/Alfred, from the hub), empty for a git checkout. -->
+    <key>ALFREDO_INSTALL</key><string>__INSTALL__</string>
+    <key>ALFREDO_UPDATE_URL</key><string>__UPDATE_URL__</string>
     <key>ALFREDO_VPN_STATUS</key><string>__HOME__/.config/alfredo/vpn.json</string>
     <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
+  <!-- An update (macos/apply-update) restarts this job; it runs in its own session and must outlive it. -->
+  <key>AbandonProcessGroup</key><true/>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>5</integer>

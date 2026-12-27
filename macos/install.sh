@@ -21,13 +21,22 @@ else
   echo "Warning: OpenVPN Connect isn't installed; Alfred will stay closed until the VPN is up."
 fi
 
+# A packaged install (from the hub: VERSION and release.pub beside core/) updates itself from the hub;
+# a git checkout leaves these empty and is updated with git.
+INSTALL_DIR=""; UPDATE_URL=""
+if [ -f "$ROOT/VERSION" ] && [ -f "$ROOT/release.pub" ]; then
+  INSTALL_DIR="$ROOT"
+  UPDATE_URL="$(cat "$ROOT/update.url" 2>/dev/null || echo https://alfred.vayudev.ir)"
+fi
+
 # Two agents, started at login and kept alive: the VPN guard (keeps the Mac awake and the tunnel
 # up, writes ~/.config/alfredo/vpn.json) and the core (refuses to work unless that file says up).
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs" "$HOME/.config/alfredo"
 chmod +x "$ROOT/macos/vpn-guard"
 for label in com.alfredo.vpn com.alfredo.core; do
   plist="$HOME/Library/LaunchAgents/$label.plist"
-  sed -e "s#__ROOT__#$ROOT#g" -e "s#__HOME__#$HOME#g" "$ROOT/macos/$label.plist" > "$plist"
+  sed -e "s#__ROOT__#$ROOT#g" -e "s#__HOME__#$HOME#g" -e "s#__INSTALL__#$INSTALL_DIR#g" -e "s#__UPDATE_URL__#$UPDATE_URL#g" \
+    "$ROOT/macos/$label.plist" > "$plist"
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   for _ in $(seq 20); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.5; done  # bootout finishes in the background
   launchctl bootstrap "gui/$(id -u)" "$plist"
@@ -55,6 +64,7 @@ rm -rf "$TMP"
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true  # a stable identity, so mic permission sticks
 touch "$APP"
 
+[ -n "$INSTALL_DIR" ] && echo "Alfred $(cat "$ROOT/VERSION") installed in $ROOT; it updates itself from $UPDATE_URL (menu: Set up updates)."
 echo "Alfred is running on port 47900. Open Alfred from Launchpad or Spotlight: open \"$APP\""
 echo "Logs: tail -f ~/Library/Logs/alfredo.log ~/Library/Logs/alfredo-vpn.log"
 echo "Alfred works only while OpenVPN is connected to live. To keep it up with the lid closed too, run once:"

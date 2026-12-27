@@ -36,9 +36,10 @@ CHECK_EVERY = int(os.environ.get("ALFREDO_UPDATE_SECONDS", str(3600)))
 CHECK_AGAIN = 120  # a check someone asks for (opening the menu) waits at least this long after the last one
 FIRST_CHECK = 60
 TIMEOUT = 20
-PLATFORM = "windows" if sys.platform == "win32" else "linux"  # which build the hub hands out
+PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")  # which build the hub hands out
 # The package this platform installs: the hub's file names (hub/hub.py PLATFORMS) for each.
-FILE_NAME = re.compile(r"^alfred_\d+(\.\d+){1,4}_setup\.exe$" if PLATFORM == "windows" else r"^alfred_\d+(\.\d+){1,4}_amd64\.deb$")
+FILE_NAME = re.compile({"windows": r"^alfred_\d+(\.\d+){1,4}_setup\.exe$", "macos": r"^alfred_\d+(\.\d+){1,4}_mac\.zip$"}
+                       .get(PLATFORM, r"^alfred_\d+(\.\d+){1,4}_amd64\.deb$"))
 
 
 def _tls() -> ssl.SSLContext:
@@ -221,6 +222,12 @@ class Updater:
         if PLATFORM == "windows":  # the signed, checked installer, silently; it closes this Alfred and starts the new one
             flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             subprocess.Popen([str(path), "/S"], creationflags=flags, close_fds=True)  # noqa: S603
+            return
+        if PLATFORM == "macos":  # macos/apply-update: unpacks over this install and reruns install.sh, which restarts Alfred.
+            # Its own session, so launchd stopping this Alfred's job doesn't stop the update with it.
+            log = open(Path.home() / "Library" / "Logs" / "alfredo-update.log", "ab")
+            subprocess.Popen(["/bin/bash", str(self.install / "macos" / "apply-update"), str(path), str(self.cache / "manifest.json")],  # noqa: S603
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
             return
         cmd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit=alfred-update-{int(time.time())}",
                "sudo", "-n", str(self.install / "libexec" / "alfred-apply-update"),

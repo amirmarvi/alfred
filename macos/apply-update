@@ -1,0 +1,30 @@
+#!/bin/bash
+# Installs a downloaded Alfred for Mac package (alfred_<version>_mac.zip) over this install, then reruns
+# install.sh, which rebuilds Alfred.app and restarts Alfred's agents.
+#   macos/apply-update <package.zip> <manifest.json>
+# Started by core/alfredo/release.py (Updater.apply) in its own session, after it checked the package
+# against the signed manifest; logs go to ~/Library/Logs/alfredo-update.log. The same user runs it:
+# the install lives in the person's home (~/Library/Alfred), so no admin rights are needed.
+set -euo pipefail
+ZIP="$1"; MANIFEST="$2"
+INSTALL="$(cd "$(dirname "$0")/.." && pwd)"
+echo "$(date '+%F %T') updating $INSTALL from $(basename "$ZIP")"
+[ -f "$INSTALL/VERSION" ] || { echo "Not a packaged install (no VERSION): update it with git instead."; exit 1; }
+
+# Check once more that the file is the one the signed manifest describes.
+field() { plutil -extract "$1" raw -o - "$MANIFEST"; }
+WANT_SHA="$(field sha256)"; WANT_VERSION="$(field version)"
+GOT_SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
+[ "$GOT_SHA" = "$WANT_SHA" ] || { echo "The package doesn't match its manifest."; exit 1; }
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+unzip -q "$ZIP" -d "$TMP"
+[ "$(cat "$TMP/VERSION")" = "$WANT_VERSION" ] || { echo "The package holds another version."; exit 1; }
+[ -f "$TMP/macos/install.sh" ] || { echo "The package has no macos/install.sh."; exit 1; }
+
+sleep 2  # let Alfred finish answering the tap that started this
+# Replace the files, keeping the Python environment (install.sh brings it up to date).
+rsync -a --delete --exclude 'core/.venv/' "$TMP/" "$INSTALL/"
+chmod +x "$INSTALL/macos/apply-update" "$INSTALL/macos/vpn-guard" "$INSTALL/macos/alfredo-window" 2>/dev/null || true
+bash "$INSTALL/macos/install.sh"
+echo "$(date '+%F %T') now on $(cat "$INSTALL/VERSION")"
