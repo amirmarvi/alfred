@@ -943,21 +943,32 @@ async function installUpdate() {
   if (item.dataset.setup) return setUpdateKey();
   if (nativeUpdates) {
     native.installUpdate();
-    const n = note("Downloading the update…");
+    const n = note("Starting the download…");
     const mb = (b) => (b / 1048576).toFixed(1);
-    let ticks = 0;  // live progress (Updates.java resumes dropped downloads by itself), then Android's screen takes over
-    const t = setInterval(() => {
+    const started = Date.now();
+    let seen = false, idle = 0;  // live progress (Updates.java resumes dropped downloads by itself), then Android's screen takes over
+    const tick = () => {
       const s = JSON.parse(native.updateStatus() || "{}");
-      if (s.state === "downloading" && s.total) {
-        const pct = Math.floor((s.done * 100) / s.total);
-        n.textContent = `Downloading the update… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
+      const secs = Math.round((Date.now() - started) / 1000);
+      if (s.state === "downloading") {
+        seen = true;
+        const pct = s.total ? Math.floor((s.done * 100) / s.total) : 0;
+        n.textContent = (s.done ? `Downloading the update… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
+          : `Connecting to the download site… ${secs}s`)
           + (s.attempt > 1 ? `, reconnected, try ${s.attempt} of ${s.tries}` : "");
       } else if (s.state === "installing") {
-        n.textContent = "Downloaded. Android will ask you to confirm installing it.";
+        seen = true;
+        n.textContent = `Downloaded in ${secs}s. Android will ask you to confirm installing it.`;
       }
-      if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); n.remove(); note(s.error, true); }
-      if ((s.state === "idle" && ++ticks > 2) || ticks > 1800) clearInterval(t);
-    }, 1000);
+      if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); n.remove(); note(s.error, true); return; }
+      if (s.state === "idle" && ++idle > 2) {
+        clearInterval(t);
+        if (!seen) { n.remove(); note(s.error || (s.available ? "The update didn't start. Try again." : "You already have the newest Alfred."), !!s.error); }
+      }
+      if (secs > 1800) clearInterval(t);
+    };
+    const t = setInterval(tick, 500);
+    tick();
     return;
   }
   if (!confirm(`${item.textContent}? Alfred restarts when it's done, which takes about a minute.`)) return;

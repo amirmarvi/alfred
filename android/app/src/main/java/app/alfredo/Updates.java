@@ -179,6 +179,8 @@ final class Updates {
             return;
         }
         Context c = a.getApplicationContext();
+        // Say so at once (the page polls status every second), before the first byte arrives.
+        state = "downloading"; error = ""; done = 0; total = m.optLong("size"); attempt = 1;
         new Thread(() -> {
             File dir = new File(c.getCacheDir(), "updates");
             File apk = new File(dir, m.optString("file"));
