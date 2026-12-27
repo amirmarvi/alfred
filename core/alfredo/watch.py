@@ -103,12 +103,13 @@ async def projects(workdir: Path) -> list[dict]:
         _, branch = await _run("git", "-C", str(d), "branch", "--show-current", timeout=5)
         _, status = await _run("git", "-C", str(d), "status", "--porcelain", timeout=10)
         _, ahead = await _run("git", "-C", str(d), "rev-list", "--count", "@{u}..HEAD", timeout=5)
-        _, last = await _run("git", "-C", str(d), "log", "-1", "--format=%cr|%s", timeout=5)
-        when, _, subject = last.strip().partition("|")
+        _, last = await _run("git", "-C", str(d), "log", "-1", "--format=%cr|%ct|%s", timeout=5)
+        when, _, rest = last.strip().partition("|")
+        ts, _, subject = rest.partition("|")
         out.append({"name": d.name, "branch": branch.strip() or "(detached)",
                     "changed": len([l for l in status.splitlines() if l.strip()]),
                     "ahead": int(ahead.strip()) if ahead.strip().isdigit() else 0,
-                    "last": when, "subject": subject[:80]})
+                    "last": when, "ts": int(ts) if ts.isdigit() else 0, "subject": subject[:80]})
     return out
 
 

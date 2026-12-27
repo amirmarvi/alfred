@@ -37,6 +37,7 @@ from .reminders import Reminders
 from .schedule import Scheduler
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
+from .machine import Machine
 
 HOME = Path(os.environ.get("ALFREDO_HOME", Path.home() / ".config" / "alfredo"))
 WORKDIR = Path(os.environ.get("ALFREDO_WORKDIR", Path.home() / "projects"))
@@ -87,6 +88,7 @@ login = claude_login  # the sign-in shown now: Claude's or Codex's, whichever wa
 usage = Usage(butler.accounts)
 USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
+machine = Machine(WORKDIR)  # the desktop's motion deck: this computer and the cluster in numbers
 scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
 voice = Voice()
 reminders_rev = 0  # counts every change to the reminder list; phones refetch it when this moves
@@ -490,6 +492,20 @@ async def activity(request: Request):
 async def status(request: Request):
     _device(request)
     return watchdog.state()
+
+
+@app.get("/api/overview")
+async def overview(request: Request):
+    """Everything the desktop's motion deck shows: this computer, the cluster, Alfred's day."""
+    _device(request)
+    computer, cluster, docker, repos = await asyncio.gather(asyncio.to_thread(machine.computer, _addresses()),
+                                                         machine.cluster(), machine.docker(), machine.projects())
+    soon = [{"text": r["text"], "next": r["next"], "state": r["state"], "repeat": r["repeat_label"]}
+            for r in reminders.listing(include_done=False) if r["state"] in ("ringing", "waiting")][:4]
+    return {"computer": computer, "cluster": cluster, "docker": docker, "projects": repos, "reminders": soon,
+            "alfred": {"version": updater.current, "engine": butler.engine, "account": butler.accounts.active(),
+                       "today": records.today(), "access": records.access(), "peers": peers.public(),
+                       "health": watchdog.health, "issues": list(watchdog.issues.values())[:3]}}
 
 
 @app.post("/api/brief")

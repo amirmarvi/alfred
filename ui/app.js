@@ -2,6 +2,7 @@ import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
 import { makeComputers } from "./computers.js";
 import { startSky } from "./sky.js";
+import { startDeck } from "./deck.js";
 
 const $ = (id) => document.getElementById(id);
 const native = window.AlfredoNative || null;           // present inside the Android app
@@ -56,6 +57,8 @@ const api = (path, opts = {}) => fetch(cfg.server.replace(/\/$/, "") + path, {
 // ---------- the drop ----------
 const drop = new Drop($("drop"), { onTap: () => toggleListening() });
 startSky($("sky"));
+// tr is defined further down: the deck asks for words only after its first reading comes back
+const deck = startDeck($("deck"), { api, tr: (s) => tr(s) });
 const haptic = (ms = 12) => { native ? native.vibrate(ms) : navigator.vibrate?.(ms); };
 
 // ---------- greeting and state line ----------
@@ -478,6 +481,23 @@ const FA = {
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
   "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
+  "Previous slide": "اسلاید قبلی", "Next slide": "اسلاید بعدی", "Pause slides": "توقف اسلایدها", "Play slides": "پخش اسلایدها", "This computer": "این کامپیوتر", "Projects": "پروژه‌ها",
+  "Nodes": "نودها", "Busiest nodes": "پرکارترین نودها", "by memory": "بر اساس حافظه", "Node": "نود", "Pods": "پادها", "worker": "کارگر", "Containers": "کانتینرها", "Namespaces": "فضاها", "in all": "در کل",
+  "Ready and running": "آماده و در حال اجرا", "Every workload has all its copies running.": "همه‌ی بارهای کاری همه‌ی نسخه‌هایشان را دارند.", "Some workloads are short of copies.": "بعضی بارهای کاری نسخه کم دارند.",
+  "Restarts": "راه‌اندازی‌های دوباره", "Restarted most": "بیشترین راه‌اندازی دوباره", "since each pod started": "از شروع هر پاد", "Warnings": "هشدارها", "Latest warnings": "آخرین هشدارها",
+  "No warnings in the cluster right now.": "الان هیچ هشداری در کلاستر نیست.", "Storage": "فضای ذخیره", "Volumes": "حجم‌ها", "bound": "وصل", "claimed by": "رزرو شده برای", "volumes": "حجم",
+  "Services": "سرویس‌ها", "Web addresses": "نشانی‌های وب", "At a glance": "در یک نگاه", "Processor cores": "هسته‌های پردازنده", "cores": "هسته",
+  "Load, 1 min": "بار، ۱ دقیقه", "Load, 5 min": "بار، ۵ دقیقه", "Load, 15 min": "بار، ۱۵ دقیقه", "Busiest programs": "پرکارترین برنامه‌ها", "Using the processor now": "در حال استفاده از پردازنده", "processes": "پردازه",
+  "Programs": "برنامه‌ها", "Cache": "کش", "Free": "آزاد", "Swap": "سواپ", "Disks": "دیسک‌ها", "used": "پر", "free": "آزاد", "no address": "بدون نشانی",
+  "Docker containers": "کانتینرهای داکر", "running": "در حال اجرا", "System": "سیستم", "Kernel": "کرنل", "Architecture": "معماری", "Processes": "پردازه‌ها", "charging": "در حال شارژ", "discharging": "در حال تخلیه", "full": "پر",
+  "More projects": "پروژه‌های دیگر", "in the projects folder": "در پوشه‌ی پروژه‌ها", "unsaved": "تغییر ذخیره‌نشده", "clean": "تمیز", "to push": "برای پوش", "Next reminders": "یادآوری‌های بعدی", "now": "اکنون", "just now": "همین حالا",
+  "Kubernetes": "کوبرنتیز", "nodes ready": "نود آماده", "Memory": "حافظه", "and": "و", "more": "تای دیگر", "pods": "پاد", "Busiest namespaces": "پرکارترین فضاها",
+  "deployments ready": "دیپلوی آماده", "Most restarts": "بیشترین راه‌اندازی دوباره", "Running": "در حال اجرا", "Succeeded": "تمام‌شده", "Pending": "در انتظار", "Failed": "ناموفق", "Unknown": "نامعلوم",
+  "Processor": "پردازنده", "Disk": "دیسک", "Processor, last few minutes": "پردازنده، چند دقیقه‌ی اخیر", "of": "از", "Up for": "روشن از", "Temperature": "دما", "Battery": "باتری", "Cores": "هسته",
+  "Down": "دریافت", "Up": "ارسال", "Address": "نشانی", "Linked computers": "کامپیوترهای وصل", "in sync": "هماهنگ", "not reachable": "در دسترس نیست",
+  "None yet. Link one from the menu: Computers.": "هنوز هیچ. از منو وصل کنید: کامپیوترها.", "Today": "امروز", "requests": "درخواست", "tokens read": "توکن خوانده", "tokens written": "توکن نوشته",
+  "daily limit": "سقف روزانه", "Everything I watch is fine.": "همه‌ی چیزهایی که می‌پایم خوب است.", "Asks before": "می‌پرسد پیش از", "every change": "هر تغییر", "risky changes": "تغییرهای پرخطر", "nothing": "هیچ چیز",
+  "Version": "نسخه", "day": "روز", "days": "روز", "h": "ساعت", "min": "دقیقه", "Cluster": "کلاستر", "Workloads": "بارکاری", "Computer": "کامپیوتر", "Network": "شبکه",
   "Run it": "اجرا کن", "Don't run": "اجرا نکن", "Hold to run": "برای اجرا نگه دار", "Stop": "توقف",
 };
 const tr = (s) => (fa() && FA[s]) || s;
@@ -485,6 +505,8 @@ function applyLang() {
   document.documentElement.lang = fa() ? "fa" : "en";
   document.documentElement.dir = fa() ? "rtl" : "ltr";
   document.querySelectorAll("[data-i18n]").forEach((el) => (el.textContent = tr(el.dataset.i18n)));
+  deck.relabel();
+  try { if (ritualList.length) renderRituals(); } catch {} // applyLang also runs at start, before the quick buttons exist
   $("input").placeholder = tr("Or type to Alfred");
   $("allow").textContent = tr("Run it"); $("deny").textContent = tr("Don't run");
   $("hold").querySelector(".label").textContent = tr("Hold to run"); $("stop").textContent = tr("Stop");
