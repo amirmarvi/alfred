@@ -442,6 +442,14 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (err.isEmpty()) new Thread(() -> { Updates.check(MainActivity.this); js("window.__alfredo.updates && window.__alfredo.updates()"); }).start();
             return err;
         }
+        @JavascriptInterface public void checkUpdate() {
+            Updates.state = "checking";  // so the page sees it at once
+            new Thread(() -> {
+                Updates.state = "idle";
+                Updates.check(MainActivity.this);
+                js("window.__alfredo.updates && window.__alfredo.updates()");
+            }).start();
+        }
         @JavascriptInterface public void installUpdate() { runOnUiThread(() -> Updates.install(MainActivity.this)); }
 
         // The phone's lock screen (LockActivity) and the Always On widget (BriefWidget), for the menu panel.

@@ -509,7 +509,7 @@ const FA = {
   "Read replies aloud": "خواندن پاسخ‌ها با صدا", "Keep listening after a reply": "گوش دادن بعد از پاسخ", "type": "نوشتن", "menu": "منو", "Latest": "تازه‌ترین",
   "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
-  "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
+  "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Check for updates": "بررسی به‌روزرسانی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
   "Screensaver and lock screen": "محافظ صفحه و صفحه‌ی قفل",
   "Previous slide": "اسلاید قبلی", "Next slide": "اسلاید بعدی", "Pause slides": "توقف اسلایدها", "Play slides": "پخش اسلایدها", "This computer": "این کامپیوتر", "Projects": "پروژه‌ها",
@@ -918,6 +918,7 @@ menu.onclick = async (e) => {
   if (a === "saver") panels.saver();
   if (a === "notify") toggleNotify();
   if (a === "update") installUpdate();
+  if (a === "checkupdate") checkForUpdate();
   if (a === "computers") computersUI?.open();
   if (a === "pair") {
     const r = await api("/api/pair/code", { method: "POST" });
@@ -963,6 +964,31 @@ async function setUpdateKey() {
   if (!r?.ok) return note(j.detail || "Couldn't save the key.", true);
   note(j.available ? `Updates are set up. Version ${j.available} is ready to install.` : "Updates are set up. Alfred will tell you when there's a new version.");
   refreshUpdate();
+}
+// The phone app: its version in the menu, and "Check for updates" asks the hub now (Updates.check).
+function showAppVersion() {
+  const v = $("app-version"); if (!v || !nativeUpdates) return;
+  const s = JSON.parse(native.updateStatus() || "{}");
+  v.textContent = s.current || "";
+}
+if (nativeUpdates) showAppVersion();
+function checkForUpdate() {
+  if (!nativeUpdates || !native.checkUpdate) return note("This version of the app can't check by itself. Install the newest from alfred.vayudev.ir.", true);
+  const before = JSON.parse(native.updateStatus() || "{}");
+  if (!before.has_key) return setUpdateKey();
+  native.checkUpdate();
+  const n = note("Checking for a new version…");
+  const started = Date.now();
+  const t = setInterval(() => {
+    const s = JSON.parse(native.updateStatus() || "{}");
+    if (s.state === "checking" && Date.now() - started < 30000) return;
+    if (Date.now() - started < 800) return;  // let the check begin
+    clearInterval(t);
+    refreshUpdate(); showAppVersion();
+    if (s.error) n.replaceWith(note(s.error, true));
+    else n.textContent = s.available ? `Version ${s.available} is ready (you have ${s.current}). Tap Update Alfred at the top of the menu.`
+      : `You have the newest Alfred, ${s.current}.`;
+  }, 400);
 }
 async function installUpdate() {
   const item = menu.querySelector('[data-act="update"]');
