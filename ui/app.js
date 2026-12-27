@@ -421,8 +421,9 @@ function connect() {
   const url = cfg.server.replace(/^http/, "ws").replace(/\/$/, "") + "/ws?token=" + encodeURIComponent(cfg.token);
   ws = new WebSocket(url);
   conn("", "Connecting");
+  heard = Date.now();
   ws.onopen = () => { retry = 0; conn("on", "Connected"); refreshUpdate(); if (document.hidden) ws.send(JSON.stringify({ type: "visible", on: false })); };
-  ws.onmessage = (m) => handle(JSON.parse(m.data));
+  ws.onmessage = (m) => { heard = Date.now(); const ev = JSON.parse(m.data); if (ev.type !== "tick") handle(ev); };
   ws.onclose = (e) => {
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
     if (e.code === 4503) { conn("off", "VPN down"); setState("Alfred is closed: the VPN to the live server is down."); reconnectTimer = setTimeout(connect, 5000); return; }
@@ -430,7 +431,28 @@ function connect() {
     reconnectTimer = setTimeout(connect, Math.min(15000, 800 * 2 ** retry++));
   };
 }
+// The computer sends a "tick" every 15 s (server.py _heartbeat). A connection that has heard nothing
+// for STALE ms has quietly died (the phone changed networks, slept, the relay dropped it): reconnect
+// at once, and the fresh hello brings back whatever was missed, instead of waiting for the next send.
+const STALE = 40000;
+let heard = Date.now(), queued = [];
+function stale() { return ws?.readyState === 1 && Date.now() - heard > STALE; }
+function revive() {
+  if (!ws || ws.readyState > 1 || !stale()) return false;
+  ws.onclose = null; try { ws.close(); } catch {}
+  clearTimeout(reconnectTimer); conn("", "Reconnecting"); connect();
+  return true;
+}
+setInterval(revive, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) revive(); });
+window.addEventListener("online", () => { heard = 0; revive(); });
 function send(obj) {
+  if (stale() && revive()) {  // don't write into a dead socket: send it once the new one is open
+    queued.push(obj);
+    const w = ws, flush = () => { if (w.readyState === 1) { queued.splice(0).forEach((o) => w.send(JSON.stringify(o))); } };
+    w.addEventListener("open", flush, { once: true });
+    return true;
+  }
   if (ws?.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
   note("Alfred is offline. Check the connection to your computer.", true); return false;
 }

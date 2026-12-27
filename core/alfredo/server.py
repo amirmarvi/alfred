@@ -53,6 +53,7 @@ auth = Auth(HOME)
 records = Records(HOME)
 sockets: dict[WebSocket, str] = {}  # socket -> device id
 hidden: set[WebSocket] = set()  # screens that said they're out of sight (the iPhone app in the background)
+outbox: dict[WebSocket, asyncio.Queue] = {}  # socket -> what's waiting to go out to it (see broadcast)
 push = Push(HOME)  # Web Push for the iPhone's Home Screen app (webpush.py)
 HTTPS_PORT = int(os.environ.get("ALFREDO_HTTPS_PORT", "47943"))
 
@@ -74,11 +75,56 @@ async def broadcast(ev: dict) -> None:
             looking = {dev for ws, dev in sockets.items() if ws not in hidden}
             asyncio.get_running_loop().run_in_executor(None, _push_quietly, dict(ev), looking)
     data = json.dumps(ev, ensure_ascii=False)
+    # Never wait on a screen: each socket has its own queue and writer (_writer), so one dead or slow
+    # connection (a phone that changed networks) can't hold up the reply for everyone else.
     for ws in list(sockets):
+        q = outbox.get(ws)
+        if q is None:
+            continue
+        if q.qsize() >= OUTBOX_MAX:  # it stopped reading long ago: let it go, it reconnects and gets a fresh hello
+            _drop(ws)
+            continue
+        q.put_nowait(data)
+
+
+OUTBOX_MAX = 5000
+SEND_TIMEOUT = 20  # seconds one message may take to go out before the screen counts as gone
+HEARTBEAT = 15  # seconds between "tick" messages: screens that hear nothing for a while reconnect
+
+
+def _drop(ws: WebSocket) -> None:
+    sockets.pop(ws, None)
+    hidden.discard(ws)
+    q = outbox.pop(ws, None)
+    if q is not None:
+        q.put_nowait(None)  # wakes the writer, which closes the socket
+
+
+async def _writer(ws: WebSocket, q: asyncio.Queue) -> None:
+    try:
+        while True:
+            data = await q.get()
+            if data is None:
+                break
+            await asyncio.wait_for(ws.send_text(data), SEND_TIMEOUT)
+    except Exception:  # noqa: BLE001  gone, too slow or closed: the screen reconnects
+        pass
+    finally:
+        _drop(ws)
         try:
-            await ws.send_text(data)
-        except Exception:
-            sockets.pop(ws, None)
+            await ws.close(code=1011)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _heartbeat() -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT)
+        data = json.dumps({"type": "tick", "at": int(time.time())})
+        for ws in list(sockets):
+            q = outbox.get(ws)
+            if q is not None and q.qsize() < OUTBOX_MAX:
+                q.put_nowait(data)
 
 
 butler = Butler(HOME, WORKDIR, USER, broadcast, records)
@@ -113,6 +159,7 @@ async def lifespan(_app: FastAPI):
     await butler.start()
     tasks = [
         asyncio.create_task(watchdog.run()),
+        asyncio.create_task(_heartbeat()),
         asyncio.create_task(scheduler.loop()),
         asyncio.create_task(_gate_loop()),
         asyncio.create_task(_usage_loop()),
@@ -219,11 +266,11 @@ async def _gate_loop() -> None:
             except Exception:
                 pass
             for ws in list(sockets):
+                _drop(ws)
                 try:
                     await ws.close(code=4503)
                 except Exception:
                     pass
-                sockets.pop(ws, None)
         was_ok = ok
         await asyncio.sleep(3)
 
@@ -1189,10 +1236,13 @@ async def ws_endpoint(ws: WebSocket):
     if not vpn_state()["ok"]:
         await ws.close(code=4503)
         return
-    sockets[ws] = dev["id"]
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}
     hello["pending"] = hello["pending"] + agents.pending()
-    await ws.send_text(json.dumps(hello, ensure_ascii=False))
+    q: asyncio.Queue = asyncio.Queue()
+    q.put_nowait(json.dumps(hello, ensure_ascii=False))  # first in its queue, so nothing overtakes it
+    outbox[ws] = q
+    sockets[ws] = dev["id"]
+    writer = asyncio.create_task(_writer(ws, q))
     try:
         while True:
             msg = json.loads(await ws.receive_text())
@@ -1208,11 +1258,11 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.reset()
             elif kind == "visible":  # the screen went out of sight or came back (iPhone app to the background)
                 (hidden.discard if msg.get("on") else hidden.add)(ws)
-    except (WebSocketDisconnect, json.JSONDecodeError):
+    except (WebSocketDisconnect, json.JSONDecodeError, RuntimeError):
         pass
     finally:
-        sockets.pop(ws, None)
-        hidden.discard(ws)
+        _drop(ws)
+        writer.cancel()
 
 
 class UIFiles(StaticFiles):
