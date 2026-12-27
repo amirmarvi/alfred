@@ -316,17 +316,29 @@ final class Updates {
     /** Android reports back here: either it needs the person's OK (show its screen) or it's done. */
     static volatile Intent confirm;  // Android's install screen, waiting to be opened (state "confirm")
 
-    /** Opens the waiting install screen from the app's own window; true if there was one. */
-    static boolean openConfirm(Activity a) {
+    /** The app's window while it's in front (MainActivity onResume/onPause), so the receiver can open the screen through it. */
+    static volatile Activity front;
+
+    /**
+     * Opens the waiting install screen from the app's own window, once: the same screen opened a second
+     * time for one session (e.g. again on onResume after the person tapped Install) makes Android drop the
+     * session ("INSTALL_FAILED_INTERNAL_ERROR: Session destroyed"). True if it opened.
+     */
+    static synchronized boolean openConfirm(Activity a) {
         Intent ask = confirm;
         if (ask == null || !"confirm".equals(state)) return false;
-        try { a.startActivity(ask); return true; } catch (Exception e) { error = "Couldn't open Android's install screen: " + e.getMessage(); return false; }
+        confirm = null;
+        state = "installing";
+        a.getSystemService(NotificationManager.class).cancel(NOTIFY_ID + 2);
+        try { a.startActivity(ask); return true; }
+        catch (Exception e) { state = "error"; error = "Couldn't open Android's install screen: " + e.getMessage(); return false; }
     }
 
-    private static void askNotification(Context c, Intent ask) {
+    /** "Tap to install": opens Alfred's window, which opens the install screen (once) in onResume. */
+    private static void askNotification(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent pi = PendingIntent.getActivity(c, 7, ask, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent pi = AlfredoService.openApp(c, false);
         nm.notify(NOTIFY_ID + 2, new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("Alfred update downloaded")
@@ -341,15 +353,16 @@ final class Updates {
             int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 // Android's "Install?" screen. Newer Android (Samsung, 16) blocks opening it from here, a
-                // broadcast: keep it for the app's window to open (state "confirm", MainActivity.confirmInstall
-                // and onResume), try anyway, and leave a notification that opens it.
+                // broadcast, so it's only ever opened by the app's window, exactly once (openConfirm): now if
+                // the window is in front, else on its next onResume, which the notification leads to.
                 Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (ask == null) { state = "error"; error = "Android didn't offer to install it."; return; }
                 ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 confirm = ask;
                 state = "confirm";
-                try { c.startActivity(ask); } catch (Exception ignored) { }
-                askNotification(c, ask);
+                Activity a = front;
+                if (a != null) a.runOnUiThread(() -> openConfirm(a));
+                else askNotification(c);
                 return;
             }
             confirm = null;

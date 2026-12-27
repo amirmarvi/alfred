@@ -180,6 +180,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onResume() {
         super.onResume();
         visible = true;
+        Updates.front = this;
         js("window.__alfredo && window.__alfredo.lockPanel && window.__alfredo.lockPanel()"); // back from Android's settings
         Updates.openConfirm(this);  // an update waiting for "Install?" (Android wouldn't open it from the background)
         Updates.maybeCheck(this, true, Updates.ON_OPEN_MS, () -> js("window.__alfredo.updates && window.__alfredo.updates()"));
@@ -191,6 +192,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onPause() {
         visible = false;
+        if (Updates.front == this) Updates.front = null;
         SensorManager sm = getSystemService(SensorManager.class);
         if (sm != null) sm.unregisterListener(this);
         if (recorder != null) { recCancelled = true; finishRecording(); } // never keep the mic open in the background
