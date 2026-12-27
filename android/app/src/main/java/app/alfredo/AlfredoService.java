@@ -158,7 +158,7 @@ public class AlfredoService extends Service {
         updateTick.run();
     }
 
-    // Looks for a new version of this app every hour; Updates asks the hub at most every 6 hours.
+    // Looks for a new version of this app every hour; Updates asks the hub at most once an hour.
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateTick = new Runnable() {
         @Override public void run() {

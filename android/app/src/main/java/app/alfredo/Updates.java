@@ -40,8 +40,8 @@ final class Updates {
     static final String HUB = "https://alfred.vayudev.ir";
     private static final String CHANNEL = "updates";
     private static final int NOTIFY_ID = 9100;
-    static final long EVERY_MS = 6L * 3600 * 1000;   // in the background
-    static final long ON_OPEN_MS = 15L * 60 * 1000;  // when the app is opened
+    static final long EVERY_MS = 3600L * 1000;       // in the background
+    static final long ON_OPEN_MS = 2L * 60 * 1000;   // when the app is opened
     private static final String ACTION_DONE = "app.alfredo.UPDATE_INSTALLED";
 
     static volatile String state = "idle";  // idle | checking | downloading | installing | needs_permission | error
