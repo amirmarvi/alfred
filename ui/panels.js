@@ -875,12 +875,18 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   function drawSaver(v, msg = "") {
     const mins = (list, cur, never) => list.map((m) => `<option value="${m}"${m === cur ? " selected" : ""}>${m ? `${m} min` : never}</option>`).join("");
-    const note = !v.available
+    const mac = !!v.mac;
+    const note = mac
+      ? `<p class="hint">Runs while Alfred is open on this Mac (its window can stay closed). Leave the Mac alone for ${v.after_min} minutes to see it. macOS keeps its own lock screen: apps can't show anything on it.</p>`
+      : !v.available
       ? `<p class="hint err">The GNOME part isn't installed on this computer. Install Alfred again (or run <code>linux/install.sh</code>), then log out and back in once.</p>`
       : !v.active
         ? `<p class="hint">Log out and back in once to start it: GNOME only loads a new extension at login.</p>`
         : `<p class="hint">Running. Leave the computer alone for ${v.after_min} minutes to see it.</p>`;
-    const blank = v.gnome_blank_after && v.gnome_blank_after < v.after_min * 60
+    const blank = mac
+      ? (v.display_sleep_after && v.display_sleep_after < v.after_min * 60
+        ? `<p class="hint err">The Mac turns its display off after ${Math.round(v.display_sleep_after / 60)} min, before the screensaver starts. Change it in System Settings: Lock Screen, "Turn display off".</p>` : "")
+      : v.gnome_blank_after && v.gnome_blank_after < v.after_min * 60
       ? `<p class="hint err">GNOME turns the screen off after ${Math.round(v.gnome_blank_after / 60)} min, before the screensaver starts. Change it in Settings: Power, Screen Blank.</p>` : "";
     open("Screensaver and lock screen", `
       ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
@@ -888,9 +894,9 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
         <label class="saver-row"><span><b>Desk mode while I'm away</b><small>Alfred's desk mode fills the screen; the first touch brings your windows back.</small></span>
           <input type="checkbox" name="enabled" ${v.enabled ? "checked" : ""}></label>
         <label class="saver-row"><span><b>Start after</b></span><select name="after_min">${mins([1, 2, 3, 5, 10, 15, 20, 30], v.after_min)}</select></label>
-        <label class="saver-row"><span><b>Lock the computer after</b><small>Counted from your last touch. Your Linux password opens it, as always.</small></span>
+        <label class="saver-row"><span><b>Lock the computer after</b><small>Counted from your last touch. Your ${mac ? "Mac" : "Linux"} password opens it, as always.</small></span>
           <select name="lock_after_min">${mins([0, 5, 10, 15, 20, 30, 45, 60], v.lock_after_min, "Never")}</select></label>
-        <label class="saver-row"><span><b>Alfred on the lock screen</b><small>Live slides beside GNOME's password box. Anyone at the locked screen can read them.</small></span>
+        <label class="saver-row"><span><b>Alfred on the lock screen</b><small>Live slides ${mac ? "above the Mac's lock screen" : "beside GNOME's password box"}. Anyone at the locked screen can read them.</small></span>
           <input type="checkbox" name="lock_screen" ${v.lock_screen ? "checked" : ""}></label>
       </form>
       ${note}${blank}`);

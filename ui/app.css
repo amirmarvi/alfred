@@ -1114,6 +1114,7 @@ details.skill summary::-webkit-details-marker { display: none; }
 /* the Linux screensaver window: desk mode with nothing to click */
 body.saver, body.saver * { cursor: none !important; }
 body.saver .desk-hint, body.saver .dk-nav { display: none; }
+/* the Mac lock screen panel: macOS draws its own clock and password box, Alfred adds only the slides */
 /* screensaver and lock screen settings */
 .saver-form { display: grid; gap: 2px; margin-bottom: 14px; }
 .saver-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--hair); cursor: pointer; }

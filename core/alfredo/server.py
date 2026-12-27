@@ -13,6 +13,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import sys
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -509,9 +510,11 @@ async def overview(request: Request):
                        "health": watchdog.health, "issues": list(watchdog.issues.values())[:3]}}
 
 
-# ---- the Linux screensaver and lock screen (GNOME extension linux/gnome-extension/alfred@vayudev.ir) ----
+# ---- the screensaver and lock: on Linux the GNOME extension linux/gnome-extension/alfred@vayudev.ir,
+# on the Mac Alfred.app itself (macos/Alfred.swift, Saver). Both read screensaver.json. ----
 SAVER_FILE = HOME / "screensaver.json"
-SAVER_DEFAULTS = {"enabled": True, "after_min": 5, "lock_after_min": 10, "lock_screen": True}
+SAVER_DEFAULTS = {"enabled": True, "after_min": 5, "lock_after_min": 10, "lock_screen": True, "lock_awake_min": 60}
+# lock_awake_min (Mac): Alfred.app holds the display awake that long after the Mac locks (macOS would blank it in ~1 min)
 SAVER_EXT = "alfred@vayudev.ir"
 
 
@@ -525,6 +528,16 @@ async def _saver_view() -> dict:
     installed = any((d / SAVER_EXT / "extension.js").exists() for d in
                     (Path.home() / ".local/share/gnome-shell/extensions", Path("/usr/share/gnome-shell/extensions")))
     state, blank = "", 0
+    if sys.platform == "darwin":  # Alfred.app does it; the Mac's own display sleep may come first
+        try:
+            pm = await asyncio.create_subprocess_exec("pmset", "-g", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await pm.communicate()
+            m = re.search(r"^\s*displaysleep\s+(\d+)", out.decode(errors="replace"), re.M)
+            blank = int(m.group(1)) * 60 if m else 0
+        except OSError:
+            blank = 0
+        return {**view, "mac": True, "gnome": False, "available": True, "state": "ACTIVE", "active": True,
+                "display_sleep_after": blank}
     if tool and installed:
         p = await asyncio.create_subprocess_exec(tool, "info", SAVER_EXT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         out, _ = await p.communicate()
@@ -552,7 +565,7 @@ async def put_screensaver(body: dict, request: Request):
     for k in ("enabled", "lock_screen"):
         if k in body:
             new[k] = bool(body[k])
-    for k in ("after_min", "lock_after_min"):
+    for k in ("after_min", "lock_after_min", "lock_awake_min"):
         if k in body:
             try:
                 new[k] = max(0, min(240, int(body[k])))

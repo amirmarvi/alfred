@@ -4,6 +4,7 @@
 // Build: macos/install.sh (swiftc, no Xcode project).
 import AppKit
 import AVFoundation
+import IOKit.pwr_mgt
 import Speech
 import WebKit
 
@@ -11,6 +12,220 @@ let port = ProcessInfo.processInfo.environment["ALFREDO_PORT"] ?? "47900"
 let base = "http://127.0.0.1:\(port)"
 let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/desktop.token")
 let vpnFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/vpn.json")
+let saverFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/screensaver.json")
+
+/// The screensaver, as on Linux: after `after_min` idle minutes Alfred's desk mode fills every screen
+/// (#saver=1: silent, nothing to click); any key, click or mouse move closes it. After `lock_after_min`
+/// it locks the Mac (macOS keeps its own password screen; apps can't draw on it). Settings come from
+/// ~/.config/alfredo/screensaver.json (menu: Screensaver), read every few seconds. Runs while Alfred.app
+/// is open, even with its window closed.
+final class Saver {
+    var windows: [NSWindow] = []
+    var lockedThisTime = false
+    var shownAt = Date.distantPast
+    let blocked: () -> Bool
+
+    init(blocked: @escaping () -> Bool) {
+        self.blocked = blocked
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func settings() -> (enabled: Bool, after: Double, lock: Double) {
+        guard let data = try? Data(contentsOf: saverFile),
+              let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (true, 300, 600) }
+        let num = { (k: String, d: Double) -> Double in (s[k] as? NSNumber)?.doubleValue ?? d }
+        return ((s["enabled"] as? Bool) ?? true, num("after_min", 5) * 60, num("lock_after_min", 10) * 60)
+    }
+
+    /// Seconds since the last key, click or mouse move anywhere.
+    func idle() -> Double {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
+    func tick() {
+        let (enabled, after, lockAfter) = settings()
+        let quiet = idle()
+        if !windows.isEmpty {
+            // any touch closes it (give the windows a moment to appear before listening)
+            if quiet < 2.5 && Date().timeIntervalSince(shownAt) > 2 { hide() }
+        } else if enabled && after > 0 && quiet >= after && !blocked() {
+            show()
+        }
+        if quiet < 5 { lockedThisTime = false }
+        if lockAfter > 0 && quiet >= lockAfter && !lockedThisTime {
+            lockedThisTime = true
+            lockScreen()
+        }
+    }
+
+    func show() {
+        guard let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return }
+        let bg = NSColor(red: 0x0D / 255, green: 0x17 / 255, blue: 0x26 / 255, alpha: 1)
+        for (i, screen) in NSScreen.screens.enumerated() {
+            let w = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
+            w.level = .screenSaver
+            w.backgroundColor = bg
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            w.isReleasedWhenClosed = false
+            if i == 0 {  // desk mode on the main screen; the others just go dark
+                let conf = WKWebViewConfiguration()
+                conf.websiteDataStore = .default()
+                let web = WKWebView(frame: screen.frame, configuration: conf)
+                web.setValue(false, forKey: "drawsBackground")
+                web.load(URLRequest(url: URL(string: "\(base)/#t=\(token)&saver=1")!))
+                w.contentView = web
+            }
+            w.setFrame(screen.frame, display: true)
+            w.orderFrontRegardless()
+            windows.append(w)
+        }
+        shownAt = Date()
+        NSCursor.setHiddenUntilMouseMoves(true)
+    }
+
+    func hide() {
+        for w in windows {
+            (w.contentView as? WKWebView)?.loadHTMLString("", baseURL: nil)
+            w.orderOut(nil)
+            w.close()
+        }
+        windows.removeAll()
+    }
+
+    /// Lock the Mac now: the login framework's SACLockScreenImmediate (what the menu-bar lock uses),
+    /// or, failing that, put the display to sleep (locks when a password is required after sleep).
+    func lockScreen() {
+        if let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+           let f = dlsym(h, "SACLockScreenImmediate") {
+            typealias Lock = @convention(c) () -> Int32
+            _ = unsafeBitCast(f, to: Lock.self)()
+            return
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        try? p.run()
+    }
+}
+
+/// Alfred on the lock screen: the slides, live, above the macOS lock screen while the Mac is locked.
+/// macOS keeps the lock screen at space level 300; a SkyLight space at level 400 is drawn above it. The
+/// window takes no clicks or keys, so the password box underneath works as always. SkyLight is private:
+/// if a symbol is missing (a future macOS), the panel simply never shows. Off with "lock_screen": false.
+final class LockPanel {
+    typealias MainConn = @convention(c) () -> Int32
+    typealias SpaceCreate = @convention(c) (Int32, Int32, Int32) -> UInt64
+    typealias SpaceLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
+    typealias ShowSpaces = @convention(c) (Int32, CFArray) -> Int32
+    typealias AddWindows = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    typealias DestroySpace = @convention(c) (Int32, UInt64) -> Int32
+
+    var windows: [NSWindow] = []
+    var space: UInt64 = 0
+    var awake: IOPMAssertionID = 0
+    var awakeEnd: DispatchWorkItem?
+
+    /// macOS blanks the display about a minute after locking, whatever Energy settings say.
+    /// Hold it awake for `lock_awake_min` minutes (default 60) so Alfred's lock screen stays visible.
+    func holdAwake() {
+        letGo()
+        var mins = 60
+        if let data = try? Data(contentsOf: saverFile),
+           let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let m = s["lock_awake_min"] as? Int { mins = m }
+        guard mins > 0, IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                                    IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                    "Alfred lock screen" as CFString, &awake) == kIOReturnSuccess else { return }
+        let end = DispatchWorkItem { [weak self] in self?.letGo() }
+        awakeEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(mins * 60), execute: end)
+    }
+
+    func letGo() {
+        awakeEnd?.cancel(); awakeEnd = nil
+        if awake != 0 { IOPMAssertionRelease(awake); awake = 0 }
+    }
+    let onLock: () -> Void
+    var sls: (conn: MainConn, create: SpaceCreate, level: SpaceLevel, show: ShowSpaces, add: AddWindows, destroy: DestroySpace?)?
+
+    init(onLock: @escaping () -> Void) {
+        self.onLock = onLock
+        if let h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW),
+           let a = dlsym(h, "SLSMainConnectionID"), let b = dlsym(h, "SLSSpaceCreate"),
+           let c = dlsym(h, "SLSSpaceSetAbsoluteLevel"), let d = dlsym(h, "SLSShowSpaces"),
+           let e = dlsym(h, "SLSSpaceAddWindowsAndRemoveFromSpaces") {
+            sls = (unsafeBitCast(a, to: MainConn.self), unsafeBitCast(b, to: SpaceCreate.self),
+                   unsafeBitCast(c, to: SpaceLevel.self), unsafeBitCast(d, to: ShowSpaces.self),
+                   unsafeBitCast(e, to: AddWindows.self), dlsym(h, "SLSSpaceDestroy").map { unsafeBitCast($0, to: DestroySpace.self) })
+        } else {
+            NSLog("Alfred: SkyLight not available, no lock screen panel")
+        }
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            self?.onLock(); self?.show()
+        }
+        dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.hide() }
+        if Self.isLocked() { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.show() } }
+    }
+
+    func wanted() -> Bool {
+        guard let data = try? Data(contentsOf: saverFile),
+              let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+        return (s["lock_screen"] as? Bool) ?? true
+    }
+
+    /// Locked right now? (Alfred may start, or restart, while the Mac is already locked.)
+    static func isLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) ?? ((d["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false)
+    }
+
+    func show() {
+        guard let sls, windows.isEmpty, wanted(),
+              let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return }
+        let cid = sls.conn()
+        if space == 0 {
+            space = sls.create(cid, 1, 0)
+            _ = sls.level(cid, space, 400)
+            _ = sls.show(cid, [NSNumber(value: space)] as CFArray)
+        }
+        // every display: macOS shows its lock screen on all of them. The first screen is the one with the
+        // menu bar, where macOS draws the avatar and password box; lock.html leaves a clear hole there.
+        for (i, screen) in NSScreen.screens.enumerated() {
+            let w = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.ignoresMouseEvents = true
+            w.canBecomeVisibleWithoutLogin = true
+            w.isReleasedWhenClosed = false
+            w.level = .screenSaver
+            let conf = WKWebViewConfiguration()
+            conf.websiteDataStore = .default()
+            let web = WKWebView(frame: NSRect(origin: .zero, size: screen.frame.size), configuration: conf)
+            web.setValue(false, forKey: "drawsBackground")
+            web.load(URLRequest(url: URL(string: "\(base)/lock.html#t=\(token)\(i == 0 ? "&main=1" : "")")!))
+            w.contentView = web
+            w.setFrame(screen.frame, display: true)
+            _ = sls.add(cid, space, [NSNumber(value: w.windowNumber)] as CFArray, 7)
+            w.orderFrontRegardless()
+            windows.append(w)
+        }
+        holdAwake()
+        NSLog("Alfred: lock screen panel up on %d display(s), space %llu", windows.count, space)
+    }
+
+    func hide() {
+        letGo()
+        for w in windows {
+            (w.contentView as? WKWebView)?.loadHTMLString("", baseURL: nil)
+            w.orderOut(nil)
+            w.close()
+        }
+        windows.removeAll()
+    }
+}
 
 /// Same rule as core/alfredo/gate.py: fresh and "up", or Alfred stays shut. nil means open.
 func vpnBlocked() -> String? {
@@ -144,6 +359,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var shield: NSView!
     var shieldText: NSTextField!
     var blocked: String? = "starting"
+    var saver: Saver!
+    var lockPanel: LockPanel!
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
@@ -177,6 +394,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         NSApp.activate(ignoringOtherApps: true)
         gate()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.gate() }
+        saver = Saver(blocked: { [weak self] in self?.blocked != nil })
+        lockPanel = LockPanel(onLock: { [weak self] in self?.saver.hide() })
     }
 
     // The VPN gate: without the tunnel to the live server, Alfred's page is unloaded and covered.

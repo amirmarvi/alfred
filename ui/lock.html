@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alfred · locked</title>
+<!-- Alfred's own lock screen. Alfred.app (macos/Alfred.swift, LockPanel) shows this page in a clear,
+     click-through window on a SkyLight space above the Mac's lock screen. It covers the whole display
+     the bottom of the main display, where macOS draws the avatar and the password box: there the veil
+     thins to half strength so they read through it. Never make that spot opaque. Opened as lock.html#t=<desktop token>&main=1. -->
+<style>
+@font-face { font-family: "Unbounded"; src: url(fonts/unbounded-latin.woff2) format("woff2"); font-weight: 200 900; }
+@font-face { font-family: "Vazirmatn"; src: url(fonts/vazirmatn-latin.woff2) format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Vazirmatn"; src: url(fonts/vazirmatn-arabic.woff2) format("woff2"); font-weight: 100 900; unicode-range: U+0600-06FF, U+200C-200E, U+FB50-FDFF, U+FE70-FEFC; }
+@font-face { font-family: "Cormorant Garamond"; src: url(fonts/cormorant-latin-italic.woff2) format("woff2"); font-style: italic; font-weight: 300 700; }
+:root {
+  --ink: #E3F5FF; --mute: #7F9DB2; --lens: #4FD8FF; --hair: rgba(79,216,255,.16);
+  --ok: #7FB89A; --bad: #E0736B; --amber: #F4C430;
+  /* the clear window over macOS's avatar + password box (main display only) */
+  --hole-x: 50%; --hole-y: 87%; --hole-w: 330px; --hole-h: 135px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: none; }
+body { font: 400 15px/1.45 "Vazirmatn", system-ui, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+
+/* The veil: Alfred's night, opaque, thinned over the password area on the main display */
+.veil { position: fixed; inset: 0; overflow: hidden;
+  background: radial-gradient(90% 70% at 50% 30%, #14314F 0%, #0D1726 48%, #050A14 100%); }
+.main .veil {
+  /* Not a hole: a long, feathered dimming. The veil thins to about half strength where macOS draws
+     the avatar and password box, so they read through a dark glass and nothing has an edge. */
+  -webkit-mask-image: radial-gradient(var(--hole-w) var(--hole-h) at var(--hole-x) var(--hole-y),
+    rgba(0,0,0,.5) 0%, rgba(0,0,0,.55) 35%, rgba(0,0,0,.75) 62%, rgba(0,0,0,.93) 84%, #000 100%);
+          mask-image: radial-gradient(var(--hole-w) var(--hole-h) at var(--hole-x) var(--hole-y),
+    rgba(0,0,0,.5) 0%, rgba(0,0,0,.55) 35%, rgba(0,0,0,.75) 62%, rgba(0,0,0,.93) 84%, #000 100%); }
+.aurora { position: absolute; border-radius: 50%; filter: blur(80px); opacity: .5; will-change: transform; }
+.aurora.a { width: 60vw; height: 40vh; left: -10vw; top: 5vh; background: #1C6E9A; animation: drift-a 38s ease-in-out infinite alternate; }
+.aurora.b { width: 50vw; height: 45vh; right: -12vw; top: 30vh; background: #2A4C8C; animation: drift-b 46s ease-in-out infinite alternate; }
+.aurora.c { width: 40vw; height: 30vh; left: 30vw; top: -12vh; background: #1A8FA8; opacity: .28; animation: drift-a 54s ease-in-out infinite alternate-reverse; }
+@keyframes drift-a { to { transform: translate(14vw, 8vh) scale(1.15); } }
+@keyframes drift-b { to { transform: translate(-12vw, -10vh) scale(.9); } }
+#sky { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+
+/* Layout: brand top-left, clock top-centre, cards in a band, the bottom quarter left alone */
+.top { position: fixed; left: 4vw; right: 4vw; top: 3.4vh; display: flex; justify-content: space-between; align-items: center;
+  font: 500 11px/1 "Unbounded", sans-serif; letter-spacing: .18em; text-transform: uppercase; color: var(--mute); }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand img { width: 30px; height: 27px; }
+.brand b { color: var(--ink); font-weight: 600; letter-spacing: .24em; }
+.top .stat { display: flex; gap: 22px; }
+.top .stat i { font-style: normal; color: var(--ink); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 8px; box-shadow: 0 0 10px var(--ok); vertical-align: 1px; }
+.dot.bad { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+
+.clock { position: fixed; left: 0; right: 0; top: 9vh; text-align: center; }
+.clock .time { font: 300 clamp(84px, 13vh, 150px)/1 "Unbounded", sans-serif; letter-spacing: -.04em;
+  background: linear-gradient(180deg, #FFFFFF 10%, #A9D4EE 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  text-shadow: 0 0 60px rgba(79,216,255,.18); }
+.clock .time .sec { font-size: .32em; letter-spacing: 0; margin-left: .25em; color: var(--lens); -webkit-text-fill-color: var(--lens); opacity: .8; vertical-align: .9em; }
+.clock .date { margin-top: 1.4vh; font: 500 13px/1 "Unbounded", sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--mute); }
+.clock .date .fa { font-family: "Vazirmatn"; letter-spacing: 0; text-transform: none; margin-left: 14px; color: #9CC2E2; font-size: 15px; }
+.clock .hello { margin-top: 1.6vh; font: italic 400 clamp(20px, 2.6vh, 26px)/1.2 "Cormorant Garamond", serif; color: #CFE6F5; opacity: .9; }
+
+.cards { position: fixed; left: 4vw; right: 4vw; top: 41vh; height: 31vh; display: grid; gap: 18px;
+  grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); }
+.card { position: relative; padding: 18px 20px; border-radius: 16px; overflow: hidden;
+  background: linear-gradient(160deg, rgba(24,62,88,.42), rgba(10,24,40,.55)); border: 1px solid var(--hair);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 20px 50px rgba(0,0,0,.25);
+  opacity: 0; transform: translateY(12px); animation: rise .9s cubic-bezier(.2,.8,.2,1) forwards; animation-delay: calc(var(--i) * 90ms); }
+@keyframes rise { to { opacity: 1; transform: none; } }
+.card h3 { margin: 0 0 4px; font: 500 10px/1 "Unbounded", sans-serif; letter-spacing: .2em; text-transform: uppercase; color: var(--lens); opacity: .85; }
+.card h2 { margin: 0 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 500 19px/1.2 "Unbounded", sans-serif; letter-spacing: -.01em; }
+.card .big { font: 300 34px/1 "Unbounded", sans-serif; letter-spacing: -.03em; }
+.card .big small { font-size: 13px; color: var(--mute); letter-spacing: 0; margin-left: 6px; }
+.card .sub { color: var(--mute); font-size: 13px; }
+
+.meters { display: grid; gap: 12px; }
+.meter .row { display: flex; justify-content: space-between; font-size: 13px; color: var(--mute); margin-bottom: 6px; }
+.meter .row b { color: var(--ink); font-weight: 500; }
+.bar { height: 6px; border-radius: 6px; background: rgba(79,216,255,.1); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #2BA9D6, var(--lens)); box-shadow: 0 0 12px rgba(79,216,255,.5); transition: width 1s; }
+.bar i.hot { background: linear-gradient(90deg, #D9A41C, var(--amber)); box-shadow: 0 0 12px rgba(244,196,48,.45); }
+.spark { width: 100%; height: 38px; margin-top: 12px; display: block; }
+
+ul.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+ul.list li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; font-size: 13.5px; min-width: 0; }
+ul.list li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ul.list li time, ul.list li em { color: var(--mute); font-style: normal; font-size: 12px; white-space: nowrap; }
+ul.list li .dot { margin: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chips span { font-size: 11.5px; padding: 3px 9px; border-radius: 20px; background: rgba(79,216,255,.08); border: 1px solid var(--hair); color: #BFDDF0; }
+.chips span.off { color: var(--bad); border-color: rgba(224,115,107,.35); background: rgba(224,115,107,.08); }
+
+.foot { position: fixed; left: 4vw; bottom: 3.2vh; font: italic 400 15px/1.3 "Cormorant Garamond", serif; color: var(--mute); max-width: 30vw; }
+.foot.r { left: auto; right: 4vw; text-align: right; font: 500 10px/1.6 "Unbounded", sans-serif; letter-spacing: .16em; text-transform: uppercase; }
+/* secondary displays: no hole, so the cards may sit lower and the clock larger */
+body:not(.main) .cards { top: 46vh; height: 34vh; }
+</style>
+</head>
+<body>
+<div class="veil"><div class="aurora a"></div><div class="aurora b"></div><div class="aurora c"></div><canvas id="sky"></canvas></div>
+<header class="top">
+  <div class="brand"><img src="mark.svg" alt=""><b>Alfred</b><span id="host"></span></div>
+  <div class="stat" id="topstat"></div>
+</header>
+<section class="clock">
+  <div class="time" id="time">--:--</div>
+  <div class="date"><span id="date"></span><span class="fa" id="fa" dir="rtl"></span></div>
+  <div class="hello" id="hello"></div>
+</section>
+<main class="cards" id="cards"></main>
+<div class="foot" id="quip"></div>
+<div class="foot r" id="seen"></div>
+<script type="module" src="lock.js"></script>
+</body>
+</html>

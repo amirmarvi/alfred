@@ -23,6 +23,7 @@ let pendingPair = "";  // a code from the QR (#pair=123456): pair without typing
 // the Linux screensaver window (#saver=1): desk mode, silent, closes at the first key or click. Read before
 // loadConfig clears the address, and never saved, so the main window never turns into a screensaver.
 const SAVER = new URLSearchParams(location.hash.slice(1)).get("saver") === "1";
+// the Mac lock screen panel (#saver=1&lock=1): only the slides, on a clear page above the wallpaper
 const cfg = loadConfig();
 function loadConfig() {
   let c = {};
@@ -1032,8 +1033,8 @@ function switchTo(c) {
 function refreshSide() {
   api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
   api("/api/usage").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
-// the screensaver lives in a GNOME extension: offer its settings only on a computer with GNOME, never on a phone
-if (!native) api("/api/screensaver").then((r) => r.ok && r.json()).then((j) => { if (j?.gnome) $("saver-item").hidden = false; }).catch(() => {});
+// the screensaver: the GNOME extension on Linux, Alfred.app on the Mac; never offered on a phone
+if (!native) api("/api/screensaver").then((r) => r.ok && r.json()).then((j) => { if (j?.gnome || j?.mac) $("saver-item").hidden = false; }).catch(() => {});
   loadRituals(); refreshWatch();
 }
 async function redeem(code) {

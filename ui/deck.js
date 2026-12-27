@@ -403,7 +403,8 @@ export function startDeck(root, { api, tr, onError } = {}) {
   });
 
   async function poll() {
-    if (document.hidden || !wide.matches) return;
+    // the screensaver and the Mac lock screen panel may count as "hidden" to WebKit: they still show
+    if ((document.hidden && !document.body.classList.contains("saver")) || !wide.matches) return;
     try {
       const r = await api("/api/overview");
       if (!r.ok) throw new Error(r.status);
