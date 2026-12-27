@@ -15,6 +15,7 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
 | `core/alfredo/brain.py` `send_to_phone` | In-process MCP tool: copies a file to `~/.config/alfredo/outbox/<id>/`, emits a `file` event (card in the chat). `/api/files/<id>` serves it to paired devices; Android saves it to Downloads/Alfred via MediaStore and opens it. Refuses Alfred's own config dir. Tests: `core/tests/test_send_file.py` |
 | `core/alfredo/accounts.py` | Claude accounts: `default` (this computer's login), `login` (full `claude auth login` into `~/.config/alfredo/accounts/<id>/` = `CLAUDE_CONFIG_DIR`; its `projects` links to `~/.claude/projects` so switching resumes the same session), legacy `token` (setup-token, can't read usage). `accounts.json` 0600, never sent to screens. CLI: `python -m alfredo.accounts list|use|remove`. Tests: `test_accounts.py`, `test_usage.py` |
 | Own API keys (`accounts.py`) | Menu > Accounts > Add an account > Your own API key. `anthropic` (sk-ant-api…) = kind `apikey`, Claude engine with `ANTHROPIC_API_KEY`; `openai`/`deepseek`/`openrouter`/`custom` = kind `api` (url, key, model) on `api_engine.py`. `check_key()` asks the service (`/models`) before saving and suggests a model; usage shows "pay as you go". Over 32K windows the engine sends no `max_tokens`. Tests: `test_api_keys.py` |
+| `core/alfredo/conversations.py` | Past conversations. `Butler.reset` ("New conversation") keeps the current one in `~/.config/alfredo/conversations/<id>.json` (0600) with each brain's memory of it (Claude `session_id`, `codex_threads`, the `api-threads` files) and `index.json` (id, title = first thing the person said, dates, message count; newest `ALFREDO_KEEP_CONVERSATIONS` (500) kept). `Butler.open_conversation(id)` swaps a kept one back in (the current one is kept in its place, under its own id, never twice) and broadcasts `hello` so screens redraw; refused while busy; a conversation from another engine gets a `handoff`. API: `/api/conversations?q=` (search in titles and every user/Alfred message, with the matching snippet), `/api/conversations/{id}` GET, `/{id}/open`, `/{id}/delete`. App: menu > Past conversations (`panels.history`). Not for task Butlers. Tests: `test_conversations.py` |
 | `core/alfredo/skills.py` | Skills: guides any brain loads when a task matches. Built-ins live in code (`BUILTIN`: documents, cluster-health, incident-triage, safe-change, log-search, pipeline-doctor, weekly-report, postmortem); the person's own are `~/.config/alfredo/skills/<name>.md` with `name:`/`description:` front matter (same name replaces a built-in). Only the one-line index goes into the persona (`index()`); the `use_skill` tool returns the full guide. App: menu > Skills (`/api/skills`) |
 | `core/alfredo/documents.py` | `make_document` tool: Markdown in, designed PDF (WeasyPrint, cover, header, page numbers, `[ok]/[warn]/[bad]` dots, Persian RTL with `ui/fonts` Vazirmatn as two faces `VazirArabic`/`VazirLatin`: one shared family name garbles glyphs), Word (python-docx, RTL paragraphs) or Excel (each Markdown table a sheet, numbers kept). `tidy()` adds the blank lines small models leave out. Files go to `~/Documents/Alfred` (`ALFREDO_DOCUMENTS`), scheduled runs to the reports folder; never overwrites. Needs the `docs` extra + Pango (deb Depends) |
 | `core/alfredo/devops.py` | Read-only `cluster_health` (nodes with CPU/mem/GPUs, pods crashing/pending/not ready or restarted in the last day, short deployments, last hour's warnings grouped, unbound PVCs, cert-manager certs) and `find_logs` (deployment/pod/selector across up to 10 pods, JSON lines read by their message, repeats grouped by shape, last lines before a restart). The gate lets `SKILL_TOOLS` through without asking. Tests: `test_skills.py` |
@@ -60,20 +61,23 @@ Linux PC, and the user talks to it from an Android phone or a window on the PC.
   Notification actions require an unlocked phone.
 - On the Mac, Alfred works only while OpenVPN is connected to the live server. Keep the gate fail-closed.
 - State lives in `~/.config/alfredo/` (`devices.json`, `desktop.token` 0600, `state.json`).
-- Design: a heads-up display in a dark workshop (inspired by film AI HUDs, original artwork only).
-  Deep glass `#03070C`, text `#E3F5FF`, HUD cyan `--lens #4FD8FF` for rings, focus and live states,
-  signal yellow `#F4C430` only for "needs your decision" (the core's rings turn amber too).
-  Unbounded (wide) for the wordmark, greeting, readouts and panel titles; Vazirmatn (Latin + Persian)
-  for everything else. The bold thing is the core: the glass drop (`drop.js`) inside SVG rings
-  (`.core` in `index.html`) that turn at their own speeds and react to `body[data-state]`
-  (idle/listening/thinking/speaking/attention). Under it, `.hud` readouts show only real data
-  (time, cluster nodes/pods from `/api/status`, last check). Background: a faint blueprint grid.
-  Ember trim (`--ember #FF5A2C`, `--ember-2 #FF8A3D`): thin red-orange lines only (two core arcs,
-  two frame corners, wordmark underline, bar tab, a readout divider, input corner). Never a fill
-  or a dot, and the core's ember arcs hide in the attention state, so amber/red keep their meaning.
-  On phones the core docks into the top bar as a 38px talk button once a conversation exists.
-  Tool calls are one-line `.act` cards with a status light (`running`/`done`/`failed`, tap to
-  expand); `body.is-busy` runs a light along the bar's hairline; bar and dock are frosted glass.
+- Design: night, the website's sky (`brand.md`): ground `--night #0D1726` fading to `--fog #060C17`, text `#E3F5FF`,
+  lens cyan `--lens #4FD8FF` for Alfred's presence (rings, focus, live states), signal amber `#F4C430` only
+  for "needs your decision". Unbounded for the wordmark, greeting, readouts and panel titles; Vazirmatn for
+  everything else. Behind everything `ui/sky.js` draws slow seeded motes on `#sky` (quicken while busy, turn
+  amber in the attention state, still frame for reduced motion, stops when hidden). The bold thing is the
+  core: the glass drop (`drop.js`) inside SVG rings that react to `body[data-state]`
+  (idle/listening/thinking/speaking/attention); the old red-orange "ember" trim is retired (`--ember` now
+  draws Alfred's own light). On phones the core docks into the top bar once a conversation exists.
+- UX rules: the menu (`#menu`, moved to `<body>` at start because the bar's backdrop blur traps fixed
+  children) is grouped (Conversation, Alfred, Access, Settings), scrolls, is a bottom sheet under 900px,
+  takes arrow keys/Home/End/Esc and returns focus; on/off settings are `.switch` (`aria-checked`), Access
+  is a three-way `.seg3`. Steps in a row go into one `.stepgroup`; once Alfred moves on, a group of 3+
+  folds to "N steps" (`foldSteps`). Finished replies get Copy, code blocks a copy button (`finish`).
+  `toast()` for confirmations, `#jump` ("Latest") when new content lands below while reading above,
+  files by drag-and-drop anywhere (`#dropzone`) or paste, shortcuts `/` (type), Ctrl+K (menu),
+  Ctrl+Shift+O (new conversation). The empty chat column on wide screens offers the last 3
+  conversations (`emptyState`). Your messages show their time (`ts`).
 - Internal ids stay `alfredo` (paths, package, service).
 
 ## Run and build

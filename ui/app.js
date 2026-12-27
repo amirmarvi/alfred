@@ -1,6 +1,7 @@
 import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
 import { makeComputers } from "./computers.js";
+import { startSky } from "./sky.js";
 
 const $ = (id) => document.getElementById(id);
 const native = window.AlfredoNative || null;           // present inside the Android app
@@ -54,6 +55,7 @@ const api = (path, opts = {}) => fetch(cfg.server.replace(/\/$/, "") + path, {
 
 // ---------- the drop ----------
 const drop = new Drop($("drop"), { onTap: () => toggleListening() });
+startSky($("sky"));
 const haptic = (ms = 12) => { native ? native.vibrate(ms) : navigator.vibrate?.(ms); };
 
 // ---------- greeting and state line ----------
@@ -159,9 +161,38 @@ function md(src) {
   flush();
   return out.join("");
 }
-function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; }; }
-function add(el) { const s = stick(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
-function userMsg(text) { const d = document.createElement("div"); d.className = "msg user"; d.innerHTML = `<p dir="auto">${esc(text)}</p>`; return add(d); }
+function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; else if (!document.body.classList.contains("is-empty")) $("jump").hidden = false; }; }
+function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); const s = stick(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function userMsg(text, ts) {
+  const d = document.createElement("div"); d.className = "msg user";
+  d.innerHTML = `<p dir="auto">${esc(text)}</p>${ts ? `<time>${esc(clock(ts))}</time>` : ""}`;
+  return add(d);
+}
+// a short confirmation at the bottom of the screen ("Copied")
+let toastTimer = 0;
+function toast(text) {
+  const t = $("toast"); t.textContent = tr(text); t.classList.add("on");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), 2200);
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const a = document.createElement("textarea"); a.value = text; document.body.append(a); a.select(); document.execCommand("copy"); a.remove(); }
+  haptic(8); toast("Copied");
+}
+const COPY_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>`;
+// a finished reply: a copy button for the whole of it, and one on each code block
+function finish(el) {
+  el.querySelectorAll("pre").forEach((pre) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "code-copy"; b.innerHTML = COPY_ICON;
+    b.setAttribute("aria-label", tr("Copy code")); b.onclick = () => copyText(pre.innerText); pre.append(b);
+  });
+  if (!el._raw?.trim()) return;
+  const bar = document.createElement("div"); bar.className = "msg-tools";
+  bar.innerHTML = `<button type="button" class="tool-btn">${COPY_ICON}<span>${esc(tr("Copy"))}</span></button>`;
+  bar.querySelector("button").onclick = () => copyText(el._raw);
+  el.append(bar);
+}
 function note(text, err) { const d = document.createElement("p"); d.className = "note" + (err ? " err" : ""); d.textContent = text; return add(d); }
 function alfredoMsg() { const d = document.createElement("div"); d.className = "msg alfredo streaming"; d._raw = ""; return add(d); }
 // after layout and fonts settle, so a long history opens at its newest line
@@ -169,12 +200,39 @@ function toBottom() {
   const go = () => (log.scrollTop = log.scrollHeight);
   go(); requestAnimationFrame(go); document.fonts?.ready.then(go); setTimeout(go, 400);
 }
+// What Alfred did on the computer. Steps in a row share one group; once Alfred moves on (says
+// something, or the turn ends) a group of three or more folds into one line: "7 steps", tap to open.
+let steps = null; // the group steps are going into now
 function act(ev) {
   const d = document.createElement("details");
   d.className = "act running";
   d.innerHTML = `<summary><i class="op" aria-hidden="true"></i><span class="verb">${esc(ev.verb)}</span> <span class="cmd" dir="ltr">${esc(ev.summary)}</span></summary><pre dir="ltr"></pre>`;
   acts.set(ev.id, d);
-  return add(d);
+  if (!steps || steps.parentNode !== log || steps.nextElementSibling && steps.nextElementSibling !== live) {
+    steps = document.createElement("div"); steps.className = "stepgroup open";
+    steps.innerHTML = `<button type="button" class="steps-head" aria-expanded="true"><i class="op" aria-hidden="true"></i><span class="steps-n"></span><span class="steps-last" dir="ltr"></span><svg class="caret" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2 4.5 6 8l4-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><div class="steps-body"><div class="steps-inner"></div></div>`;
+    const g = steps;
+    g.querySelector(".steps-head").onclick = () => { const o = g.classList.toggle("open"); g.querySelector(".steps-head").setAttribute("aria-expanded", String(o)); };
+    add(g);
+  }
+  steps.querySelector(".steps-inner").append(d);
+  stepsLabel(steps);
+  return d;
+}
+function stepsLabel(g) {
+  const all = [...g.querySelectorAll(".act")], n = all.length, bad = all.filter((a) => a.classList.contains("failed")).length;
+  const last = all[n - 1];
+  g.classList.toggle("many", n >= 3);
+  g.classList.toggle("failed", bad > 0);
+  g.classList.toggle("running", all.some((a) => a.classList.contains("running")));
+  g.querySelector(".steps-n").textContent = fa() ? `${n} قدم${bad ? `، ${bad} ناموفق` : ""}` : `${n} steps${bad ? `, ${bad} didn't work` : ""}`;
+  g.querySelector(".steps-last").textContent = last ? `${last.querySelector(".verb").textContent} ${last.querySelector(".cmd").textContent}` : "";
+}
+function foldSteps() {
+  if (!steps) return;
+  stepsLabel(steps);
+  if (steps.classList.contains("many")) { steps.classList.remove("open"); steps.querySelector(".steps-head").setAttribute("aria-expanded", "false"); }
+  steps = null;
 }
 
 // ---------- live progress: what Alfred is doing right now, with a clock ----------
@@ -215,7 +273,8 @@ function handle(ev, replay = false) {
       api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
       log.replaceChildren(); acts.clear(); current = null;
       document.body.classList.toggle("is-empty", !ev.history.length);
-      ev.history.forEach((e) => handle(e, true));
+      steps = null; ev.history.forEach((e) => handle(e, true)); foldSteps(); $("jump").hidden = true;
+      if (!ev.history.length) emptyState();
       if (!ev.busy) log.querySelectorAll(".act.running").forEach((d) => { d.classList.remove("running"); d.classList.add("done"); });
       busy = ev.busy; pendingApprovals.length = 0;
       (ev.pending || []).forEach((p) => handle(p, true));
@@ -226,7 +285,7 @@ function handle(ev, replay = false) {
       current = null;
       if (ev.rule && ev.kind === "task") { const d = document.createElement("div"); d.className = "alert rule-run task-note"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.rule)} finished, ${esc(ev.at)}. <button class="link" type="button">Open the task</button></p>`; d.querySelector("button").onclick = () => panels.task(ev.task); add(d); }
       else if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
-      else userMsg(ev.text);
+      else userMsg(ev.text, ev.ts);
       break;
     case "rituals": if (!replay) renderRituals(ev.items); break;
     case "delta": {
@@ -238,7 +297,7 @@ function handle(ev, replay = false) {
     case "text": // a finished block of Alfred's words
       if (!current) current = alfredoMsg();
       current._raw = ev.text; current.innerHTML = md(ev.text); current.classList.remove("streaming");
-      current = null;
+      finish(current); current = null;
       break;
     case "tool": current?.classList.remove("streaming"); current = null; act(ev); break;
     case "tool_result": {
@@ -246,6 +305,7 @@ function handle(ev, replay = false) {
       d.querySelector("pre").textContent = ev.output || "(no output)";
       d.classList.remove("running"); d.classList.add(ev.ok ? "done" : "failed");
       if (!ev.ok) d.querySelector(".verb").textContent = /declined|said no/i.test(ev.output || "") ? "Not run" : "Tried";
+      const g = d.closest(".stepgroup"); if (g) stepsLabel(g);
       break;
     }
     case "approval":
@@ -267,7 +327,7 @@ function handle(ev, replay = false) {
       if (!busy && current) { current.classList.remove("streaming"); current = null; }
       break;
     case "turn_end":
-      busy = false; showProgress(null);
+      busy = false; showProgress(null); foldSteps();
       if (current) { current.classList.remove("streaming"); current = null; }
       if (!replay) {
         drop.ripple(0.06);
@@ -297,7 +357,7 @@ function handle(ev, replay = false) {
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
-    case "cleared": showProgress(null); log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty"); break;
+    case "cleared": showProgress(null); log.replaceChildren(); acts.clear(); current = null; steps = null; document.body.classList.add("is-empty"); $("jump").hidden = true; emptyState(); break;
     case "error": note(ev.message, true); busy = false; break;
   }
   refreshState();
@@ -387,7 +447,7 @@ $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
 let voiceTurn = false, recog = null, meter = null, followAfterSpeech = false, userName = "there", deskOn = false, pendingBrief = false;
 const langLabel = () => (cfg.lang.startsWith("fa") ? "فا" : "EN");
 $("lang").textContent = langLabel();
-$("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa-IR"; $("lang").textContent = langLabel(); saveConfig(); applyLang(); haptic(8); };
+$("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa-IR"; $("lang").textContent = langLabel(); saveConfig(); applyLang(); setAccess(access); haptic(8); };
 const FA = {
   "Tap the drop and say what you need.": "روی قطره بزن و بگو چه می‌خواهی.",
   "Tap the drop to talk.": "برای صحبت روی قطره بزن.",
@@ -412,7 +472,11 @@ const FA = {
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
   "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
-  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
+  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Past conversations": "گفتگوهای قبلی", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
+  "Read replies aloud": "خواندن پاسخ‌ها با صدا", "Keep listening after a reply": "گوش دادن بعد از پاسخ", "type": "نوشتن", "menu": "منو", "Latest": "تازه‌ترین",
+  "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
+  "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
+  "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
   "Run it": "اجرا کن", "Don't run": "اجرا نکن", "Hold to run": "برای اجرا نگه دار", "Stop": "توقف",
 };
@@ -425,6 +489,7 @@ function applyLang() {
   $("allow").textContent = tr("Run it"); $("deny").textContent = tr("Don't run");
   $("hold").querySelector(".label").textContent = tr("Hold to run"); $("stop").textContent = tr("Stop");
   greet(userName); refreshState();
+  if (document.body.classList.contains("is-empty") && log.querySelector(".empty-state")) emptyState();
 }
 
 // ---------- files Alfred sends: a card to save and open ----------
@@ -734,8 +799,8 @@ function stopSpeaking() {
 // ---------- menu ----------
 const menu = $("menu"), menuBtn = $("menu-btn");
 const speakLabel = () => {
-  menu.querySelector('[data-act="speak"]').textContent = fa() ? `خواندن پاسخ‌ها: ${cfg.speak ? "روشن" : "خاموش"}` : `Read replies aloud: ${cfg.speak ? "on" : "off"}`;
-  menu.querySelector('[data-act="followup"]').textContent = fa() ? `گوش دادن بعد از پاسخ: ${cfg.followup ? "روشن" : "خاموش"}` : `Keep listening after a reply: ${cfg.followup ? "on" : "off"}`;
+  menu.querySelector('[data-act="speak"]').setAttribute("aria-checked", String(!!cfg.speak));
+  menu.querySelector('[data-act="followup"]').setAttribute("aria-checked", String(!!cfg.followup));
   voiceLabel();
 };
 function voiceLabel() {
@@ -747,28 +812,47 @@ function voiceLabel() {
 }
 speakLabel();
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
-menuBtn.onclick = () => {
-  menu.hidden = !menu.hidden; menuBtn.setAttribute("aria-expanded", String(!menu.hidden));
-  if (!menu.hidden) refreshUpdate(true);  // a new version shows up in the menu without waiting for the hourly check
-};
-document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) { menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false"); } });
+document.body.append(menu); // outside the bar: its glass blur would trap a fixed menu inside it
+const menuItems = () => [...menu.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
+function openMenu(on) {
+  if (on === !menu.hidden) return;
+  menu.hidden = !on; $("menu-scrim").hidden = !on; menuBtn.setAttribute("aria-expanded", String(on));
+  if (on) {
+    refreshUpdate(true);  // a new version shows up in the menu without waiting for the hourly check
+    menu.scrollTop = 0;
+    setTimeout(() => { if (!menu.hidden && !menu.contains(document.activeElement)) menuItems()[0]?.focus({ preventScroll: true }); }, 60);
+  } else if (menu.contains(document.activeElement)) menuBtn.focus();
+}
+menuBtn.onclick = () => openMenu(menu.hidden);
+$("menu-scrim").onclick = () => openMenu(false);
+document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) openMenu(false); });
+menu.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); return openMenu(false); }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const items = menuItems(), i = items.indexOf(document.activeElement);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+  items[next]?.focus();
+});
 menu.onclick = async (e) => {
-  const a = e.target.dataset.act; if (!a) return;
-  menu.hidden = true;
-  if (a === "new") send({ type: "reset" });
-  if (a === "speak") { cfg.speak = !cfg.speak; saveConfig(); speakLabel(); }
-  if (a === "access") {
-    const next = { full: "risky", risky: "ask", ask: "full" }[access] || "full";
-    api("/api/access", { method: "PUT", body: JSON.stringify({ access: next }) }).then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access));
-    menu.hidden = false; return; // keep the menu open so the choice is visible
+  const pick = e.target.closest("[data-access]");
+  if (pick) {
+    const r = await api("/api/access", { method: "PUT", body: JSON.stringify({ access: pick.dataset.access }) }).catch(() => null);
+    const j = r?.ok ? await r.json() : null;
+    if (j) { setAccess(j.access); haptic(8); } else toast("Couldn't change it. Check the connection.");
+    return; // keep the menu open so the choice is visible
   }
-  if (a === "followup") { cfg.followup = !cfg.followup; saveConfig(); speakLabel(); }
-  if (a === "engine") { cfg.engine = cfg.engine === "alfred" ? "device" : "alfred"; saveConfig(); voiceLabel(); menu.hidden = false; return; }
+  const a = e.target.closest("[data-act]")?.dataset.act; if (!a) return;
+  if (a === "speak" || a === "followup") { cfg[a] = !cfg[a]; saveConfig(); speakLabel(); haptic(8); return; } // switches stay open
+  openMenu(false);
+  if (a === "new") newConversation();
+  if (a === "engine") { cfg.engine = cfg.engine === "alfred" ? "device" : "alfred"; saveConfig(); voiceLabel(); openMenu(true); return; }
   if (a === "brief") { pendingBrief = true; setState("Putting your briefing together…"); api("/api/brief", { method: "POST" }).catch(() => {}); }
   if (a === "projects") panels.projects();
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
   if (a === "skills") panels.skills();
+  if (a === "history") panels.history();
   if (a === "welcome") panels.welcome();
   if (a === "reminders") panels.reminders();
   if (a === "agents") panels.agents();
@@ -949,8 +1033,9 @@ async function autoPair(code) {
 let access = "risky";
 function setAccess(a) {
   access = a;
-  const label = { full: ["Full access, never asks", "دسترسی کامل، بدون پرسیدن"], risky: ["Asks only for risky actions", "فقط برای کارهای پرخطر می‌پرسد"], ask: ["Asks before every change", "قبل از هر تغییر می‌پرسد"] }[a];
-  menu.querySelector('[data-act="access"]').textContent = label ? label[fa() ? 1 : 0] : a;
+  const label = { full: ["Never asks. Everything is still logged.", "هیچ‌وقت نمی‌پرسد. همه‌چیز ثبت می‌شود."], risky: ["Asks only before risky actions.", "فقط قبل از کارهای پرخطر می‌پرسد."], ask: ["Asks before every change.", "قبل از هر تغییر می‌پرسد."] }[a];
+  menu.querySelectorAll("[data-access]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.access === a)));
+  $("access-hint").textContent = label ? label[fa() ? 1 : 0] : "";
 }
 api("/api/access").then((r) => r.ok && r.json()).then((j) => j && setAccess(j.access)).catch(() => {});
 
@@ -1001,8 +1086,53 @@ async function loadRituals() { try { const r = await api("/api/rituals"); if (r.
 
 // ---------- send a file or photo ----------
 $("attach").onclick = () => $("file").click();
-$("file").onchange = async () => {
-  const f = $("file").files[0]; $("file").value = ""; if (!f) return;
+// Before anything is said, the chat column offers the last few conversations (wide screens only).
+async function emptyState() {
+  if (!matchMedia("(min-width: 900px)").matches) return;
+  const r = await api("/api/conversations").catch(() => null);
+  const items = r?.ok ? (await r.json()).items.slice(0, 3) : [];
+  if (!document.body.classList.contains("is-empty")) return;
+  const when = (t) => new Date(t * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+  const d = document.createElement("div"); d.className = "empty-state";
+  d.innerHTML = `<h2>${esc(tr("What can I do for you?"))}</h2>
+    <p>${esc(tr(items.length ? "Ask anything, or pick up where you left off:" : "Ask anything: check the servers, find a file, write a report."))}</p>
+    ${items.length ? `<ul>${items.map((c) => `<li><button type="button" data-conv="${esc(c.id)}"><b dir="auto">${esc(c.title)}</b><small>${esc(when(c.updated))}</small></button></li>`).join("")}</ul>
+    <button type="button" class="link" data-all>${esc(tr("All past conversations"))}</button>` : ""}`;
+  d.querySelectorAll("[data-conv]").forEach((b) => (b.onclick = async () => {
+    const res = await api(`/api/conversations/${b.dataset.conv}/open`, { method: "POST" }).catch(() => null);
+    if (!res?.ok) toast((res && (await res.json().catch(() => ({}))).detail) || "Couldn't open it. Check the connection.");
+  }));
+  d.querySelector("[data-all]")?.addEventListener("click", () => panels.history());
+  log.querySelector(".empty-state")?.remove(); log.append(d);
+}
+function newConversation() {
+  if (document.body.classList.contains("is-empty")) return input.focus();
+  if (send({ type: "reset" })) toast("New conversation. The last one is in Past conversations.");
+}
+$("jump").onclick = () => { log.scrollTop = log.scrollHeight; $("jump").hidden = true; };
+log.addEventListener("scroll", () => { if (log.scrollHeight - log.scrollTop - log.clientHeight < 80) $("jump").hidden = true; }, { passive: true });
+addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openMenu(menu.hidden); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newConversation(); return; }
+  if (e.key === "/" && !typing && !mod && $("drawer").hidden && $("sheet").hidden) { e.preventDefault(); input.focus(); }
+});
+$("file").onchange = () => { const f = $("file").files[0]; $("file").value = ""; if (f) sendFile(f); };
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $("dropzone").hidden = false; });
+addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $("dropzone").hidden = true; } });
+addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; $("dropzone").hidden = true;
+  [...e.dataTransfer.files].slice(0, 5).forEach(sendFile);
+});
+input.addEventListener("paste", (e) => {
+  const f = [...(e.clipboardData?.files || [])][0]; if (!f) return;
+  e.preventDefault(); sendFile(f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}.png`, { type: f.type }));
+});
+async function sendFile(f) {
   if (f.size > 15 * 1024 * 1024) return note("Files up to 15 MB.", true);
   const n = note(`Sending ${f.name}…`);
   try {

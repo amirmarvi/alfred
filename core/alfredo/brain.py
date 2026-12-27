@@ -41,6 +41,7 @@ from .accounts import Accounts, describe_limit, label
 from .api_engine import ApiEngine, ApiError
 from . import devops, documents, skills
 from .codex import CodexEngine, limit_info
+from .conversations import Conversations
 from .guard import assess
 from .records import Records
 
@@ -272,6 +273,10 @@ class Butler:
         self.progress: dict | None = None
         self._heard = 0.0  # monotonic time the engine last said anything during this turn
         self.media_bytes = 0  # images/documents carried in the conversation since the last compact
+        # Past conversations (the person's own Alfred only, not a task another computer handed over)
+        self.conversations = Conversations(home) if task is None else None
+        self.conv_id: str | None = None   # set when the current conversation was reopened from the past ones
+        self.started: float | None = None  # when the person first said something in it
         if self.state_file.exists():
             try:
                 saved = json.loads(self.state_file.read_text())
@@ -280,6 +285,7 @@ class Butler:
                 self.handoff = saved.get("handoff")
                 self.media_bytes = int(saved.get("media_bytes", 0))
                 self.history = saved.get("history", [])[-300:]
+                self.conv_id, self.started = saved.get("conv_id"), saved.get("started")
             except (ValueError, OSError):
                 pass
 
@@ -396,16 +402,66 @@ class Butler:
             await self.api.close()
             self.api = None
 
-    async def reset(self) -> None:
+    def _put_away(self) -> None:
+        """Keep the current conversation with the past ones (the brains' own memory of it included), then forget it here."""
+        api_dir = self.home / "api-threads"
+        if self.conversations:
+            threads = {}
+            for f in sorted(api_dir.glob("*.json")) if api_dir.is_dir() else []:
+                try:
+                    threads[f.name] = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    pass
+            self.conversations.keep({"id": self.conv_id, "started": self.started, "history": self.history,
+                                     "session_id": self.session_id, "codex_threads": self.codex_threads,
+                                     "api_threads": threads, "account": self.accounts.active()})
+        shutil.rmtree(api_dir, ignore_errors=True)  # the chat-API brains' conversations
+        self.session_id, self.history, self.codex_threads, self.handoff = None, [], {}, None
+        self.conv_id, self.started, self.media_bytes = None, None, 0
+
+    def _decline_pending(self) -> None:
         for fut, _ in self.pending.values():
             if not fut.done():
                 fut.set_result(False)
+
+    async def reset(self) -> None:
+        self._decline_pending()
         await self.stop()
-        shutil.rmtree(self.home / "api-threads", ignore_errors=True)  # the chat-API brains' conversations
-        self.session_id, self.history, self.codex_threads, self.handoff = None, [], {}, None
+        self._put_away()
         self._save()
         await self.broadcast({"type": "cleared"})
         await self.start()
+
+    async def open_conversation(self, cid: str) -> None:
+        """Make a past conversation the current one again; the current one joins the past ones."""
+        if not self.conversations:
+            raise KeyError(cid)
+        if self.busy:
+            raise RuntimeError("Alfred is in the middle of something. Open it when that's done, or stop it first.")
+        conv = self.conversations.get(cid)
+        if not conv:
+            raise KeyError(cid)
+        self._decline_pending()
+        await self.stop()
+        self._put_away()
+        self.conversations.delete(cid)  # it's the current one now; put away again under the same id later
+        self.conv_id, self.started = cid, conv.get("started")
+        self.history = list(conv.get("history") or [])[-300:]
+        self.session_id = conv.get("session_id")
+        self.codex_threads = dict(conv.get("codex_threads") or {})
+        threads = conv.get("api_threads") or {}
+        if threads:
+            api_dir = self.home / "api-threads"
+            api_dir.mkdir(mode=0o700, exist_ok=True)
+            for name, data in threads.items():
+                if re.fullmatch(r"[A-Za-z0-9._-]+\.json", name):
+                    (api_dir / name).write_text(json.dumps(data, ensure_ascii=False))
+        if self._thread_key(conv.get("account") or self.accounts.active()) != self._thread_key():
+            # it ran on another engine: tell the current one what was said
+            self.handoff = self._recent() or None
+        self._save()
+        await self.start()
+        await self.broadcast(self.snapshot())
 
     def snapshot(self) -> dict:
         return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy,
@@ -506,7 +562,8 @@ class Butler:
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps({"session_id": self.session_id, "history": self.history[-300:],
                                    "media_bytes": self.media_bytes, "codex_threads": self.codex_threads,
-                                   "handoff": self.handoff}, ensure_ascii=False))
+                                   "handoff": self.handoff, "conv_id": self.conv_id, "started": self.started},
+                                  ensure_ascii=False))
         tmp.replace(self.state_file)
 
     async def _run(self) -> None:
@@ -520,6 +577,9 @@ class Butler:
                 await self._emit({"type": "turn_end", "text": "", "cid": cid}, keep=False)
                 continue
             self.busy, self.rule = True, rule
+            if not rule:
+                shown["ts"] = time.time()
+                self.started = self.started or shown["ts"]
             await self._emit(shown)
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
             await self._progress("waiting", f"Sending to {self.engine_label}")

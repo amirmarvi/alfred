@@ -655,6 +655,44 @@ async def get_memory(request: Request):
     return {"text": records.memory()}
 
 
+@app.get("/api/conversations")
+async def conversations_list(request: Request, q: str = ""):
+    """Past conversations, newest first; with q, those whose words contain it (and where)."""
+    _device(request)
+    found = await asyncio.to_thread(butler.conversations.search, q[:200])
+    return {"items": found, "current": butler.conv_id}
+
+
+@app.get("/api/conversations/{cid}")
+async def conversation_read(cid: str, request: Request):
+    _device(request)
+    conv = await asyncio.to_thread(butler.conversations.get, cid)
+    if not conv:
+        raise HTTPException(404, "That conversation isn't kept any more.")
+    return {k: conv.get(k) for k in ("id", "title", "started", "updated", "history")}
+
+
+@app.post("/api/conversations/{cid}/open")
+async def conversation_open(cid: str, request: Request):
+    """Carry on a past conversation: it becomes the current one, the current one is kept."""
+    _device(request)
+    try:
+        await butler.open_conversation(cid)
+    except KeyError:
+        raise HTTPException(404, "That conversation isn't kept any more.")
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/conversations/{cid}/delete")
+async def conversation_delete(cid: str, request: Request):
+    _device(request)
+    if not await asyncio.to_thread(butler.conversations.delete, cid):
+        raise HTTPException(404, "That conversation isn't kept any more.")
+    return {"ok": True}
+
+
 @app.get("/api/skills")
 async def get_skills(request: Request):
     """The skills every brain can load (skills.py): built in, and the person's own Markdown files."""

@@ -5,9 +5,10 @@
 @font-face { font-family: "Cormorant Garamond"; src: url(fonts/cormorant-latin-italic.woff2) format("woff2"); font-weight: 300 700; font-style: italic; font-display: swap; }
 
 :root {
-  /* A heads-up display in a dark workshop: blue wireframe light on deep glass */
-  --fog: #03070C;        /* deep glass */
-  --fog-deep: #010305;
+  /* Night: the same sky as the website, with Alfred's light in it */
+  --night: #0D1726;
+  --fog: #060C17;        /* the ground under the sky */
+  --fog-deep: #03070C;
   --plate: rgba(16, 42, 60, .55);    /* holographic panels: chips, input, menu */
   --plate-hi: rgba(24, 62, 88, .65);
   --ink: #E3F5FF;        /* text, faintly lit */
@@ -16,8 +17,9 @@
   --lens-dim: rgba(79, 216, 255, .32);
   /* ember: thin red-orange trim, decoration only. Never a fill, never a dot, so it can't be
      mistaken for the amber "needs you" signal or the red failure marks. */
-  --ember: #FF5A2C;
-  --ember-2: #FF8A3D;
+  /* (the old red-orange trim is retired: these now draw a quiet line of Alfred's own light) */
+  --ember: rgba(79, 216, 255, .55);
+  --ember-2: #9CC2E2;
   --hair: rgba(79, 216, 255, .16);
   --amber: #F4C430;      /* the signal: only ever means your decision is needed */
   --amber-ink: #201A03;
@@ -28,7 +30,9 @@
   --wide: "Unbounded", "Vazirmatn", sans-serif;
   --body: "Vazirmatn", system-ui, sans-serif;
   --display: "Unbounded", "Vazirmatn", sans-serif;
-  --solid: #06131D;      /* opaque glass, for sheets and dialogs that sit over the chat */
+  --solid: #0B1626;      /* opaque glass, for sheets and dialogs that sit over the chat */
+  --solid-2: #111F33;
+  --ease: cubic-bezier(.2, .8, .2, 1);
   --pad: clamp(16px, 4vw, 28px);
   --drop: min(64vw, 280px);
   color-scheme: dark;
@@ -41,8 +45,8 @@ body {
   font: 400 16px/1.55 var(--body);
   color: var(--ink);
   background:
-    radial-gradient(60% 34% at 50% 30%, rgba(79, 216, 255, .10), transparent 70%) fixed,
-    radial-gradient(130% 90% at 50% 20%, #08182A 0%, var(--fog) 50%, var(--fog-deep) 100%) fixed;
+    radial-gradient(60% 34% at 50% 28%, rgba(79, 216, 255, .09), transparent 70%) fixed,
+    radial-gradient(120% 80% at 50% 0%, #15233A 0%, var(--night) 38%, var(--fog) 72%, var(--fog-deep) 100%) fixed;
   display: grid;
   grid-template-rows: auto auto 1fr auto auto;
   grid-template-columns: minmax(0, 1fr);
@@ -54,8 +58,9 @@ body {
 button, input, textarea { font: inherit; color: inherit; }
 
 /* a blueprint grid projected into the dark, brightest around the core, fading to nothing */
+#sky { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
 body::before {
-  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  content: none; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
     linear-gradient(rgba(79, 216, 255, .06) 1px, transparent 1px) 50% 0 / 32px 32px,
     linear-gradient(90deg, rgba(79, 216, 255, .06) 1px, transparent 1px) 50% 0 / 32px 32px;
@@ -92,7 +97,7 @@ body.is-busy .bar::after {
 .wordmark { font: 300 15px/1 var(--wide); letter-spacing: .42em; text-transform: uppercase; margin-right: auto; color: var(--ink); text-shadow: 0 0 12px rgba(79, 216, 255, .55); }
 [dir="rtl"] .wordmark { margin-right: 0; margin-left: auto; }
 .wordmark { position: relative; }
-.wordmark::after { content: ""; position: absolute; left: 0; bottom: -8px; width: 26px; height: 2px; background: linear-gradient(90deg, var(--ember), var(--ember-2)); box-shadow: 0 0 6px rgba(255, 90, 44, .6); }
+.wordmark::after { content: ""; position: absolute; left: 0; bottom: -8px; width: 26px; height: 2px; background: linear-gradient(90deg, var(--ember), var(--ember-2)); box-shadow: 0 0 6px rgba(79, 216, 255, .5); }
 [dir="rtl"] .wordmark::after { left: auto; right: 0; }
 .link { background: none; border: 0; padding: 6px 4px; color: var(--mute); font-size: 14px; cursor: pointer; }
 .conn { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--mute); }
@@ -128,8 +133,8 @@ body:not(.is-desktop-app) .desktop-app-only { display: none; }
 .core .r-dash { stroke-width: .8; stroke-dasharray: 2 3; opacity: .5; animation: spin 70s linear infinite; }
 .core .r-arc { stroke-width: 1.6; stroke-dasharray: 70 110; opacity: .9; animation: spin 14s linear infinite; }
 .core .r-hair { stroke-width: .5; opacity: .35; }
-.core .r-ember { stroke: var(--ember); stroke-width: 1.2; stroke-dasharray: 22 98 6 234; opacity: .9; animation: spin 26s linear infinite reverse; }
-.core .r-ember2 { stroke: var(--ember-2); stroke-width: 2; stroke-dasharray: 3 2 3 2 3 347; opacity: .85; animation: spin 18s linear infinite; }
+.core .r-ember { stroke: #F4FAFF; stroke-width: 1; stroke-dasharray: 22 98 6 234; opacity: .9; animation: spin 26s linear infinite reverse; }
+.core .r-ember2 { display: none; }
 body[data-state="attention"] .core .r-ember, body[data-state="attention"] .core .r-ember2 { opacity: 0; }
 @keyframes spin { to { rotate: 360deg; } }
 body[data-state="thinking"] .core .r-arc { animation-duration: 2.4s; }
@@ -158,7 +163,7 @@ body[data-state="attention"] .core { filter: drop-shadow(0 0 6px rgba(244, 196, 
 .hud { display: flex; gap: 0; margin: 22px 0 0; padding: 0; }
 .hud > div { padding: 2px 12px; border-inline-start: 1px solid var(--hair); text-align: start; }
 .hud > div:first-child { border-inline-start: 0; }
-.hud > div:nth-child(2) { border-inline-start-color: rgba(255, 90, 44, .7); }
+.hud > div:nth-child(2) { border-inline-start-color: var(--lens-dim); }
 .hud dt { font-size: 11.5px; color: var(--mute); margin: 0; }
 .hud dd { margin: 0; font: 400 12.5px/1.4 var(--wide); letter-spacing: .02em; color: var(--lens); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hud dd[data-health="warn"] { color: var(--amber); }
@@ -204,9 +209,9 @@ body:not(.is-empty) .composer { grid-row: 5; }
 .msg.user:first-child { margin-top: 0; }
 /* What Alfred said: readable type on a faint lit panel with a cyan edge */
 .msg.alfredo {
-  border-inline-start: 2px solid var(--lens-dim); padding: 12px 14px 12px 16px;
+  border-inline-start: 2px solid var(--lens-dim); padding: 12px 14px 12px 16px; position: relative;
   background: linear-gradient(90deg, rgba(79, 216, 255, .07), rgba(79, 216, 255, .02) 60%, transparent);
-  font-size: 16px; line-height: 1.65; color: var(--ink);
+  font-size: 16px; line-height: 1.6; color: var(--ink);
 }
 .msg.alfredo b { color: #fff; font-weight: 600; }
 .msg.alfredo em { color: var(--lens); font-style: normal; }
@@ -458,6 +463,7 @@ body.desk-mode .stage, body.desk-mode:not(.is-empty) .stage { grid-column: 1 / -
 /* ---- wide screens (the Linux window): the drop gets its own column ---- */
 @media (min-width: 900px) {
   body, body:not(.is-empty) { grid-template-columns: minmax(340px, 38%) minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; }
+  body.is-empty { grid-template-rows: auto 1fr auto auto; }
   body { --drop: min(24vw, 280px); }
   .bar, body:not(.is-empty) .bar { grid-column: 1 / -1; grid-row: 1; padding-inline-start: var(--pad); background: none; }
   body:not(.is-empty) .wordmark { visibility: visible; }
@@ -655,3 +661,143 @@ details.skill summary::-webkit-details-marker { display: none; }
 /* Alfred's mark beside the name */
 .wordmark { display: inline-flex; align-items: center; gap: 10px; }
 .wm-mark { width: 16px; height: 16px; flex: none; filter: drop-shadow(0 0 6px rgba(244, 196, 48, .35)); }
+
+/* Past conversations: the row opens it, Delete sits at its end */
+.conv { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--hair); }
+.conv .row-btn { flex: 1; min-width: 0; border-bottom: 0; }
+.conv .match { color: var(--ink); opacity: .75; }
+.conv .link.danger { flex: none; font-size: 13px; padding: 8px 0; }
+#conv-q { margin: 0 0 6px; }
+
+
+/* =====================================================================
+   The night update: grouped menu, steps that fold, copy, files, toasts
+   ===================================================================== */
+
+/* ---- the menu: opaque, grouped, scrolls, never runs off the screen ---- */
+.menu {
+  position: fixed; top: calc(50px + env(safe-area-inset-top)); right: var(--pad); z-index: 55;
+  width: 300px; max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--solid); backdrop-filter: none; border: 1px solid var(--hair); padding: 6px 6px 10px;
+  clip-path: none; border-radius: 16px; box-shadow: 0 30px 70px -20px rgba(0, 0, 0, .75), 0 0 0 1px rgba(0, 0, 0, .3);
+  transform-origin: top right; animation: menu-in .2s var(--ease);
+  scrollbar-width: thin; scrollbar-color: var(--hair) transparent;
+}
+[dir="rtl"] .menu { transform-origin: top left; right: auto; left: var(--pad); }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
+.menu-group { padding: 4px 0; }
+.menu-group + .menu-group { border-top: 1px solid var(--hair); }
+.menu-group h3 { margin: 8px 12px 4px; font: 500 11.5px/1.3 var(--body); color: var(--mute); letter-spacing: .02em; }
+.menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; border-radius: 10px; padding: 10px 12px; color: var(--ink); font-size: 15px; min-height: 42px; }
+.menu button:hover, .menu button:focus-visible { background: var(--plate-hi); border-inline-start-color: transparent; outline: none; }
+.menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--lens-dim); }
+.menu kbd, .menu-keys kbd { font: 500 11px/1 var(--body); color: var(--mute); border: 1px solid var(--hair); border-radius: 5px; padding: 3px 5px; white-space: nowrap; }
+.menu-keys { margin: 6px 12px 2px; font-size: 12px; color: var(--mute); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.menu-hint { margin: 6px 12px 4px; font-size: 13px; color: var(--mute); }
+.menu-update { background: color-mix(in srgb, var(--lens) 14%, transparent) !important; color: var(--lens) !important; font-weight: 600; margin: 2px 0 6px; }
+/* on/off settings: a real switch, not "on"/"off" words */
+.menu .switch::after {
+  content: ""; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--hair);
+  box-shadow: inset 0 0 0 1px rgba(79, 216, 255, .1); transition: background .2s;
+  background-image: radial-gradient(circle at 10px 50%, #C9D6E2 0 7px, transparent 7.5px);
+  background-repeat: no-repeat; background-position: 0 0;
+}
+.menu .switch[aria-checked="true"]::after { background-color: var(--lens); background-image: radial-gradient(circle at 24px 50%, #031019 0 7px, transparent 7.5px); }
+/* Access: three choices side by side, the one in use lit */
+.seg3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 2px 8px 0; padding: 3px; border-radius: 12px; background: var(--surface); border: 1px solid var(--hair); }
+.seg3 button { justify-content: center; min-height: 36px; padding: 6px 4px; font-size: 13.5px; color: var(--mute); border-radius: 9px; text-align: center; }
+.seg3 button[aria-checked="true"] { background: var(--plate-hi); color: var(--ink); box-shadow: inset 0 0 0 1px var(--lens-dim); }
+.menu-scrim { display: none; }
+@media (max-width: 899px) {
+  /* phones: the menu is a sheet from the bottom, within reach of a thumb */
+  .menu, [dir="rtl"] .menu {
+    position: fixed; left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 82dvh; z-index: 55;
+    border-radius: 20px 20px 0 0; border-width: 1px 0 0; padding: 10px 10px calc(14px + env(safe-area-inset-bottom));
+    animation: sheet-up .28s var(--ease); transform-origin: bottom center;
+  }
+  .menu::before { content: ""; display: block; width: 38px; height: 4px; border-radius: 2px; background: var(--hair); margin: 0 auto 6px; }
+  .menu button { min-height: 48px; font-size: 16px; }
+  .menu kbd, .menu-keys { display: none; }
+  .menu-scrim { display: block; position: fixed; inset: 0; z-index: 54; background: rgba(3, 7, 12, .6); animation: fade .2s ease; }
+  .menu-scrim[hidden] { display: none; }
+}
+@keyframes sheet-up { from { transform: translateY(100%); } }
+
+/* ---- steps: one line per step while Alfred works, folded into one line after ---- */
+.stepgroup { margin: 4px auto 18px; border-inline-start: 2px solid var(--hair); background: rgba(143, 180, 207, .03); border-radius: 0 10px 10px 0; overflow: hidden; }
+[dir="rtl"] .stepgroup { border-radius: 10px 0 0 10px; }
+.steps-head { display: none; width: 100%; align-items: center; gap: 9px; padding: 9px 12px 9px 10px; background: none; border: 0; color: var(--mute); font-size: 13px; cursor: pointer; text-align: start; }
+.stepgroup.many .steps-head { display: flex; }
+.steps-head:hover { color: var(--ink); background: rgba(143, 180, 207, .04); }
+.steps-n { flex: none; color: var(--ink); opacity: .9; }
+.steps-last { flex: 1; min-width: 0; font: 12px/1.4 ui-monospace, "JetBrains Mono", monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .7; }
+.steps-head .caret { flex: none; transition: transform .2s var(--ease); }
+.stepgroup.open .steps-head .caret { transform: rotate(180deg); }
+.steps-head .op { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px rgba(127, 184, 154, .6); }
+.stepgroup.failed .steps-head .op { background: var(--bad); box-shadow: 0 0 6px rgba(224, 115, 107, .6); }
+.stepgroup.running .steps-head .op { background: var(--lens); animation: blink 1s infinite; }
+.stepgroup.running { border-inline-start-color: var(--lens-dim); }
+.steps-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s var(--ease); }
+.stepgroup.many:not(.open) .steps-body { grid-template-rows: 0fr; }
+.steps-inner { min-height: 0; overflow: hidden; }
+.stepgroup .act, .stepgroup .act:not(.act + .act), .stepgroup .act:has(+ :not(.act)), .stepgroup .act:last-child { margin: 0; border-inline-start: 0; background: none; }
+.stepgroup.many .act:first-child { border-top: 1px solid rgba(143, 180, 207, .06); }
+.stepgroup .act.running { box-shadow: inset 2px 0 0 var(--lens); }
+
+/* ---- your messages: the time, quietly; Alfred's: a copy button when you need it ---- */
+.msg.user { flex-direction: column; align-items: flex-end; gap: 3px; }
+.msg.user time { font-size: 11.5px; color: var(--mute); opacity: 0; transition: opacity .2s; padding-inline-end: 4px; }
+.msg.user:hover time, .msg.user:focus-within time { opacity: 1; }
+@media (hover: none) { .msg.user time { opacity: .7; } }
+.msg-tools { display: flex; gap: 4px; margin: 8px 0 -4px; opacity: 0; transition: opacity .2s; }
+.msg.alfredo:hover .msg-tools, .msg-tools:focus-within { opacity: 1; }
+@media (hover: none) { .msg-tools { opacity: .8; } }
+.tool-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--hair); border-radius: 8px; background: none; color: var(--mute); font-size: 12.5px; cursor: pointer; }
+.tool-btn:hover, .tool-btn:focus-visible { color: var(--ink); border-color: var(--lens-dim); background: var(--surface); }
+.msg pre { position: relative; border-radius: 10px; }
+.code-copy { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--hair); border-radius: 8px; background: var(--solid); color: var(--mute); cursor: pointer; opacity: 0; transition: opacity .2s; }
+.msg pre:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
+@media (hover: none) { .code-copy { opacity: .85; } }
+.code-copy:hover { color: var(--ink); border-color: var(--lens-dim); }
+
+/* ---- a short confirmation, above the composer ---- */
+.toast {
+  position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 60; max-width: min(90vw, 420px);
+  padding: 10px 16px; border-radius: 12px; background: var(--solid-2); border: 1px solid var(--lens-dim); color: var(--ink); font-size: 14px;
+  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, .7); text-align: center; pointer-events: none;
+  opacity: 0; transform: translate(-50%, 10px); transition: opacity .25s var(--ease), transform .25s var(--ease);
+}
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---- "Latest": back to the newest line when you've scrolled up and something arrives ---- */
+.jump {
+  position: fixed; left: 50%; bottom: calc(150px + env(safe-area-inset-bottom)); z-index: 8; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 18px; cursor: pointer;
+  background: var(--solid-2); color: var(--lens); border: 1px solid var(--lens-dim); font-size: 13.5px;
+  box-shadow: 0 12px 30px -10px rgba(0, 0, 0, .7), 0 0 18px -8px var(--lens); animation: arrive .25s ease-out;
+}
+.jump[hidden] { display: none; }
+@media (min-width: 900px) { .jump { left: calc(38% + (62% / 2)); } }
+
+/* ---- drop a file anywhere on the window ---- */
+.dropzone { position: fixed; inset: 12px; z-index: 70; display: grid; place-items: center; pointer-events: none;
+  border: 2px dashed var(--lens); border-radius: 20px; background: rgba(6, 12, 23, .82); backdrop-filter: blur(6px); animation: fade .15s ease; }
+.dropzone[hidden] { display: none; }
+.dropzone p { font: 400 18px/1.4 var(--wide); color: var(--lens); letter-spacing: .02em; text-shadow: 0 0 16px rgba(79, 216, 255, .5); }
+
+@media (prefers-reduced-motion: reduce) { .menu, .toast, .jump, .steps-body { animation: none; transition: none; } }
+
+/* the chat column before anything is said (wide screens): pick up a recent conversation */
+.empty-state { display: none; }
+@media (min-width: 900px) {
+  body.is-empty .empty-state { display: grid; align-content: center; justify-items: start; gap: 14px; min-height: 100%; max-width: 46ch; padding-bottom: 6vh; animation: arrive .4s ease-out; }
+  .empty-state h2 { margin: 0; font: 300 26px/1.25 var(--display); color: var(--ink); letter-spacing: .005em; text-wrap: balance; }
+  .empty-state p { margin: 0; color: var(--mute); }
+  .empty-state ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; width: 100%; }
+  .empty-state li button { width: 100%; display: grid; gap: 2px; text-align: start; padding: 12px 14px; border-radius: 12px; cursor: pointer;
+    background: var(--surface); border: 1px solid var(--hair); color: var(--ink); transition: border-color .2s, background .2s; }
+  .empty-state li button:hover, .empty-state li button:focus-visible { border-color: var(--lens-dim); background: var(--plate); }
+  .empty-state li b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty-state li small { color: var(--mute); font-size: 12.5px; }
+  .empty-state .link { padding-inline: 0; }
+}

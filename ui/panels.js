@@ -74,6 +74,43 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     };
   }
 
+  // Past conversations (core/alfredo/conversations.py): "New conversation" keeps the old one here.
+  // Search by any word; tap one to carry on with it (the brain remembers it too).
+  async function history(q = "") {
+    const r = await api("/api/conversations?q=" + encodeURIComponent(q)); if (!r.ok) return fail("Past conversations");
+    const { items } = await r.json();
+    const when = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const rows = items.map((c) => `
+      <li class="conv"><button class="row-btn" type="button" data-conv="${esc(c.id)}">
+        <span class="what" dir="auto">${esc(c.title)}</span>
+        ${c.match && c.match !== c.title ? `<span class="how match" dir="auto">${esc(c.match)}</span>` : ""}
+        <span class="how">${esc(when(c.updated))}, ${c.messages} message${c.messages === 1 ? "" : "s"}</span>
+      </button><button class="link danger" type="button" data-forget="${esc(c.id)}" aria-label="Delete ${esc(c.title)}">Delete</button></li>`).join("");
+    const empty = q ? `Nothing found for "${esc(q)}".`
+      : "Nothing here yet. When you start a new conversation, the one before is kept here.";
+    if (!drawer.hidden && $("conv-q")) {  // searching: keep the box (and the keyboard) where it is
+      $("conv-list").innerHTML = rows || `<p class="empty">${empty}</p>`;
+    } else {
+      open("Past conversations", `
+        <input id="conv-q" type="search" dir="auto" placeholder="Search your conversations" aria-label="Search your conversations" autocomplete="off" value="${esc(q)}">
+        <p class="hint" id="conv-note" role="status">Tap one to carry on where you left off. The conversation you're in now is kept too.</p>
+        <ul class="rows" id="conv-list">${rows || `<p class="empty">${empty}</p>`}</ul>`);
+      let wait = 0;
+      $("conv-q").oninput = () => { clearTimeout(wait); wait = setTimeout(() => history($("conv-q").value.trim()), 250); };
+    }
+    body.querySelectorAll("[data-conv]").forEach((b) => (b.onclick = async () => {
+      const res = await api(`/api/conversations/${b.dataset.conv}/open`, { method: "POST" }).catch(() => null);
+      if (res?.ok) return close();  // the screen redraws with it (the core sends "hello")
+      const j = res ? await res.json().catch(() => ({})) : {};
+      $("conv-note").textContent = j.detail || "Couldn't open it. Check the connection and try again.";
+    }));
+    body.querySelectorAll("[data-forget]").forEach((b) => (b.onclick = async () => {
+      if (!confirm("Delete this conversation for good?")) return;
+      const res = await api(`/api/conversations/${b.dataset.forget}/delete`, { method: "POST" }).catch(() => null);
+      if (res?.ok) b.closest("li").remove();
+    }));
+  }
+
   // Skills: guides every brain loads when a task matches (core/alfredo/skills.py), plus the person's own.
   async function skills() {
     const r = await api("/api/skills"); if (!r.ok) return fail("Skills");
@@ -830,6 +867,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     if (near) log.scrollTop = log.scrollHeight;
   }
 
-  return { activity, projects, memory, skills, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
+  return { activity, projects, memory, skills, history, welcome, devices, accounts, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
 }

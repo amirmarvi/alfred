@@ -172,6 +172,7 @@
 })();
 </script>
 <!-- /splash -->
+  <canvas id="sky" aria-hidden="true"></canvas>
   <header class="bar">
     <span class="wordmark"><img class="wm-mark" src="mark.svg" alt="" width="16" height="16">Alfred</span>
     <button class="pc-chip native-only" id="pc-chip" type="button" data-conn="" aria-haspopup="dialog">
@@ -183,29 +184,47 @@
     <button class="icon-btn" id="menu-btn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
     </button>
-    <div class="menu" id="menu" hidden>
-      <button type="button" data-act="brief" data-i18n="Brief me now">Brief me now</button>
-      <button type="button" data-act="projects" data-i18n="Projects">Projects</button>
-      <button type="button" data-act="activity" data-i18n="Activity and cost">Activity and cost</button>
-      <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
-      <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
-      <button type="button" data-act="memory" data-i18n="What Alfred knows">What Alfred knows</button>
-      <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
-      <button type="button" data-act="welcome" class="desktop-only" data-i18n="Setup guide">Setup guide</button>
-      <button type="button" data-act="downloads" class="desktop-app-only" data-i18n="Downloads">Downloads</button>
-      <button type="button" data-act="devices" data-i18n="Devices">Devices</button>
-      <button type="button" data-act="notify" class="webapp-only" hidden>Notifications: off</button>
-      <button type="button" data-act="desk" class="desktop-only" data-i18n="Desk mode">Desk mode</button>
-      <hr>
-      <button type="button" data-act="access">Access: …</button>
-      <button type="button" data-act="account">Accounts and usage</button>
-      <button type="button" data-act="speak">Read replies aloud: on</button>
-      <button type="button" data-act="followup">Keep listening after a reply: on</button>
-      <button type="button" data-act="engine" hidden>Voice: Alfred's own (Whisper + Piper)</button>
-      <button type="button" data-act="update" hidden>Update Alfred</button>
-      <button type="button" data-act="new" data-i18n="New conversation">New conversation</button>
-      <button type="button" data-act="pair" class="desktop-only" data-i18n="Pair a phone">Pair a phone</button>
-      <button type="button" data-act="computers" class="native-only" data-i18n="Computers">Computers</button>
+    <div class="menu" id="menu" role="menu" aria-label="Menu" hidden>
+      <button type="button" class="menu-update" data-act="update" hidden>Update Alfred</button>
+      <section class="menu-group">
+        <h3 data-i18n="Conversation">Conversation</h3>
+        <button type="button" data-act="new"><span data-i18n="New conversation">New conversation</span><kbd>Ctrl Shift O</kbd></button>
+        <button type="button" data-act="history" data-i18n="Past conversations">Past conversations</button>
+        <button type="button" data-act="brief" data-i18n="Brief me now">Brief me now</button>
+      </section>
+      <section class="menu-group">
+        <h3 data-i18n="Alfred">Alfred</h3>
+        <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
+        <button type="button" data-act="projects" data-i18n="Projects">Projects</button>
+        <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
+        <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
+        <button type="button" data-act="memory" data-i18n="What Alfred knows">What Alfred knows</button>
+        <button type="button" data-act="activity" data-i18n="Activity and cost">Activity and cost</button>
+        <button type="button" data-act="downloads" class="desktop-app-only" data-i18n="Downloads">Downloads</button>
+      </section>
+      <section class="menu-group">
+        <h3 data-i18n="Access">Access</h3>
+        <div class="seg3" role="radiogroup" aria-label="Access">
+          <button type="button" role="radio" data-access="ask" data-i18n="Ask first">Ask first</button>
+          <button type="button" role="radio" data-access="risky" data-i18n="Risky only">Risky only</button>
+          <button type="button" role="radio" data-access="full" data-i18n="Full">Full</button>
+        </div>
+        <p class="menu-hint" id="access-hint"></p>
+      </section>
+      <section class="menu-group">
+        <h3 data-i18n="Settings">Settings</h3>
+        <button type="button" data-act="account" data-i18n="Accounts and usage">Accounts and usage</button>
+        <button type="button" role="menuitemcheckbox" class="switch" data-act="speak" data-i18n="Read replies aloud">Read replies aloud</button>
+        <button type="button" role="menuitemcheckbox" class="switch" data-act="followup" data-i18n="Keep listening after a reply">Keep listening after a reply</button>
+        <button type="button" data-act="engine" hidden>Voice: Alfred's own (Whisper + Piper)</button>
+        <button type="button" data-act="notify" class="webapp-only" hidden>Notifications: off</button>
+        <button type="button" data-act="devices" data-i18n="Devices">Devices</button>
+        <button type="button" data-act="pair" class="desktop-only" data-i18n="Pair a phone">Pair a phone</button>
+        <button type="button" data-act="computers" class="native-only" data-i18n="Computers">Computers</button>
+        <button type="button" data-act="desk" class="desktop-only" data-i18n="Desk mode">Desk mode</button>
+        <button type="button" data-act="welcome" class="desktop-only" data-i18n="Setup guide">Setup guide</button>
+      </section>
+      <p class="menu-keys desktop-only"><kbd>/</kbd> <span data-i18n="type">type</span> <kbd>Ctrl K</kbd> <span data-i18n="menu">menu</span></p>
     </div>
   </header>
 
@@ -310,6 +329,10 @@
     </section>
   </div>
 
+  <div class="menu-scrim" id="menu-scrim" hidden></div>
+  <button class="jump" id="jump" type="button" hidden><span data-i18n="Latest">Latest</span> <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <div class="dropzone" id="dropzone" hidden><p data-i18n="Drop a file to send it to Alfred">Drop a file to send it to Alfred</p></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>
