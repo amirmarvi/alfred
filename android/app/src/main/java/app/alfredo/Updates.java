@@ -44,7 +44,7 @@ final class Updates {
     static final long ON_OPEN_MS = 2L * 60 * 1000;   // when the app is opened
     private static final String ACTION_DONE = "app.alfredo.UPDATE_INSTALLED";
 
-    static volatile String state = "idle";  // idle | checking | downloading | installing | needs_permission | error
+    static volatile String state = "idle";  // idle | checking | downloading | installing | confirm | needs_permission | error
     static volatile String error = "";
     // While downloading: bytes so far, the whole size, and which try this is (1..TRIES).
     static volatile long done = 0, total = 0;
@@ -314,14 +314,46 @@ final class Updates {
     }
 
     /** Android reports back here: either it needs the person's OK (show its screen) or it's done. */
+    static volatile Intent confirm;  // Android's install screen, waiting to be opened (state "confirm")
+
+    /** Opens the waiting install screen from the app's own window; true if there was one. */
+    static boolean openConfirm(Activity a) {
+        Intent ask = confirm;
+        if (ask == null || !"confirm".equals(state)) return false;
+        try { a.startActivity(ask); return true; } catch (Exception e) { error = "Couldn't open Android's install screen: " + e.getMessage(); return false; }
+    }
+
+    private static void askNotification(Context c, Intent ask) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        PendingIntent pi = PendingIntent.getActivity(c, 7, ask, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(NOTIFY_ID + 2, new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("Alfred update downloaded")
+                .setContentText("Tap to install it.")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build());
+    }
+
     public static class InstallReceiver extends BroadcastReceiver {
         @Override public void onReceive(Context c, Intent i) {
             int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                // Android's "Install?" screen. Newer Android (Samsung, 16) blocks opening it from here, a
+                // broadcast: keep it for the app's window to open (state "confirm", MainActivity.confirmInstall
+                // and onResume), try anyway, and leave a notification that opens it.
+                Intent ask = i.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (ask == null) { state = "error"; error = "Android didn't offer to install it."; return; }
+                ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                confirm = ask;
+                state = "confirm";
+                try { c.startActivity(ask); } catch (Exception ignored) { }
+                askNotification(c, ask);
                 return;
             }
+            confirm = null;
+            c.getSystemService(NotificationManager.class).cancel(NOTIFY_ID + 2);
             if (status == PackageInstaller.STATUS_SUCCESS) { state = "idle"; error = ""; return; }
             state = "error";
             String msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);

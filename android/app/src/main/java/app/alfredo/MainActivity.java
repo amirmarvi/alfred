@@ -181,6 +181,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         super.onResume();
         visible = true;
         js("window.__alfredo && window.__alfredo.lockPanel && window.__alfredo.lockPanel()"); // back from Android's settings
+        Updates.openConfirm(this);  // an update waiting for "Install?" (Android wouldn't open it from the background)
         Updates.maybeCheck(this, true, Updates.ON_OPEN_MS, () -> js("window.__alfredo.updates && window.__alfredo.updates()"));
         SensorManager sm = getSystemService(SensorManager.class);
         Sensor acc = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
@@ -442,6 +443,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (err.isEmpty()) new Thread(() -> { Updates.check(MainActivity.this); js("window.__alfredo.updates && window.__alfredo.updates()"); }).start();
             return err;
         }
+        @JavascriptInterface public void confirmInstall() { runOnUiThread(() -> Updates.openConfirm(MainActivity.this)); }
         @JavascriptInterface public void checkUpdate() {
             Updates.state = "checking";  // so the page sees it at once
             new Thread(() -> {

@@ -998,7 +998,7 @@ async function installUpdate() {
     const n = note("Starting the download…");
     const mb = (b) => (b / 1048576).toFixed(1);
     const started = Date.now();
-    let seen = false, idle = 0;  // live progress (Updates.java resumes dropped downloads by itself), then Android's screen takes over
+    let seen = false, idle = 0, gotAt = 0, asked = false;  // live progress (Updates.java resumes dropped downloads by itself), then Android's screen takes over
     const tick = () => {
       const s = JSON.parse(native.updateStatus() || "{}");
       const secs = Math.round((Date.now() - started) / 1000);
@@ -1010,9 +1010,15 @@ async function installUpdate() {
         n.textContent = (s.done ? `Downloading the update${via}… ${pct}% (${mb(s.done)} of ${mb(s.total)} MB)`
           : `Connecting${s.via ? " to " + s.via : ""}… ${secs}s`)
           + (s.attempt > 1 ? `, try ${s.attempt} of ${s.tries}` : "");
-      } else if (s.state === "installing") {
+      } else if (s.state === "installing" || s.state === "confirm") {
         seen = true;
-        n.textContent = `Downloaded in ${secs}s. Android will ask you to confirm installing it.`;
+        if (!gotAt) gotAt = secs;  // the time it took, once, not a running clock
+        if (s.state === "confirm" && !asked) {
+          asked = true;
+          native.confirmInstall?.();  // open Android's "Install?" from this window
+          n.innerHTML = `Downloaded in ${gotAt}s. <button class="link" type="button">Install now</button>`;
+          n.querySelector("button").onclick = () => native.confirmInstall?.();
+        } else if (s.state === "installing") n.textContent = `Downloaded in ${gotAt}s. Getting it ready to install…`;
       }
       if (s.state === "error" || s.state === "needs_permission") { clearInterval(t); n.remove(); note(s.error, true); return; }
       if (s.state === "idle" && ++idle > 2) {
