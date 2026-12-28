@@ -887,7 +887,11 @@ function voiceLabel() {
   const has = local.hear || Object.values(local.speak || {}).some(Boolean);
   b.hidden = !has;
   const mine = cfg.engine === "alfred";
-  b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد (Whisper و Piper)" : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own (Whisper + Piper)" : "this device's"}`;
+  const ear = local.hear ? (local.engine === "tinyasr" ? "TinyASR" : "Whisper") : "";
+  const hasSpeak = Object.values(local.speak || {}).some(Boolean);
+  const parts = [ear, hasSpeak ? "Piper" : ""].filter(Boolean);
+  const detail = parts.length ? ` (${parts.join(fa() ? " و " : " + ")})` : "";
+  b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد" + detail : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own" + detail : "this device's"}`;
 }
 speakLabel();
 const team = makeTeam({ api, md, getFile: taskFile });

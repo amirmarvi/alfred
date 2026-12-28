@@ -6,8 +6,16 @@ requires-python = ">=3.11"
 dependencies = ["claude-agent-sdk>=0.2", "cryptography>=42", "fastapi>=0.115", "uvicorn[standard]>=0.30", "segno>=1.6", "websockets>=13"]
 
 [project.optional-dependencies]
-# Alfred's own ears and voice. voice.py decodes audio itself, so PyAV 15+ is fine.
-voice = ["faster-whisper>=1.2", "piper-tts>=1.9", "av>=15"]
+# Alfred's own ears and voice. TinyASR is preferred on Linux x86-64 / macOS arm64 (Python 3.12+);
+# Whisper stays as fallback (including Windows). voice.py decodes audio itself, so PyAV 15+ is fine.
+voice = [
+    "tinyasr>=0.2; python_version >= '3.12' and ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64'))",
+    "faster-whisper>=1.2",
+    "piper-tts>=1.9",
+    "av>=15",
+]
+# Lightweight offline ears only (TinyASR, no Whisper/ctranslate2).
+tinyasr = ["tinyasr>=0.2", "av>=15", "numpy>=1.26"]
 # Documents Alfred makes (make_document): PDF through WeasyPrint, Word, Excel; Markdown in.
 docs = ["weasyprint>=62", "brotli>=1.1", "markdown>=3.6", "python-docx>=1.1", "openpyxl>=3.1"]
 dev = ["pytest", "httpx"]

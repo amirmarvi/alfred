@@ -7,8 +7,15 @@ APP="$HOME/Applications/Alfred.app"
 
 command -v uv >/dev/null || { echo "Alfred needs uv: brew install uv"; exit 1; }
 cd "$ROOT/core"
-[ -x .venv/bin/python ] || uv venv -q --python 3.11 .venv
-uv pip install -q --python .venv/bin/python -e ".[docs]"
+[ -x .venv/bin/python ] || uv venv -q --python 3.12 .venv
+EXTRAS="docs"
+if [ "$(uname -m)" = "arm64" ] && .venv/bin/python -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
+  EXTRAS="docs,tinyasr"
+fi
+uv pip install -q --python .venv/bin/python -e ".[$EXTRAS]"
+if [[ "$EXTRAS" == *tinyasr* ]]; then
+  .venv/bin/python -m alfredo.voice download >/dev/null 2>&1 || true
+fi
 # PDFs (make_document) need Pango: brew install pango. Without it Alfred still runs; it says PDFs aren't available.
 command -v brew >/dev/null && { brew list pango >/dev/null 2>&1 || brew install pango >/dev/null 2>&1 || true; }
 

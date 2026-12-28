@@ -69,7 +69,9 @@ def test_small_picks_the_language_and_turbo_writes_persian(monkeypatch):
             used.append(("write", self.name, language, initial_prompt == V.HINT[language]))
             return iter([type("S", (), {"text": " ok "})()]), None
 
+    monkeypatch.setattr(V, "_tinyasr_files", lambda model=V.TINYASR_MODEL: None)
     monkeypatch.setattr(V, "_downloaded", lambda name: True)
+    monkeypatch.setattr(V.Voice, "_active_engine", lambda self: "whisper")
     for spoken, writer in (("fa", V.WHISPER_FA), ("en", V.WHISPER_FAST)):
         used.clear()
         v = V.Voice()
@@ -78,10 +80,67 @@ def test_small_picks_the_language_and_turbo_writes_persian(monkeypatch):
         assert used == [("detect", V.WHISPER_FAST), ("write", writer, spoken, True)]
 
 
+def test_tinyasr_preferred_over_whisper_and_detects_bilingual_lang(monkeypatch):
+    pytest.importorskip("av")
+    seen = []
+
+    class FakePiece:
+        def __init__(self, language, words):
+            self.language, self.words = language, words
+
+    class FakeResult:
+        def __init__(self, text, pieces):
+            self.text, self.pieces = text, pieces
+
+    class FakeTiny:
+        languages = ("en", "fa")
+
+        def __init__(self, result):
+            self._res = result
+
+        def transcribe(self, path, language=None):
+            seen.append((Path(path).suffix, Path(path).is_file(), language))
+            return self._res
+
+    monkeypatch.setattr(V, "ASR_ENGINE", "auto")
+    monkeypatch.setattr(V, "_tinyasr_files", lambda model=V.TINYASR_MODEL: (Path("en-fa.tzf.gz"), Path("silero_vad.onnx.gz")))
+    monkeypatch.setattr(V, "_downloaded", lambda name: True)
+
+    v = V.Voice()
+    assert v.available()["engine"] == "tinyasr"
+    assert v.available()["tinyasr"] == V.TINYASR_MODEL
+
+    v._tinyasr = FakeTiny(FakeResult("All nodes are ready.", [FakePiece("en", ["All", "nodes"])]))
+    assert v._hear(_wav(1.0)) == {"text": "All nodes are ready.", "lang": "en"}
+    assert seen[-1] == (".wav", True, None)
+
+    v._tinyasr = FakeTiny(FakeResult("پاد های kube-system سالم هستند.", [FakePiece("en", ["kube"]), FakePiece("fa", ["پاد"])]))
+    assert v._hear(_wav(1.0)) == {"text": "پاد های kube-system سالم هستند.", "lang": "fa"}
+
+    v._tinyasr = FakeTiny(FakeResult("   ", []))
+    assert v._hear(_wav(1.0)) == {"text": "", "lang": None}
+
+
+def test_engine_selection_respects_override(monkeypatch):
+    monkeypatch.setattr(V, "ASR_ENGINE", "whisper")
+    assert V.Voice._pick_engine(tiny_ok=True, whisper_ok=True) == "whisper"
+    assert V.Voice._pick_engine(tiny_ok=True, whisper_ok=False) is None
+
+    monkeypatch.setattr(V, "ASR_ENGINE", "tinyasr")
+    assert V.Voice._pick_engine(tiny_ok=True, whisper_ok=True) == "tinyasr"
+    assert V.Voice._pick_engine(tiny_ok=False, whisper_ok=True) is None
+
+    monkeypatch.setattr(V, "ASR_ENGINE", "auto")
+    assert V.Voice._pick_engine(tiny_ok=True, whisper_ok=True) == "tinyasr"
+    assert V.Voice._pick_engine(tiny_ok=False, whisper_ok=True) == "whisper"
+    assert V.Voice._pick_engine(tiny_ok=False, whisper_ok=False) is None
+
+
 def test_silence_is_nothing_said():
     pytest.importorskip("av")
     v = V.Voice()
     v._model = lambda name: pytest.fail("loaded a model for silence")  # too short to transcribe
+    v._tinyasr_model = lambda: pytest.fail("loaded tinyasr for silence")
     assert v._hear(_wav(0.2)) == {"text": "", "lang": None}
 
 

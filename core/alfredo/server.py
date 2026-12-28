@@ -1328,7 +1328,7 @@ async def hear(request: Request):
     if not data or len(data) > MAX_AUDIO:
         raise HTTPException(413, "Recordings up to 10 MB")
     if not voice.available()["hear"]:
-        raise HTTPException(503, "Whisper isn't installed")
+        raise HTTPException(503, "No local speech engine is installed")
     try:
         return await voice.hear(data)
     except Exception as e:  # undecodable audio, mostly
