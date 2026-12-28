@@ -193,7 +193,7 @@ def test_gemini_tts_config_selection_and_pcm_wrapping(tmp_path, monkeypatch):
     monkeypatch.delenv("ALFREDO_GEMINI_TTS_KEY", raising=False)
     monkeypatch.delenv("ALFREDO_TTS_ENGINE", raising=False)
 
-    saved = V.save_gemini_config("test-secret-key", model="gemini-3.8-flash-lite-tts", voice="Charon")
+    saved = V.save_gemini_config("test-secret-key", model="gemini-3.8-flash-lite-tts")
     assert saved == cfg_path
     assert (cfg_path.stat().st_mode & 0o777) == 0o600
 
@@ -201,7 +201,7 @@ def test_gemini_tts_config_selection_and_pcm_wrapping(tmp_path, monkeypatch):
     info = v.available()
     assert info["tts_engine"] == "gemini"
     assert info["speak"] == {"en": True, "fa": True}
-    assert info["gemini_tts"] == {"model": "gemini-3.8-flash-lite-tts", "voice": {"en": "Charon", "fa": "Charon"}}
+    assert info["gemini_tts"] == {"model": "gemini-3.8-flash-lite-tts", "voice": {"en": "Charon", "fa": "Sulafat"}}
     assert "test-secret-key" not in str(info)
 
     # Raw PCM wrapping vs WAV passthrough

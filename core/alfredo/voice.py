@@ -39,6 +39,7 @@ TINYASR_THREADS = int(os.environ.get("ALFREDO_TINYASR_THREADS", str(min(4, os.cp
 TTS_ENGINE = os.environ.get("ALFREDO_TTS_ENGINE", "auto").strip().lower()
 GEMINI_TTS_MODEL = os.environ.get("ALFREDO_GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
 GEMINI_VOICE = os.environ.get("ALFREDO_GEMINI_VOICE", "Charon")
+GEMINI_VOICE_FA = os.environ.get("ALFREDO_GEMINI_VOICE_FA", "Sulafat")
 GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # Two Whisper models, measured on this PC (Piper-spoken test sentences, 12 threads):
 #   small           ~2.5 s/sentence, English ~8% character errors, Persian ~37%
@@ -203,9 +204,9 @@ def _voice_cfg() -> dict:
     engine = (os.environ.get("ALFREDO_TTS_ENGINE") or cfg.get("tts_engine") or TTS_ENGINE or "auto").strip().lower()
     key = (os.environ.get("ALFREDO_GEMINI_TTS_KEY") or cfg.get("gemini_api_key") or "").strip()
     model = (os.environ.get("ALFREDO_GEMINI_TTS_MODEL") or cfg.get("gemini_model") or GEMINI_TTS_MODEL).strip()
-    default_voice = (os.environ.get("ALFREDO_GEMINI_VOICE") or cfg.get("gemini_voice") or GEMINI_VOICE).strip()
-    voice_en = (os.environ.get("ALFREDO_GEMINI_VOICE_EN") or cfg.get("gemini_voice_en") or default_voice).strip()
-    voice_fa = (os.environ.get("ALFREDO_GEMINI_VOICE_FA") or cfg.get("gemini_voice_fa") or default_voice).strip()
+    default_voice = (os.environ.get("ALFREDO_GEMINI_VOICE") or cfg.get("gemini_voice") or "").strip()
+    voice_en = (os.environ.get("ALFREDO_GEMINI_VOICE_EN") or cfg.get("gemini_voice_en") or default_voice or GEMINI_VOICE).strip()
+    voice_fa = (os.environ.get("ALFREDO_GEMINI_VOICE_FA") or cfg.get("gemini_voice_fa") or default_voice or GEMINI_VOICE_FA).strip()
     return {
         "tts_engine": engine,
         "gemini_api_key": key,
@@ -233,8 +234,9 @@ def save_gemini_config(api_key: str, model: str | None = None, voice: str | None
         cfg["gemini_model"] = GEMINI_TTS_MODEL
     if voice:
         cfg["gemini_voice"] = voice.strip()
-    elif "gemini_voice" not in cfg:
-        cfg["gemini_voice"] = GEMINI_VOICE
+    else:
+        cfg.setdefault("gemini_voice_en", GEMINI_VOICE)
+        cfg.setdefault("gemini_voice_fa", GEMINI_VOICE_FA)
     cfg.setdefault("tts_engine", "auto")
     tmp = target.with_name(f".{target.name}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
