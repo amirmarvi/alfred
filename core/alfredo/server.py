@@ -1345,7 +1345,7 @@ async def speak(body: dict, request: Request):
     lang = body.get("lang")
     lang = lang[:2] if isinstance(lang, str) and lang[:2] in ("en", "fa") else lang_of(text)
     if not voice.available()["speak"].get(lang):
-        raise HTTPException(503, f"No Piper voice for {lang}")
+        raise HTTPException(503, f"No voice available for {lang}")
     audio = await voice.speak(text, lang)
     return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 

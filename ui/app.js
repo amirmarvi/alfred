@@ -817,16 +817,46 @@ async function transcribe(blob) {
   } catch { window.__alfredo.voice("error", "Couldn't reach Alfred's ears on the computer. Try again, or switch Voice to this device."); }
 }
 
+let speakAbort = null;
+function splitSentences(t) {
+  const raw = (t.match(/[^.!?؟\n]+[.!?؟]?/g) || [t]).map((s) => s.trim()).filter(Boolean);
+  const out = [];
+  for (const s of raw) {
+    if (out.length && (out[out.length - 1].length < 35 || out[out.length - 1].length + s.length < 180)) out[out.length - 1] += " " + s;
+    else out.push(s);
+  }
+  return out.length ? out : [t];
+}
 async function speakLocal(t, lang) {
   const my = ++speakSeq;
-  const r = await api("/api/speak", { method: "POST", body: JSON.stringify({ text: t, lang }) });
-  if (!r.ok) throw new Error("speak " + r.status);
-  const url = URL.createObjectURL(await r.blob());
-  if (my !== speakSeq) return URL.revokeObjectURL(url); // stopped or replaced while it was being made
-  audioOut = new Audio(url);
-  audioOut.onplay = () => window.__alfredo.tts("start");
-  audioOut.onended = audioOut.onerror = () => { URL.revokeObjectURL(url); audioOut = null; window.__alfredo.tts("end"); };
-  await audioOut.play();
+  speakAbort?.abort();
+  const ac = new AbortController();
+  speakAbort = ac;
+  const chunks = splitSentences(t);
+  const fetchChunk = (s) => api("/api/speak", { method: "POST", body: JSON.stringify({ text: s, lang }), signal: ac.signal })
+    .then(async (r) => { if (!r.ok) throw new Error("speak " + r.status); return URL.createObjectURL(await r.blob()); });
+  let started = false;
+  let nextReq = fetchChunk(chunks[0]);
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      const prefetch = i + 1 < chunks.length ? fetchChunk(chunks[i + 1]) : null;
+      if (prefetch) prefetch.catch(() => {});
+      const url = await nextReq;
+      nextReq = prefetch;
+      if (my !== speakSeq) { URL.revokeObjectURL(url); if (prefetch) prefetch.then((u) => URL.revokeObjectURL(u)).catch(() => {}); return; }
+      await new Promise((resolve, reject) => {
+        audioOut = new Audio(url);
+        audioOut.onplay = () => { if (!started) { started = true; window.__alfredo.tts("start"); } };
+        audioOut.onended = () => { URL.revokeObjectURL(url); audioOut = null; resolve(); };
+        audioOut.onerror = () => { URL.revokeObjectURL(url); audioOut = null; reject(new Error("audio")); };
+        audioOut.play().catch((e) => { URL.revokeObjectURL(url); audioOut = null; reject(e); });
+      });
+    }
+    if (my === speakSeq && started) window.__alfredo.tts("end");
+  } catch (e) {
+    if (my === speakSeq && started) window.__alfredo.tts("end");
+    if (my === speakSeq && !started) throw e;
+  }
 }
 function endListening() { listening = false; rec = null; stopMeter(); drop.setLevel(0); refreshState(); }
 async function startMeter() {
@@ -870,6 +900,7 @@ function deviceSay(t, lang) {
 }
 function stopSpeaking() {
   speakSeq++;
+  speakAbort?.abort(); speakAbort = null;
   if (audioOut) { audioOut.pause(); audioOut = null; }
   native ? native.stopSpeaking() : window.speechSynthesis?.cancel();
   speaking = false; refreshState();
@@ -889,7 +920,8 @@ function voiceLabel() {
   const mine = cfg.engine === "alfred";
   const ear = local.hear ? (local.engine === "tinyasr" ? "TinyASR" : "Whisper") : "";
   const hasSpeak = Object.values(local.speak || {}).some(Boolean);
-  const parts = [ear, hasSpeak ? "Piper" : ""].filter(Boolean);
+  const mouth = hasSpeak ? (local.tts_engine === "gemini" ? "Gemini" : "Piper") : "";
+  const parts = [ear, mouth].filter(Boolean);
   const detail = parts.length ? ` (${parts.join(fa() ? " و " : " + ")})` : "";
   b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد" + detail : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own" + detail : "this device's"}`;
 }

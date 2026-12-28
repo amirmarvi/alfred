@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from alfredo import server  # noqa: E402
 
 READY = V.Voice().available()
-HAVE_ALL = READY["hear"] and all(READY["speak"].values())
+HAVE_ALL = READY["hear"] and READY.get("tts_engine") == "piper" and all(READY["speak"].values())
 
 
 def test_language_follows_the_script():
@@ -185,3 +185,47 @@ def test_speak_picks_the_voice_by_script(client):
     assert client.post("/api/speak", json={"text": "عصر بخیر"}).status_code == 503
     assert client.post("/api/speak", json={"text": "  "}).status_code == 400
     assert client.post("/api/speak", json={"text": "hi", "lang": "xx"}).content == b"RIFFenhi"
+
+
+def test_gemini_tts_config_selection_and_pcm_wrapping(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "voice.json"
+    monkeypatch.setattr(V, "VOICE_CONFIG", cfg_path)
+    monkeypatch.delenv("ALFREDO_GEMINI_TTS_KEY", raising=False)
+    monkeypatch.delenv("ALFREDO_TTS_ENGINE", raising=False)
+
+    saved = V.save_gemini_config("test-secret-key", model="gemini-3.8-flash-lite-tts", voice="Charon")
+    assert saved == cfg_path
+    assert (cfg_path.stat().st_mode & 0o777) == 0o600
+
+    v = V.Voice()
+    info = v.available()
+    assert info["tts_engine"] == "gemini"
+    assert info["speak"] == {"en": True, "fa": True}
+    assert info["gemini_tts"] == {"model": "gemini-3.8-flash-lite-tts", "voice": {"en": "Charon", "fa": "Charon"}}
+    assert "test-secret-key" not in str(info)
+
+    # Raw PCM wrapping vs WAV passthrough
+    wav_in = _wav(0.1, 24000)
+    assert V._pcm_to_wav(wav_in, "audio/wav") == wav_in
+    wrapped = V._pcm_to_wav(b"\x00\x00" * 2400, "audio/L16;codec=pcm;rate=24000")
+    assert wrapped[:4] == b"RIFF" and wrapped[8:12] == b"WAVE"
+
+
+def test_gemini_tts_falls_back_to_piper_on_error(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "voice.json"
+    monkeypatch.setattr(V, "VOICE_CONFIG", cfg_path)
+    monkeypatch.delenv("ALFREDO_GEMINI_TTS_KEY", raising=False)
+    monkeypatch.delenv("ALFREDO_TTS_ENGINE", raising=False)
+    V.save_gemini_config("bad-key")
+
+    def boom(text, lang, cfg):
+        raise OSError("offline")
+
+    monkeypatch.setattr(V, "_speak_gemini", boom)
+    monkeypatch.setattr(V.Voice, "_piper_available", staticmethod(lambda: {"en": True, "fa": False}))
+
+    v = V.Voice()
+    v._speak_piper = lambda text, lang: b"RIFF-piper-" + lang.encode()
+    assert v._speak("Hello", "en") == b"RIFF-piper-en"
+    with pytest.raises(OSError):
+        v._speak("سلام", "fa")

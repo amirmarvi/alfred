@@ -11,6 +11,7 @@ Models live under `~/.config/alfredo/models/`:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -28,10 +30,16 @@ HOME = Path(os.environ.get("ALFREDO_HOME", Path.home() / ".config" / "alfredo"))
 VOICES = HOME / "voices"
 MODELS = HOME / "models" / "whisper"
 TINYASR_MODELS = HOME / "models" / "tinyasr"
+VOICE_CONFIG = HOME / "voice.json"
 # Hearing engine: "auto" prefers TinyASR when installed + model present, else Whisper.
 ASR_ENGINE = os.environ.get("ALFREDO_ASR_ENGINE", "auto").strip().lower()
 TINYASR_MODEL = os.environ.get("ALFREDO_TINYASR_MODEL", "en-fa")
 TINYASR_THREADS = int(os.environ.get("ALFREDO_TINYASR_THREADS", str(min(4, os.cpu_count() or 4))))
+# Speaking engine: "auto" prefers Gemini TTS when a key is configured (voice.json or env), else Piper.
+TTS_ENGINE = os.environ.get("ALFREDO_TTS_ENGINE", "auto").strip().lower()
+GEMINI_TTS_MODEL = os.environ.get("ALFREDO_GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+GEMINI_VOICE = os.environ.get("ALFREDO_GEMINI_VOICE", "Charon")
+GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # Two Whisper models, measured on this PC (Piper-spoken test sentences, 12 threads):
 #   small           ~2.5 s/sentence, English ~8% character errors, Persian ~37%
 #   large-v3-turbo  ~6 s/sentence,   English ~3%,                 Persian ~4%
@@ -182,6 +190,126 @@ def download_tinyasr(model: str = TINYASR_MODEL, dest: Path = TINYASR_MODELS) ->
     return saved[0], saved[1]
 
 
+def _voice_cfg() -> dict:
+    """Read optional `~/.config/alfredo/voice.json` (0600) merged with env overrides."""
+    cfg: dict = {}
+    try:
+        if VOICE_CONFIG.is_file():
+            data = json.loads(VOICE_CONFIG.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg = data
+    except Exception:
+        cfg = {}
+    engine = (os.environ.get("ALFREDO_TTS_ENGINE") or cfg.get("tts_engine") or TTS_ENGINE or "auto").strip().lower()
+    key = (os.environ.get("ALFREDO_GEMINI_TTS_KEY") or cfg.get("gemini_api_key") or "").strip()
+    model = (os.environ.get("ALFREDO_GEMINI_TTS_MODEL") or cfg.get("gemini_model") or GEMINI_TTS_MODEL).strip()
+    default_voice = (os.environ.get("ALFREDO_GEMINI_VOICE") or cfg.get("gemini_voice") or GEMINI_VOICE).strip()
+    voice_en = (os.environ.get("ALFREDO_GEMINI_VOICE_EN") or cfg.get("gemini_voice_en") or default_voice).strip()
+    voice_fa = (os.environ.get("ALFREDO_GEMINI_VOICE_FA") or cfg.get("gemini_voice_fa") or default_voice).strip()
+    return {
+        "tts_engine": engine,
+        "gemini_api_key": key,
+        "gemini_model": model,
+        "gemini_voice": {"en": voice_en, "fa": voice_fa},
+    }
+
+
+def save_gemini_config(api_key: str, model: str | None = None, voice: str | None = None, path: Path | None = None) -> Path:
+    """Persist Gemini TTS settings into `~/.config/alfredo/voice.json` with 0600 permissions."""
+    target = path or VOICE_CONFIG
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cfg: dict = {}
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except Exception:
+            cfg = {}
+    cfg["gemini_api_key"] = api_key.strip()
+    if model:
+        cfg["gemini_model"] = model.strip()
+    elif "gemini_model" not in cfg:
+        cfg["gemini_model"] = GEMINI_TTS_MODEL
+    if voice:
+        cfg["gemini_voice"] = voice.strip()
+    elif "gemini_voice" not in cfg:
+        cfg["gemini_voice"] = GEMINI_VOICE
+    cfg.setdefault("tts_engine", "auto")
+    tmp = target.with_name(f".{target.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+        os.chmod(target, 0o600)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
+
+
+def _pcm_to_wav(raw: bytes, mime: str) -> bytes:
+    """Ensure Gemini TTS audio bytes are a playable WAV (passthrough if already RIFF, else wrap PCM)."""
+    if raw[:4] == b"RIFF":
+        return raw
+    m = re.search(r"rate=(\d+)", mime or "")
+    rate = int(m.group(1)) if m else 24000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(raw)
+    return buf.getvalue()
+
+
+GEMINI_TTS_FALLBACK = {
+    "gemini-3.8-flash-lite-tts": "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-tts": "gemini-3.8-flash-lite-tts",
+}
+
+
+def _call_gemini_tts(text: str, lang: str, key: str, model: str, voice_name: str) -> bytes:
+    payload = json.dumps({
+        "contents": [{"parts": [{"text": text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+        },
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        GEMINI_TTS_URL.format(model=model),
+        data=payload,
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    for cand in data.get("candidates") or ():
+        for part in (cand.get("content") or {}).get("parts") or ():
+            inline = part.get("inlineData") or {}
+            b64 = inline.get("data")
+            if b64:
+                return _pcm_to_wav(base64.b64decode(b64), inline.get("mimeType", ""))
+    raise RuntimeError("Gemini TTS returned no audio")
+
+
+def _speak_gemini(text: str, lang: str, cfg: dict) -> bytes:
+    """Synthesize speech via Gemini TTS API; returns WAV bytes (falls back to sibling model on 429)."""
+    key = cfg["gemini_api_key"]
+    model = cfg["gemini_model"]
+    voice_name = cfg["gemini_voice"].get(lang) or GEMINI_VOICE
+    try:
+        return _call_gemini_tts(text, lang, key, model, voice_name)
+    except urllib.error.HTTPError as e:
+        alt = GEMINI_TTS_FALLBACK.get(model)
+        if e.code == 429 and alt:
+            return _call_gemini_tts(text, lang, key, alt, voice_name)
+        raise
+
+
 class Voice:
     def __init__(self) -> None:
         self._tinyasr: object | None = None
@@ -202,6 +330,26 @@ class Voice:
             return "whisper"
         return None
 
+    @staticmethod
+    def _pick_tts(gemini_ok: bool, piper_ok: bool, pref: str) -> str | None:
+        if pref == "gemini":
+            return "gemini" if gemini_ok else None
+        if pref == "piper":
+            return "piper" if piper_ok else None
+        if gemini_ok:
+            return "gemini"
+        if piper_ok:
+            return "piper"
+        return None
+
+    @staticmethod
+    def _piper_available() -> dict[str, bool]:
+        try:
+            import piper_tts  # noqa: F401
+            return {lang: (VOICES / f"{name}.onnx").is_file() for lang, name in VOICE.items()}
+        except ImportError:
+            return {lang: False for lang in VOICE}
+
     def available(self) -> dict:
         tiny_ok = _tinyasr_files(TINYASR_MODEL) is not None
         try:
@@ -211,16 +359,23 @@ class Voice:
         except ImportError:
             whisper_ok, fa_model = False, None
         engine = self._pick_engine(tiny_ok, whisper_ok)
-        try:
-            import piper_tts  # noqa: F401
-            speak = {lang: (VOICES / f"{name}.onnx").is_file() for lang, name in VOICE.items()}
-        except ImportError:
+        cfg = _voice_cfg()
+        gemini_ok = bool(cfg["gemini_api_key"])
+        piper_speak = self._piper_available()
+        tts_engine = self._pick_tts(gemini_ok, any(piper_speak.values()), cfg["tts_engine"])
+        if tts_engine == "gemini":
+            speak = {lang: True for lang in VOICE}
+        elif tts_engine == "piper":
+            speak = piper_speak
+        else:
             speak = {lang: False for lang in VOICE}
         return {
             "hear": engine is not None,
             "engine": engine,
             "tinyasr": TINYASR_MODEL if tiny_ok else None,
             "speak": speak,
+            "tts_engine": tts_engine,
+            "gemini_tts": {"model": cfg["gemini_model"], "voice": cfg["gemini_voice"]} if gemini_ok else None,
             "whisper": {"en": WHISPER_FAST, "fa": fa_model},
             "voices": VOICE,
         }
@@ -299,8 +454,7 @@ class Voice:
         return await asyncio.to_thread(self._hear, data)
 
     # ---- speaking ----
-    def _speak(self, text: str, lang: str | None) -> bytes:
-        lang = lang if lang in VOICE else lang_of(text)
+    def _speak_piper(self, text: str, lang: str) -> bytes:
         with self._lock:
             if lang not in self._piper:
                 from piper_tts import PiperVoice
@@ -310,6 +464,23 @@ class Voice:
             with wave.open(buf, "wb") as w:
                 self._piper[lang].synthesize_wav(text, w)
             return buf.getvalue()
+
+    def _speak(self, text: str, lang: str | None) -> bytes:
+        lang = lang if lang in VOICE else lang_of(text)
+        cfg = _voice_cfg()
+        gemini_ok = bool(cfg["gemini_api_key"])
+        piper_ok = self._piper_available().get(lang, False)
+        tts_engine = self._pick_tts(gemini_ok, piper_ok, cfg["tts_engine"])
+        if tts_engine == "gemini":
+            try:
+                return _speak_gemini(text, lang, cfg)
+            except Exception:
+                if cfg["tts_engine"] == "auto" and piper_ok:
+                    return self._speak_piper(text, lang)
+                raise
+        if tts_engine == "piper":
+            return self._speak_piper(text, lang)
+        raise RuntimeError(f"No speech voice available for {lang}")
 
     async def speak(self, text: str, lang: str | None = None) -> bytes:
         return await asyncio.to_thread(self._speak, text[:MAX_SPEAK], lang)
@@ -331,7 +502,14 @@ if __name__ == "__main__":
         model_id = sys.argv[2] if len(sys.argv) > 2 else TINYASR_MODEL
         rec, vad = download_tinyasr(model_id)
         print(f"Downloaded TinyASR {model_id}: {rec} ({rec.stat().st_size // 1024} KiB), VAD: {vad}")
+    elif cmd == "set-gemini":
+        if len(sys.argv) < 3 or not sys.argv[2].strip():
+            sys.exit("Usage: python -m alfredo.voice set-gemini <api_key> [model] [voice]")
+        model = sys.argv[3] if len(sys.argv) > 3 else None
+        voice_name = sys.argv[4] if len(sys.argv) > 4 else None
+        saved = save_gemini_config(sys.argv[2], model=model, voice=voice_name)
+        print(f"Saved Gemini TTS config (0600): {saved}")
     elif cmd == "status":
-        print(json.dumps({**Voice().available(), "tinyasr_dir": str(TINYASR_MODELS)}, indent=2))
+        print(json.dumps({**Voice().available(), "tinyasr_dir": str(TINYASR_MODELS), "config": str(VOICE_CONFIG)}, indent=2))
     else:
-        sys.exit(f"Usage: python -m alfredo.voice [status | download [model_id]]")
+        sys.exit("Usage: python -m alfredo.voice [status | download [model_id] | set-gemini <api_key> [model] [voice]]")
