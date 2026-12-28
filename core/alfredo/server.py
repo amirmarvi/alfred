@@ -33,10 +33,12 @@ from .peers import Peers
 from .relay import RELAY_HOST, Relay
 from .api_engine import hub_url
 from .usage import Usage
+from .accounts import Pinned
 from .accounts import label as account_label
 from .records import Records
 from .reminders import Reminders
 from .schedule import Scheduler
+from .team import Teams
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
 from .machine import Machine
@@ -176,6 +178,7 @@ async def lifespan(_app: FastAPI):
     claude_login.cancel()
     codex_login.cancel()
     await agents.shutdown()
+    await teams.shutdown()
     await butler.stop()
 
 
@@ -265,6 +268,10 @@ async def _gate_loop() -> None:
                 await butler.interrupt()
             except Exception:
                 pass
+            try:
+                await teams.stop_all("Stopped: the VPN dropped")
+            except Exception:
+                pass
             for ws in list(sockets):
                 _drop(ws)
                 try:
@@ -336,6 +343,39 @@ def _agent_info() -> dict:
 
 agents = Agents(HOME, peers, broadcast, _make_task_butler, butler, _agent_info)
 butler.agents = agents
+
+
+# ---- team tasks: one goal, planned by one model and done by several (team.py) ----
+class _Meter:
+    """The records, also telling a step what it used."""
+
+    def __init__(self, note):
+        self._note = note
+
+    def __getattr__(self, name):
+        return getattr(records, name)
+
+    def add_usage(self, cost, usage_) -> None:
+        records.add_usage(cost, usage_)
+        self._note(cost, usage_)
+
+
+def _make_team_butler(ctx: dict, state_file: Path, emit, meter) -> Butler:
+    who = ctx["worker"]
+    b = Butler(HOME, ctx["folder"], USER, emit, _Meter(meter), state_file=state_file, task=ctx,
+               accounts=Pinned(HOME, who["account"], who["model"], who["effort"]))
+    b.reminders = reminders
+    return b
+
+
+async def _team_catalog(force: bool = False) -> list[dict]:
+    from . import brains
+    return await brains.catalog(butler, usage.cache, force)
+
+
+teams = Teams(HOME, WORKDIR, broadcast, _make_team_butler, _team_catalog)
+butler.teams = teams
+usage.in_use = teams.accounts_in_use
 
 
 @app.get("/api/health")
@@ -1079,6 +1119,76 @@ async def agents_view(request: Request):
     return {"me": _agent_info(), "peers": await agents.peers_info(), "tasks": agents.list()}
 
 
+@app.get("/api/team")
+async def team_list(request: Request):
+    _device(request)
+    return {"items": teams.list(), "projects": _project_names()}
+
+
+@app.get("/api/team/models")
+async def team_models(request: Request, force: int = 0):
+    """Every account with its models and efforts, to choose the planner and each step's worker from."""
+    _device(request)
+    return {"accounts": await _team_catalog(bool(force)), "active": {"account": butler.accounts.active(), **butler.accounts.brain()}}
+
+
+@app.post("/api/team")
+async def team_new(body: dict, request: Request):
+    """{goal, project?, planner: {account, model, effort}}: plan it. Nothing runs before /start."""
+    _device(request)
+    return await _task_call(teams.create)(body.get("goal"), body.get("project"), body.get("planner"))
+
+
+@app.get("/api/team/{tid}")
+async def team_view(tid: str, request: Request):
+    _device(request)
+    try:
+        return teams.view(tid)
+    except KeyError:
+        raise HTTPException(404, "No such task")
+
+
+@app.put("/api/team/{tid}/plan")
+async def team_edit(tid: str, body: dict, request: Request):
+    _device(request)
+    return await _task_call(teams.edit)(tid, body.get("steps"))
+
+
+@app.post("/api/team/{tid}/{act}")
+async def team_act(tid: str, act: str, request: Request):
+    """replan {text} | start | stop | delete"""
+    _device(request)
+    if act == "replan":
+        return await _task_call(teams.replan)(tid, (await request.json()).get("text"))
+    fn = {"start": teams.start, "stop": teams.stop, "delete": teams.delete}.get(act)
+    if not fn:
+        raise HTTPException(404, "No such action")
+    return await _task_call(fn)(tid) or {"ok": True}
+
+
+@app.get("/api/team/{tid}/steps/{sid}/log")
+async def team_log(tid: str, sid: str, request: Request, since: int = 0):
+    _device(request)
+    try:
+        return {"log": await asyncio.to_thread(teams.log, tid, sid, since)}
+    except KeyError:
+        raise HTTPException(404, "No such step")
+
+
+@app.post("/api/team/{tid}/steps/{sid}/{act}")
+async def team_step_act(tid: str, sid: str, act: str, body: dict, request: Request):
+    """say {text} | stop | skip | retry {worker?} | assign {worker}"""
+    _device(request)
+    if act == "say":
+        return await _task_call(teams.message)(tid, sid, body.get("text"))
+    if act in ("retry", "assign"):
+        return await _task_call(getattr(teams, act))(tid, sid, body.get("worker"))
+    fn = {"stop": teams.stop_step, "skip": teams.skip}.get(act)
+    if not fn:
+        raise HTTPException(404, "No such action")
+    return await _task_call(fn)(tid, sid)
+
+
 @app.get("/api/agents/tasks/{tid}")
 async def agent_task_view(tid: str, request: Request, since: int = 0):
     _device(request)
@@ -1273,7 +1383,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
             await asyncio.wait_for(feed_changed.wait(), deadline - time.monotonic())
         except asyncio.TimeoutError:
             break
-    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending(),
+    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending(),
             "reminders_rev": f"{reminders.me['id']}:{reminders_rev}"}
 
 
@@ -1281,7 +1391,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
 async def approve(body: dict, request: Request):
     dev = _device(request)
     aid, allow = str(body.get("id")), bool(body.get("allow"))
-    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"])
+    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"])
     return {"ok": True}
 
 
@@ -1305,7 +1415,7 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=4503)
         return
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}
-    hello["pending"] = hello["pending"] + agents.pending()
+    hello["pending"] = hello["pending"] + agents.pending() + teams.pending()
     q: asyncio.Queue = asyncio.Queue()
     q.put_nowait(json.dumps(hello, ensure_ascii=False))  # first in its queue, so nothing overtakes it
     outbox[ws] = q
@@ -1319,7 +1429,7 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.say(str(msg["text"])[:8000], msg.get("cid"))
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
-                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"])
+                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"])
             elif kind == "interrupt":
                 await butler.interrupt()
             elif kind == "reset":

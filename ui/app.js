@@ -1,5 +1,6 @@
 import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
+import { makeTeam } from "./team.js";
 import { makeComputers } from "./computers.js";
 import { startSky } from "./sky.js";
 import { startDeck } from "./deck.js";
@@ -287,6 +288,7 @@ function handle(ev, replay = false) {
       (ev.pending || []).forEach((p) => handle(p, true));
       showProgress(ev.busy ? (ev.progress || { phase: "thinking", text: "Working on it" }) : null);
       toBottom();
+      teamCards.clear(); team.refresh();
       break;
     case "user":
       current = null;
@@ -361,6 +363,10 @@ function handle(ev, replay = false) {
     case "reminders": if (!replay) panels.onReminders(); break;
     case "task": if (!replay) { panels.onTask(ev.task); taskCard(ev.task); } break;
     case "task_event": if (!replay) panels.onTaskEvent(ev.task, ev.entry); break;
+    case "team": if (!replay) { team.onTeam(ev.team); teamCard(ev.team); } break;
+    case "team_step": team.onStep(ev.team, ev.step); break;
+    case "team_event": team.onEvent(ev.team, ev.step, ev.entry); break;
+    case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); break;
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
@@ -380,6 +386,7 @@ function showSheet() {
   $("sheet-kicker").textContent = high
     ? (p.context ? `This changes the cluster ${p.context}. Hold to confirm.` : "This one is hard to undo. Hold to confirm.")
     : "Alfred needs your go-ahead";
+  if (p.task?.team) $("sheet-kicker").textContent += ` (Team task, ${p.task.from})`;
   $("sheet-title").textContent = p.title;
   $("sheet-detail").textContent = p.detail;
   $("allow").hidden = high; $("hold").hidden = !high;
@@ -490,7 +497,7 @@ const FA = {
   "Working on it": "دارم انجامش می‌دهم",
   "Downloads": "دانلودها",
   "Reminders": "یادآورها",
-  "Agents": "دستیارها",
+  "Agents": "دستیارها", "Team task": "کار گروهی",
   "Saved to Downloads/Alfred": "در Downloads/Alfred ذخیره شد",
   "Sending to Claude": "در حال فرستادن به Claude",
   "Thinking": "در حال فکر کردن",
@@ -603,6 +610,23 @@ function taskCard(t) {
     <p dir="auto"><b>${esc(t.title)}</b></p>
     ${t.state === "done" || !t.progress ? "" : `<p class="task-prog">${esc(t.progress)}</p>`}
     <p class="rem-acts"><button type="button" class="link">Follow it</button></p></div>`;
+}
+// ---------- team tasks: a card in the conversation that opens the board (team.js) ----------
+const teamCards = new Map();
+function teamCard(t) {
+  let d = teamCards.get(t.id);
+  if (!d) {
+    d = document.createElement("div"); d.className = "alert task-card";
+    d.onclick = (e) => { if (e.target.closest("button")) team.show(t.id); };
+    teamCards.set(t.id, d); add(d);
+  }
+  const over = t.steps.filter((s) => s.state === "done" || s.state === "skipped").length;
+  const asks = [t.plan, ...t.steps].some((s) => s.state === "waiting");
+  d.dataset.state = asks || t.state === "ready" || t.state === "stuck" ? "waiting" : ["planning", "wrapping"].includes(t.state) ? "working" : t.state;
+  d.innerHTML = `<i aria-hidden="true"></i><div class="rem-body"><p class="rem-head">Team task · ${esc(asks ? "Needs your go-ahead" : team.words[t.state] || t.state)}</p>
+    <p dir="auto"><b>${esc(t.title)}</b></p>
+    ${t.steps.length ? `<p class="task-prog">${over} of ${t.steps.length} steps done</p>` : ""}
+    <p class="rem-acts"><button type="button" class="link">${t.state === "ready" ? "Look at the plan" : "Open it"}</button></p></div>`;
 }
 async function taskFile(ev, btn) {
   btn.disabled = true; btn.textContent = "Getting it…";
@@ -866,6 +890,7 @@ function voiceLabel() {
   b.textContent = fa() ? `صدا: ${mine ? "خود آلفرد (Whisper و Piper)" : "این دستگاه"}` : `Voice: ${mine ? "Alfred's own (Whisper + Piper)" : "this device's"}`;
 }
 speakLabel();
+const team = makeTeam({ api, md, getFile: taskFile });
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
 document.body.append(menu); // outside the bar: its glass blur would trap a fixed menu inside it
 const menuItems = () => [...menu.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
@@ -911,6 +936,7 @@ menu.onclick = async (e) => {
   if (a === "welcome") panels.welcome();
   if (a === "reminders") panels.reminders();
   if (a === "agents") panels.agents();
+  if (a === "team") team.open();
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
   if (a === "brain") panels.brain();
@@ -1100,7 +1126,7 @@ function switchTo(c) {
   clearTimeout(reconnectTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   pendingApprovals.length = 0; showSheet();
-  panels.close(); panels.reset();
+  panels.close(); panels.reset(); team.reset(); teamCards.clear();
   lastUsage = {};
   setTimeout(() => {
     log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty");

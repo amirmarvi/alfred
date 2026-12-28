@@ -104,6 +104,10 @@ to it in the app (menu: Agents). Tell {user} in one line that you handed it over
 be told the result, and then you tell {user}. agent_tasks shows tasks and their latest steps; agent_message
 sends a task a follow-up; agent_stop stops one. Files it sends reach {user}'s phone directly.
 
+Team tasks: when {user} asks for a job to be split among several models or agents ("make it a team task", "use
+several models for this"), call team_plan with the goal in full. It only makes a plan; {user} looks it over, changes
+who does what and starts it in the app (menu: Team task). Don't use it unless they ask for that.
+
 Daily rules are different: the quick buttons live in {rules} (JSON list) and belong to this computer
 only; other computers keep their own. Use one only when the work needs you (checking, summarizing,
 a report), not for a plain reminder. A button with "at" runs by itself every day at that local time:
@@ -149,7 +153,8 @@ SEND_TOOL = "mcp__alfred__send_to_phone"
 REMINDER_READ = "mcp__alfred__reminders_list"
 REMINDER_TOOLS = {REMINDER_READ, "mcp__alfred__reminder_add", "mcp__alfred__reminder_change", "mcp__alfred__reminder_delete"}
 AGENT_READ = {"mcp__alfred__agents_list", "mcp__alfred__agent_tasks"}
-AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop"}
+AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop",
+                            "mcp__alfred__team_plan"}
 # Skills and the tools they use: reading a guide, kubectl get/top/logs, and a new file in Alfred's documents
 # folder (never overwriting). None changes anything, so none asks.
 SKILL_TOOLS = {"mcp__alfred__use_skill", "mcp__alfred__cluster_health", "mcp__alfred__find_logs", "mcp__alfred__make_document"}
@@ -220,6 +225,7 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "mcp__alfred__agent_tasks": ("Looked at the handed-over tasks", g("id", "")),
         "mcp__alfred__agent_message": ("Sent a task a message", g("text", "")),
         "mcp__alfred__agent_stop": ("Stopped a task", g("id", "")),
+        "mcp__alfred__team_plan": ("Asked for a team plan", g("goal", "")),
         "mcp__alfred__use_skill": ("Opened the guide", g("name", "")),
         "mcp__alfred__cluster_health": ("Checked the cluster", g("context", "") or g("namespace", "")),
         "mcp__alfred__find_logs": ("Searched the logs of", f"{g('namespace', '')}/{g('target', '')} {g('pattern', '')}".strip()),
@@ -252,9 +258,9 @@ MEDIA_COMPACT_BYTES = int(os.environ.get("ALFREDO_MEDIA_COMPACT_BYTES", "400000"
 
 class Butler:
     def __init__(self, home: Path, workdir: Path, user: str, broadcast: Broadcast, records: Records,
-                 state_file: Path | None = None, task: dict | None = None):
+                 state_file: Path | None = None, task: dict | None = None, accounts: Accounts | None = None):
         self.home, self.workdir, self.user, self.broadcast, self.records = home, workdir, user, broadcast, records
-        self.accounts = Accounts(home)
+        self.accounts = accounts or Accounts(home)  # a team task's step brings its own: one account, model and effort
         self.uploads = home / "uploads"
         self.uploads.mkdir(exist_ok=True)
         self.outbox = home / "outbox"  # files sent to the phone: outbox/<id>/<name>, served by /api/files/<id>
@@ -263,8 +269,11 @@ class Butler:
         self._tools = self._make_tools()
         self._mem_seen = 0.0
         self.state_file = state_file or home / "state.json"
+        # Where a chat-API brain keeps this conversation: a task has its own, never the person's.
+        self.api_dir = (state_file.parent / (state_file.name.removesuffix(".state.json") + ".api-threads")) if state_file else home / "api-threads"
         self.task = task      # set when this Butler is doing a task another computer's Alfred handed over
         self.agents = None    # agents.Agents, set by the server (the main Butler only)
+        self.teams = None     # team.Teams, likewise
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
         self.queue: asyncio.Queue[tuple[str, str | None, dict | None]] = asyncio.Queue()
@@ -1012,6 +1021,23 @@ class Butler:
                 return bad(f"Couldn't stop it: {e}")
             return ok("Asked it to stop.")
 
+        @tool("team_plan", "Plan a team task: a goal split into steps for several models, which the person reviews and starts in "
+              "the app. Only when they ask for one.",
+              {"type": "object", "properties": {
+                  "goal": {"type": "string", "description": "The whole goal, with everything the workers need to know"},
+                  "project": {"type": "string", "description": "Folder name in the projects folder; omit for all of it"}},
+               "required": ["goal"]})
+        async def team_plan(args: dict) -> dict:
+            if butler.task or not butler.teams:
+                return bad("Team tasks can only be made from the person's own conversation.")
+            name = butler.accounts.active()
+            try:
+                t = await butler.teams.create(str(args.get("goal", "")), str(args.get("project", "") or ""),
+                                              {"account": name, **butler.accounts.brain(name)})
+            except (ValueError, RuntimeError) as e:
+                return bad(f"Not planned: {e}")
+            return ok(f"Planning it now (\"{t['title']}\"). The person gets a notification when the plan is ready and starts it under menu: Team task.")
+
         @tool("use_skill", "Load a skill's full guide (see Skills in your notes) before a task that matches it.",
               {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name"}}, "required": ["name"]})
         async def use_skill(args: dict) -> dict:
@@ -1077,7 +1103,7 @@ class Butler:
                 return bad(f"Couldn't search: {e}")
 
         self.tool_list = [send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
-                          agents_list, agent_task, agent_tasks, agent_message, agent_stop,
+                          agents_list, agent_task, agent_tasks, agent_message, agent_stop, team_plan,
                           use_skill, make_document, cluster_health, find_logs]
         return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
 

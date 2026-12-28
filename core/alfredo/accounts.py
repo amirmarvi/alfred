@@ -317,7 +317,7 @@ class Accounts:
     def note_limit(self, info) -> tuple[dict, dict | None]:
         """Record a rate-limit event for the active account. Returns (new, previous)."""
         d = self._load()
-        name = d["active"]
+        name = self.active()
         prev = d["limits"].get(name)
         new = {"status": info.status, "type": info.rate_limit_type, "utilization": info.utilization,
                "resets_at": info.resets_at, "at": int(time.time())}
@@ -341,8 +341,33 @@ class Accounts:
                 return None
             return lim.get("utilization") or 0.0
 
-        options = [(u, n) for n in self.names() if n != d["active"] and (u := used(n)) is not None and u < 1]
+        options = [(u, n) for n in self.names() if n != self.active() and (u := used(n)) is not None and u < 1]
         return min(options)[1] if options else None
+
+
+class Pinned(Accounts):
+    """The same accounts, seen by a conversation that keeps to one of them with its own model and effort,
+    whatever the person's Alfred runs on (a team task's step, team.py). Changes nothing in accounts.json."""
+
+    def __init__(self, home: Path, account: str, model: str = "", effort: str = ""):
+        super().__init__(home)
+        self.pin = {"model": model, "effort": effort}
+        self.account = account
+
+    def active(self) -> str:
+        return self.account
+
+    def set_active(self, name: str) -> None:
+        raise ValueError("This conversation keeps to its own account.")
+
+    def brain(self, name: str | None = None) -> dict:
+        return dict(self.pin) if (name or self.account) == self.account else super().brain(name)
+
+    def api_conf(self, name: str | None = None) -> dict:
+        conf = super().api_conf(name)
+        if (name or self.account) == self.account and self.pin["model"]:
+            conf["model"] = self.pin["model"]
+        return conf
 
 
 def check_key(provider: str, key: str, url: str = "") -> dict:

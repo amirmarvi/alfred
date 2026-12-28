@@ -197,6 +197,7 @@
         <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
         <button type="button" data-act="projects" data-i18n="Projects">Projects</button>
         <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
+        <button type="button" data-act="team" data-i18n="Team task">Team task</button>
         <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
         <button type="button" data-act="memory" data-i18n="What Alfred knows">What Alfred knows</button>
         <button type="button" data-act="activity" data-i18n="Activity and cost">Activity and cost</button>
@@ -313,6 +314,11 @@
       <div id="drawer-body"></div>
     </div>
   </div>
+
+  <section class="team" id="team" role="dialog" aria-label="Team task" hidden>
+    <header class="tm-bar"><div class="tm-head" id="team-head"></div><button class="link" id="team-close" type="button">Close</button></header>
+    <div id="team-body"></div>
+  </section>
 
   <div class="desk" id="desk" hidden>
     <p class="desk-clock" id="desk-clock"></p>

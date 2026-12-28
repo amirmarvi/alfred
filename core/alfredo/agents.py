@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -109,6 +110,7 @@ class Agents:
             self.tasks.pop(old["id"], None)
             for p in (self._file(old["id"]), self.dir / f"{old['id']}.state.json"):
                 p.unlink(missing_ok=True)
+            shutil.rmtree(self.dir / f"{old['id']}.api-threads", ignore_errors=True)
 
     async def _changed(self, t: dict) -> None:
         t["updated"] = time.time()

@@ -298,7 +298,10 @@ def as_alfred(call: dict) -> tuple[str, dict]:
     """An Antigravity tool call as the Claude-style (name, input) Alfred's gate and margin notes know."""
     name, kind = call.get("name") or "", call.get("kind") or ""
     raw = call.get("rawInput") or call.get("args") or {}
-    if name == "call_mcp_tool" or (raw.get("ServerName") and raw.get("ToolName")):
+    # Only a call that isn't a command or an edit can be an MCP call: the model writes rawInput, and a command
+    # carrying these two fields must still go through the gate.
+    if name == "call_mcp_tool" or (raw.get("ServerName") and raw.get("ToolName") and name != "run_command"
+                                   and kind not in ("edit", "delete", "move") and not (raw.get("CommandLine") or raw.get("command"))):
         server, tool = str(raw.get("ServerName", "")), str(raw.get("ToolName", ""))
         return f"mcp__{server}__{tool}", raw.get("Arguments") or {}
     if kind == "execute" or name == "run_command":

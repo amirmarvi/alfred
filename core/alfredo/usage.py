@@ -225,6 +225,7 @@ class Usage:
         self.accounts = accounts
         self.cache: dict[str, dict] = {}
         self._busy: dict[str, asyncio.Lock] = {}
+        self.in_use = lambda: set()  # accounts running somewhere besides the active one (team tasks), set by the server
 
     async def report(self, name: str, force: bool = False) -> dict:
         lock = self._busy.setdefault(name, asyncio.Lock())
@@ -247,7 +248,7 @@ class Usage:
                 r = await usage_report(name)
             else:
                 # Renew only Alfred's own sign-ins, and never the one the engine is using right now.
-                may_renew = entry["kind"] == "login" and name != self.accounts.active()
+                may_renew = entry["kind"] == "login" and name != self.accounts.active() and name not in self.in_use()
                 r = await asyncio.to_thread(fetch, name, entry, may_renew)
             if not r["ok"] and hit and hit.get("ok"):  # keep showing the last good numbers, marked old
                 r = {**hit, "stale": True, "why": r["why"]}

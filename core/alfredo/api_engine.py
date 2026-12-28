@@ -126,7 +126,7 @@ class ApiEngine:
         self.missing_key = conf.get("missing_key", "")
         self.instructions = instructions + API_NOTE.format(model=self.label)
         self.thread_id = name
-        self.file = butler.home / "api-threads" / (re.sub(r"[^A-Za-z0-9._-]+", "_", name) + ".json")
+        self.file = (getattr(butler, "api_dir", None) or butler.home / "api-threads") / (re.sub(r"[^A-Za-z0-9._-]+", "_", name) + ".json")
         self.history: list[dict] = []
         self.tools = {t.name: t for t in getattr(butler, "tool_list", [])}
         self.quota: dict | None = None  # the free brain's daily allowance, from its answers' headers

@@ -21,7 +21,9 @@ import time
 
 CACHE_S = 3600
 API_EFFORTS = ["low", "medium", "high"]
+MISS_S = 120  # an account that didn't answer isn't asked again for this long (catalog)
 _cache: dict[str, tuple[float, list[dict]]] = {}
+_misses: dict[str, tuple[float, str]] = {}
 
 
 async def _claude(butler, name: str) -> list[dict]:
@@ -111,11 +113,46 @@ async def choices(butler, name: str, force: bool = False) -> dict:
     return {**out, "models": models}
 
 
+async def catalog(butler, usage: dict[str, dict], force: bool = False) -> list[dict]:
+    """Every account with the models it offers, for giving a team task's steps to them (team.py):
+    [{account, label, engine, models, why, usage}]. No models = it can't be used now, and `why` says so."""
+    acc = butler.accounts
+    accounts = {a["name"]: a for a in acc.public()["accounts"]}
+
+    async def one(name: str, a: dict) -> dict:
+        out = {"account": name, "label": a["label"], "engine": a["engine"], "models": [], "why": "", "usage": ""}
+        if a["kind"] == "hub":
+            if acc.update_key():
+                out["models"] = [{"id": "", "label": "Alfred's free model", "note": "small, for easy steps", "efforts": [], "default_effort": ""}]
+            else:
+                out["why"] = "It needs your key first (Accounts and usage)."
+        else:
+            hit = _misses.get(name)
+            if hit and not force and time.time() - hit[0] < MISS_S:
+                out["why"] = hit[1]
+            else:
+                got = await choices(butler, name, force)
+                out["models"], out["why"] = got["models"], got["why"]
+                if got["models"]:
+                    _misses.pop(name, None)
+                else:
+                    out["why"] = out["why"] or "It didn't list any models."
+                    _misses[name] = (time.time(), out["why"])
+        meters = [m for m in (usage.get(name) or {}).get("meters") or [] if m.get("pct") is not None]
+        if meters:
+            worst = max(meters, key=lambda m: m["pct"])
+            out["usage"] = f"{round(worst['pct'])}% of its {worst['label'].lower()} allowance used"
+        return out
+    return list(await asyncio.gather(*(one(n, a) for n, a in accounts.items())))
+
+
 def forget(name: str | None = None) -> None:
     if name is None:
         _cache.clear()
+        _misses.clear()
     else:
         _cache.pop(name, None)
+        _misses.pop(name, None)
 
 
 def env_default(engine: str) -> str:
