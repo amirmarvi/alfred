@@ -399,7 +399,7 @@ class CodexEngine:
             paths = [c.get("path", "") for c in item.get("changes") or []]
             return "Edited", ", ".join(paths)[:400]
         if kind == "dynamicToolCall":
-            return describe_tool(TOOL_PREFIX + item.get("tool", ""), item.get("arguments") or {})
+            return describe_tool(TOOL_PREFIX + item.get("tool", ""), item.get("arguments") or {}, self.butler.mcp)
         if kind == "mcpToolCall":
             return "Used", f"{item.get('server')}: {item.get('tool')}"
         if kind == "webSearch":

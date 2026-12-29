@@ -81,14 +81,23 @@ class Kit:
             except ValueError:
                 self.file.replace(self.file.with_suffix(".broken"))
         self.set = {"follow": True, "share": False, "folders": [], "about": "", "keys": False, "keys_with": [], "keys_scope": "cluster",
-                    "duty": False, "rota": [], "every": "week", "since": 0, "minutes": 5} | s.get("set", {})
+                    "keys_quorum": 1, "duty": False, "duty_skip_focus": True, "rota": [], "every": "week", "since": 0, "minutes": 5,
+                    "standup": False, "standup_at": "09:30", "standup_room": "", "standup_days": ["mon", "tue", "wed", "thu", "fri"],
+                    "standup_last": ""} | s.get("set", {})
         self.follow: dict[str, dict] = s.get("follow", {})      # item -> what we know of how it's going / were asked
         self.asks: dict[str, dict] = s.get("asks", {})          # questions, ours ("mine") and theirs
-        self.keys: dict[str, dict] = {}                          # second keys waited for or asked of us; none outlives a restart
+        now_t = time.time()
+        # Incoming waiting keys survive restarts (pruned if older than KEY_WAIT); outgoing keys fail closed on restart.
+        self.keys: dict[str, dict] = {
+            kid: k for kid, k in (s.get("pending_keys") or {}).items()
+            if isinstance(k, dict) and not k.get("mine") and k.get("state") == "waiting" and now_t - float(k.get("at", 0)) < KEY_WAIT
+        }
         self.duty_ok: dict[str, bool] = s.get("duty_ok", {})    # teammates who agreed to our alarms
         self.duty_in: dict[str, str] = s.get("duty_in", {})     # whose alarms we were asked to take: "asked" | "yes" | "no"
         self.alarms: dict[str, dict] = s.get("alarms", {})
         self.missions: dict[str, dict] = s.get("missions", {})
+        self.team_links: dict[str, dict] = s.get("team_links", {})  # crew item id -> {tid, auto_done, synced}
+        self.teams = None  # team.Teams, wired by server.py for Hybrid Missions (Crew <-> Team Tasks)
         self.briefed: float = s.get("briefed", 0)
         self.asked_us: dict[str, list] = s.get("asked_us", {})
         self.seen_issues: dict[str, list[int]] = {}               # issue -> [looks it was there, looks since then]
@@ -105,10 +114,18 @@ class Kit:
             return dict(sorted(d.items(), key=lambda kv: kv[1].get("at", 0))[-n:])
         self.asks, self.alarms, self.missions = newest(self.asks, 100), newest(self.alarms, 100), newest(self.missions, 40)
         self.follow = {k: v for k, v in self.follow.items() if k in self.crew.items and not self.crew.items[k]["gone"]}
+        self.team_links = {k: v for k, v in self.team_links.items() if k in self.crew.items and not self.crew.items[k]["gone"]}
+        now_t = time.time()
+        pending_keys = {
+            kid: {k: v for k, v in kv.items() if k != "fut"}
+            for kid, kv in self.keys.items()
+            if not kv.get("mine") and kv.get("state") == "waiting" and now_t - float(kv.get("at", 0)) < KEY_WAIT
+        }
         tmp = self.file.with_suffix(".tmp")
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             f.write(json.dumps({"set": self.set, "follow": self.follow, "asks": self.asks, "duty_ok": self.duty_ok, "duty_in": self.duty_in,
-                                "alarms": self.alarms, "missions": self.missions, "briefed": self.briefed, "asked_us": self.asked_us}, ensure_ascii=False))
+                                "alarms": self.alarms, "missions": self.missions, "team_links": self.team_links,
+                                "pending_keys": pending_keys, "briefed": self.briefed, "asked_us": self.asked_us}, ensure_ascii=False))
         tmp.replace(self.file)
 
     async def _changed(self) -> None:
@@ -147,16 +164,24 @@ class Kit:
 
     def view(self) -> dict:
         clean = lambda d, *no: {k: v for k, v in d.items() if k not in no}  # noqa: E731
+        links = {}
+        for iid, lnk in self.team_links.items():
+            if iid not in self.crew.items or self.crew.items[iid].get("gone"):
+                continue
+            t = self.teams.items.get(lnk.get("tid", "")) if self.teams else None
+            links[iid] = {"tid": lnk.get("tid", ""), "auto_done": bool(lnk.get("auto_done")), "synced": bool(lnk.get("synced")),
+                          "state": t["state"] if t else "gone", "title": t["title"] if t else ""}
         return {"set": self.set, "mates": self.mates(), "follow": self.follow, "asks": sorted((clean(a, "pc") for a in self.asks.values()), key=lambda a: -a["at"])[:40],
                 "keys": [clean(k, "pc", "fut") for k in self.keys.values() if k["state"] == "waiting"],
                 "duty_ok": self.duty_ok, "duty_in": self.duty_in, "on_duty": self.on_duty(),
                 "alarms": sorted((clean(a, "pc") for a in self.alarms.values()), key=lambda a: -a["at"])[:30],
-                "missions": sorted(self.missions.values(), key=lambda m: -m["at"])[:20], "projects": sorted(self.projects())}
+                "missions": sorted(self.missions.values(), key=lambda m: -m["at"])[:20],
+                "team_links": links, "projects": sorted(self.projects())}
 
     async def change(self, new: dict) -> None:
         """Settings, from the person."""
         s, friends = dict(self.set), self.mates()
-        for k in ("follow", "share", "keys", "duty"):
+        for k in ("follow", "share", "keys", "duty", "duty_skip_focus", "standup"):
             if k in new:
                 s[k] = bool(new[k])
         if "folders" in new:
@@ -167,6 +192,18 @@ class Kit:
             s["keys_with"] = [p for p in new["keys_with"] if p in friends]
         if new.get("keys_scope") in ("cluster", "high"):
             s["keys_scope"] = new["keys_scope"]
+        if "keys_quorum" in new:
+            s["keys_quorum"] = max(1, min(3, int(new["keys_quorum"] or 1)))
+        if "standup_at" in new:
+            at = str(new["standup_at"] or "").strip()
+            if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+                s["standup_at"] = at
+        if "standup_room" in new:
+            rid = str(new["standup_room"] or "").strip()
+            s["standup_room"] = rid if (rid in self.crew.rooms and not self.crew.rooms[rid].get("gone")) else ""
+        if "standup_days" in new and isinstance(new["standup_days"], list):
+            valid_days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+            s["standup_days"] = [d for d in dict.fromkeys(str(x).lower()[:3] for x in new["standup_days"]) if d in valid_days] or ["mon", "tue", "wed", "thu", "fri"]
         if new.get("every") in ("day", "week"):
             s["every"] = new["every"]
         if "minutes" in new:
@@ -175,6 +212,10 @@ class Kit:
             s["rota"] = [p for p in dict.fromkeys(new["rota"]) if p == self.me or p in friends]
         if s["keys"] and not s["keys_with"]:
             raise ValueError("Choose who can give the second key")
+        if s["keys_with"] and s["keys_quorum"] > len(s["keys_with"]):
+            s["keys_quorum"] = len(s["keys_with"])
+        if s["standup"] and not s["standup_room"]:
+            raise ValueError("Choose a channel for daily standups")
         if s["duty"] and not s["rota"]:
             raise ValueError("Choose who is on call")
         if (s["duty"], s["rota"], s["every"]) != (self.set["duty"], self.set["rota"], self.set["every"]):
@@ -249,6 +290,7 @@ class Kit:
         await self._follow_up(now)
         await self._escalate(now)
         await self._advance()
+        await self._standup_tick(now)
 
     async def shutdown(self) -> None:
         for t in list(self._tasks):
@@ -274,6 +316,8 @@ class Kit:
                 f = self.follow[i["id"]] = {"due": i["due"], "asked": 0, "late": False, "how": "", "text": "", "at": 0}
             before = min(7200, max(0, i["due"] - i["created"]) / 4)
             if not f["asked"] and i["due"] - before <= now < i["due"] + LATE and i["who"] in self.mates():
+                if self.crew.person_busy(i["who"], now) and i["due"] - now > 900:
+                    continue  # defer pre-deadline nudge while teammate is in Focus / Meeting / DND
                 f["asked"] = now
                 self._send(i["who"], "nudge", item=i["id"])
                 self._save()
@@ -481,27 +525,30 @@ class Kit:
         elif not any(y["know"] for y in a["answers"]) and {y["by"] for y in a["answers"] if not y["alfred"]} >= set(a["to"]):
             await self.crew._tell("Nobody in the crew knows", a["text"], "answer", ask=a["id"])
 
-    # ================================================================ two keys
+    # ================================================================ two keys (M-of-N quorum + persisted incoming keys)
     def needs_key(self, risk: str, context: str | None, what: str = "") -> bool:
         return bool(self.set["keys"] and risk == "high" and (context or self.set["keys_scope"] == "high" or CLUSTER.search(what)))
 
     async def second_key(self, title: str, detail: str, context: str | None) -> tuple[bool, str]:
-        """Waits for a teammate's yes to exactly this. (allowed, who or why not)"""
+        """Waits for M-of-N teammates' yes to exactly this. (allowed, who or why not)"""
         people = [p for p in self.set["keys_with"] if p in self.mates()]
         if not people:
             return False, "nobody who can give the second key is in the crew any more; the person can change this under Crew, Two keys"
+        need = min(max(1, int(self.set.get("keys_quorum", 1))), len(people))
         shown = redact(detail)[:4000]
         if len(detail) > 4000:
             return False, "it's too long for a teammate to check; do it in smaller commands"
-        k = {"id": "y" + secrets.token_hex(8), "mine": True, "title": line(title, 200), "detail": shown, "context": context or "", "to": people,
+        k = {"id": "y" + secrets.token_hex(8), "mine": True, "title": line(title, 200), "detail": shown, "context": context or "",
+             "to": people, "need": need, "yes_by": [], "no_by": [],
              "at": time.time(), "state": "waiting", "fut": asyncio.get_running_loop().create_future()}
         self.keys[k["id"]] = k
         for p in people:
-            self._send(p, "key", id=k["id"], title=k["title"], detail=shown, context=k["context"])
-        names = " or ".join(self.name(p) for p in people)
+            self._send(p, "key", id=k["id"], title=k["title"], detail=shown, context=k["context"], need=need)
+        names = (", " if need > 1 else " or ").join(self.name(p) for p in people)
         await self.crew.broadcast({"type": "crew_changed"})
-        await self.crew._tell("Waiting for the second key", f"{names} is asked to confirm: {k['title']}", "keywait")
-        ok, who = False, ""
+        q_note = f" ({need} of {len(people)} keys needed)" if need > 1 else ""
+        await self.crew._tell("Waiting for the second key", f"{names} is asked to confirm{q_note}: {k['title']}", "keywait")
+        ok, who = False, []
         try:
             ok, who = await asyncio.wait_for(k["fut"], KEY_WAIT)
         except asyncio.TimeoutError:
@@ -509,19 +556,23 @@ class Kit:
         finally:  # also when the turn is stopped: the question goes away on their side
             k["state"] = "over"
             self.keys.pop(k["id"], None)
+            answered = set(k["yes_by"]) | set(k["no_by"])
             for p in people:
-                if p != who:
+                if p not in answered:
                     self._send(p, "keydone", id=k["id"])
             await self.crew.broadcast({"type": "crew_changed"})
-        return ok, (self.name(who) if ok else f"{self.name(who)} said no" if who else f"no answer from {names} in {KEY_WAIT // 60} minutes")
+        who_names = ", ".join(self.name(p) for p in who) if isinstance(who, list) else (self.name(who) if who else "")
+        return ok, (who_names if ok else f"{who_names} said no" if who_names else f"no answer from {names} in {KEY_WAIT // 60} minutes")
 
     async def _on_key(self, pid: str, ev: dict, pc: str) -> None:
         kid = clean_id(ev["id"])
         if kid in self.keys or sum(1 for k in self.keys.values() if k.get("by") == pid) >= 5:
             return
+        need = max(1, min(3, int(ev.get("need") or 1)))
         self.keys[kid] = {"id": kid, "mine": False, "by": pid, "pc": pc, "title": line(ev.get("title"), 200), "detail": words(ev.get("detail"), 4000, "an action"),
-                          "context": line(ev.get("context"), 200), "at": time.time(), "state": "waiting", "explained": "",
+                          "context": line(ev.get("context"), 200), "need": need, "at": time.time(), "state": "waiting", "explained": "",
                           "digest": hashlib.sha256(str(ev.get("detail")).encode()).hexdigest()}
+        self._save()
         await self.crew._tell(f"{self.name(pid)} needs your key", self.keys[kid]["title"], "key", key=kid)
 
     async def turn_key(self, kid: str, yes: bool) -> None:
@@ -530,10 +581,11 @@ class Kit:
             raise ValueError("The second key has to be somebody else's")
         if time.time() - k["at"] > KEY_WAIT:
             self.keys.pop(kid)
+            self._save()
             raise ValueError("Too late, it isn't waiting any more")
         self.keys.pop(kid)
         self._send(k["by"], "keyed", k["pc"], id=kid, yes=bool(yes), digest=k["digest"])
-        await self.crew.broadcast({"type": "crew_changed"})
+        await self._changed()
 
     async def explain(self, kid: str) -> str:
         k = self.keys[kid]
@@ -541,30 +593,48 @@ class Kit:
             k["explained"] = (await self.think("What a command would change", f"A teammate wants to run this and asks for a second person's yes. In at most five short "
                               f"sentences: what would it change, what could go wrong, can it be undone, what is worth asking first?\nWhere: {k['context'] or 'their computer'}\n"
                               f"<<<\n{k['detail']}\n>>>"))[:3000]
-            await self.crew.broadcast({"type": "crew_changed"})
+            await self._changed()
         return k.get("explained", "")
 
     async def _on_keyed(self, pid: str, ev: dict, pc: str) -> None:
         k = self.keys.get(clean_id(ev["id"]))
         if not k or not k["mine"] or pid not in k["to"] or k["fut"].done():
             return
-        if ev.get("yes") is True and ev.get("digest") != hashlib.sha256(k["detail"].encode()).hexdigest():
-            return  # a yes to something else
-        k["fut"].set_result((ev.get("yes") is True, pid))
+        if ev.get("yes") is True:
+            if ev.get("digest") != hashlib.sha256(k["detail"].encode()).hexdigest():
+                return  # a yes to something else
+            if pid not in k["yes_by"]:
+                k["yes_by"].append(pid)
+            await self.crew.broadcast({"type": "crew_changed"})
+            if len(k["yes_by"]) >= k.get("need", 1):
+                k["fut"].set_result((True, list(k["yes_by"])))
+        else:
+            if pid not in k["no_by"]:
+                k["no_by"].append(pid)
+            await self.crew.broadcast({"type": "crew_changed"})
+            if len(k["to"]) - len(k["no_by"]) < k.get("need", 1):
+                k["fut"].set_result((False, list(k["no_by"])))
 
     async def _on_keydone(self, pid: str, ev: dict, pc: str) -> None:
         k = self.keys.get(clean_id(ev["id"]))
         if k and not k["mine"] and k["by"] == pid:
             self.keys.pop(k["id"])
+            self._save()
 
     # ================================================================ on call
     def _order(self, now: float | None = None) -> list[str]:
-        """Who to ring, the one on duty first. Only people who agreed."""
+        """Who to ring, the one on duty first. Only people who agreed; deprioritizes people in Focus/Meeting/DND when others are free."""
         rota = self.set["rota"]
         if not rota:
             return []
-        n = int(((now or time.time()) - self.set["since"] + 7200) // 86400) // (7 if self.set["every"] == "week" else 1) % len(rota)
-        return [p for p in rota[n:] + rota[:n] if p == self.me or (self.duty_ok.get(p) and p in self.mates())]
+        t = now or time.time()
+        n = int((t - self.set["since"] + 7200) // 86400) // (7 if self.set["every"] == "week" else 1) % len(rota)
+        base = [p for p in rota[n:] + rota[:n] if p == self.me or (self.duty_ok.get(p) and p in self.mates())]
+        if self.set.get("duty_skip_focus", True) and len(base) > 1:
+            free = [p for p in base if not self.crew.person_busy(p, t)]
+            busy = [p for p in base if self.crew.person_busy(p, t)]
+            return free + busy
+        return base
 
     def on_duty(self) -> str:
         return next(iter(self._order()), "") if self.set["duty"] else ""
@@ -753,6 +823,26 @@ class Kit:
             return str(p)
         except OSError:
             return ""
+
+    async def open_war_room(self, aid: str) -> dict:
+        """Spin up (or return) an Incident War Room channel for an on-call alarm with the rota members."""
+        a = self.alarms[aid]
+        if a.get("room") and a["room"] in self.crew.rooms and not self.crew.rooms[a["room"]].get("gone"):
+            return self.crew.rooms[a["room"]]
+        members = [p for p in (self.set.get("rota") or self.mates()) if p != self.me]
+        if not a.get("mine") and a.get("by") and a["by"] not in members:
+            members.append(a["by"])
+        summary = self._text(a) if a.get("mine") else a.get("text", "Incident")
+        rm = await self.crew.make_room(f"Incident: {line(summary, 42)}", members, topic=line(summary, 180), kind="warroom", alarm=aid)
+        a["room"] = rm["id"]
+        intro = [f"War Room opened for alarm: {summary}"]
+        if a.get("cause"):
+            intro.append(f"Likely cause: {a['cause']}")
+        if a.get("detail"):
+            intro.append(f"Logs:\n{a['detail'][:1500]}")
+        await self.crew.room_say(rm["id"], "\n\n".join(intro), by_alfred=True, system=True)
+        await self._changed()
+        return rm
 
     async def write_up(self, aid: str) -> None:
         a = self.alarms[aid]
@@ -954,15 +1044,174 @@ class Kit:
             self.missions.pop(mid)
         await self._changed()
 
+    # ================================================================ hybrid missions (Crew <-> Team Task)
+    async def delegate_to_team(self, iid: str, project: str = "", planner: dict | None = None, auto_done: bool = False) -> dict:
+        """Turn a Crew task or Mission step assigned to us into a local multi-model Team Task."""
+        if not self.teams:
+            raise ValueError("Team tasks aren't available on this computer")
+        it = self.crew.item(iid)
+        if it["who"] != self.me or it["kind"] != "task":
+            raise ValueError("Only a task assigned to you can be run as a local team task")
+        if it["state"] in OVER:
+            raise ValueError("That task is finished already")
+        existing = self.team_links.get(iid)
+        if existing and existing.get("tid") in self.teams.items:
+            t = self.teams.items[existing["tid"]]
+            if t["state"] not in ("done", "failed"):
+                return {"tid": t["id"], "item": iid, "state": t["state"]}
+        if not planner:
+            cat = await self.teams.catalog(False)
+            acc = next((a for a in cat if a.get("models")), None)
+            if not acc:
+                raise ValueError("No AI models available to plan the team task")
+            m = acc["models"][0]
+            planner = {"account": acc["account"], "model": m["id"], "effort": (m.get("efforts") or [""])[0]}
+        if it["state"] == "offered":
+            await self.crew.act(iid, "accept")
+        if self.crew.item(iid)["state"] == "open":
+            await self.crew.act(iid, "start")
+        it = self.crew.item(iid)
+        parts = [it["title"]]
+        if it.get("notes"):
+            parts.append(it["notes"])
+        if it.get("checklist"):
+            parts.append("Checklist:\n" + "\n".join(f"- [{'x' if c['done'] else ' '}] {c['text']}" for c in it["checklist"]))
+        if it.get("comments"):
+            parts.append("Recent comments:\n" + "\n".join(f"- {self.name(c['by'])}: {c['text']}" for c in it["comments"][-5:]))
+        goal = "\n\n".join(parts)[:7500]
+        t = await self.teams.create(goal, project or "", planner)
+        self.team_links[iid] = {"tid": t["id"], "auto_done": bool(auto_done), "synced": False}
+        await self._changed()
+        return {"tid": t["id"], "item": iid, "state": t["state"]}
+
+    async def sync_team_done(self, t: dict) -> None:
+        """Called when a local Team Task finishes: pushes its summary back into any linked Crew item / Mission step."""
+        tid = t.get("id", "")
+        for iid, lnk in list(self.team_links.items()):
+            if lnk.get("tid") != tid or lnk.get("synced"):
+                continue
+            await self._sync_team_link(iid, lnk, t, mark_done=bool(lnk.get("auto_done")))
+
+    async def sync_team_item(self, iid: str, mark_done: bool = True) -> dict:
+        """Manually sync a finished local Team Task's report back into its Crew item (and mark done)."""
+        lnk = self.team_links.get(iid)
+        if not lnk or not self.teams or lnk.get("tid") not in self.teams.items:
+            raise ValueError("No linked local team task found")
+        t = self.teams.items[lnk["tid"]]
+        if t["state"] != "done":
+            raise ValueError("The local team task hasn't finished yet")
+        await self._sync_team_link(iid, lnk, t, mark_done=mark_done)
+        return {"ok": True, "item": iid, "tid": t["id"]}
+
+    async def _sync_team_link(self, iid: str, lnk: dict, t: dict, mark_done: bool) -> None:
+        it = self.crew.items.get(iid)
+        if not it or it.get("gone"):
+            lnk["synced"] = True
+            await self._changed()
+            return
+        now = self.crew._mine(it)
+        if now["state"] in OVER:
+            lnk["synced"] = True
+            await self._changed()
+            return
+        summary = (t.get("result") or "Local multi-model team task completed.").strip()
+        note = f"Local Team Task ({t['id']}) finished:\n{summary}"[:1000]
+        try:
+            await self.crew.act(iid, "comment", text=note)
+            if mark_done and now["who"] == self.me:
+                await self.crew.act(iid, "done")
+                await self._advance()
+            else:
+                await self.crew._tell(f"Team task finished: {now['title']}"[:200], summary[:400], "item", item=iid)
+            lnk["synced"] = True
+            await self._changed()
+        except Exception as e:  # noqa: BLE001
+            print(f"[alfred crew] team sync failed for {iid}: {e!r}", flush=True)
+
+    # ================================================================ smart team rituals: auto daily standup
+    def compose_standup(self, hours: int = 24, now: float | None = None) -> str:
+        """Zero-token deterministic daily standup summary built from Crew tasks, follow-ups, jobs, and presence."""
+        t = now or time.time()
+        since = t - max(1, hours) * 3600
+        me = self.me
+        its = self._items()
+        done_recent = [i for i in its if i["who"] == me and i["state"] == "done" and i.get("updated", 0) >= since]
+        in_prog = [i for i in its if i["who"] == me and i["state"] == "doing"]
+        due_soon = [i for i in its if i["who"] == me and i["state"] == "open" and i.get("due") and i["due"] <= t + 86400]
+        blocked = []
+        for i in its:
+            if i["who"] != me or i["state"] in OVER:
+                continue
+            f = self.follow.get(i["id"], {})
+            if f.get("how") == "blocked":
+                blocked.append(f"{i['title']}" + (f" ({f['text'][:100]})" if f.get("text") else ""))
+            elif i.get("due") and i["due"] < t:
+                blocked.append(f"{i['title']} (overdue)")
+        lines = [f"Daily Standup — {self.crew.name} ({time.strftime('%a %b %d', time.localtime(t))})"]
+        lines.append("Done: " + (", ".join(i["title"] for i in done_recent[:6]) if done_recent else "No completed Crew tasks in the last 24h."))
+        today_titles = list(dict.fromkeys([i["title"] for i in in_prog[:6]] + [i["title"] for i in due_soon[:4]]))
+        lines.append("Today: " + (", ".join(today_titles) if today_titles else "No active tasks queued yet."))
+        if blocked:
+            lines.append("Blocked / Late: " + "; ".join(blocked[:5]))
+        else:
+            lines.append("Blocked: None.")
+        pr = self.crew.my_presence(t)
+        if pr.get("on_duty") or pr.get("mode") != "available":
+            bits = []
+            if pr.get("on_duty"):
+                bits.append("On call")
+            if pr.get("mode") != "available":
+                bits.append(f"Status: {pr['mode']}" + (f" ({pr['note']})" if pr.get("note") else ""))
+            lines.append("Presence: " + " · ".join(bits))
+        return "\n".join(lines)[:4000]
+
+    async def post_standup(self, room_id: str = "", text: str = "", now: float | None = None) -> dict:
+        rid = str(room_id or self.set.get("standup_room") or "").strip()
+        if not rid or rid not in self.crew.rooms or self.crew.rooms[rid].get("gone"):
+            raise ValueError("Choose an active channel for the standup")
+        t = now or time.time()
+        body = words(text, 4000) if str(text or "").strip() else self.compose_standup(now=t)
+        msg = await self.crew.room_say(rid, body, by_alfred=True)
+        self.set["standup_last"] = time.strftime("%Y-%m-%d", time.localtime(t))
+        await self._changed()
+        return {"room": rid, "text": body, "message": msg}
+
+    async def _standup_tick(self, now: float) -> None:
+        if not self.set.get("standup") or not self.set.get("standup_room"):
+            return
+        rid = self.set["standup_room"]
+        if rid not in self.crew.rooms or self.crew.rooms[rid].get("gone"):
+            return
+        lt = time.localtime(now)
+        today = time.strftime("%Y-%m-%d", lt)
+        if self.set.get("standup_last") == today:
+            return
+        wday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[lt.tm_wday]
+        if wday not in (self.set.get("standup_days") or []):
+            return
+        try:
+            hh, mm = (int(x) for x in str(self.set.get("standup_at") or "09:30").split(":"))
+        except ValueError:
+            return
+        cur_min = lt.tm_hour * 60 + lt.tm_min
+        due_min = hh * 60 + mm
+        if due_min <= cur_min <= due_min + 180:
+            await self.post_standup(rid, now=now)
+            await self.crew._tell("Daily standup posted", f"Posted your standup to {self.crew.rooms[rid]['name']}.", "room", room=rid)
+
     # ---------------------------------------------------------------- the person's buttons
     async def do(self, what: str, b: dict) -> Any:
         s = lambda k: str(b.get(k) or "")  # noqa: E731
         todo = {"set": lambda: self.change(b), "status": lambda: self.status(s("id"), s("how"), s("text")), "handoff": lambda: self.handoff(s("to"), b.get("items") or [], s("note")),
                 "ask": lambda: self.ask(s("text"), b.get("to")), "reply": lambda: self.reply(s("id"), s("text")), "key": lambda: self.turn_key(s("id"), b.get("yes") is True),
                 "explain": lambda: self.explain(s("id")), "agree_duty": lambda: self.agree_duty(s("pid"), b.get("yes") is True), "take": lambda: self.take(s("id"), b.get("yes") is True),
-                "close": lambda: self.close(s("id")), "write_up": lambda: self.write_up(s("id")), "mission": lambda: self.mission(s("goal"), b.get("people") or [], s("notes")),
+                "close": lambda: self.close(s("id")), "war_room": lambda: self.open_war_room(s("id")), "write_up": lambda: self.write_up(s("id")), "mission": lambda: self.mission(s("goal"), b.get("people") or [], s("notes")),
                 "replan": lambda: self.replan(s("id"), s("text")), "step": lambda: self.edit_step(s("id"), s("step"), b.get("who"), b.get("alfred"), bool(b.get("drop"))),
-                "launch": lambda: self.launch(s("id")), "stop_mission": lambda: self.stop_mission(s("id"))}.get(what)
+                "launch": lambda: self.launch(s("id")), "stop_mission": lambda: self.stop_mission(s("id")),
+                "team_task": lambda: self.delegate_to_team(s("id"), s("project"), b.get("planner"), bool(b.get("auto_done"))),
+                "team_sync": lambda: self.sync_team_item(s("id"), b.get("done", True) is not False),
+                "standup_preview": lambda: asyncio.sleep(0, result={"text": self.compose_standup()}),
+                "standup_post": lambda: self.post_standup(s("room"), s("text"))}.get(what)
         if not todo:
             raise KeyError(what)
         return await todo()

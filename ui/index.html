@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#03070C" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#03070C" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
   <title>Alfred</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <!-- iPhone: added to the Home Screen it opens full screen like an app (manifest + these) -->
@@ -174,16 +174,27 @@
 <!-- /splash -->
   <canvas id="sky" aria-hidden="true"></canvas>
   <header class="bar">
-    <span class="wordmark"><img class="wm-mark" src="mark.svg" alt="" width="16" height="16">Alfred</span>
-    <button class="pc-chip native-only" id="pc-chip" type="button" data-conn="" aria-haspopup="dialog">
-      <i class="pc-light" aria-hidden="true"></i><span class="pc-name">Computer</span>
-      <svg class="pc-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4.5 6 8l4-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
-    </button>
-    <button class="link" id="lang" type="button" aria-label="Speech language">EN</button>
-    <span class="conn desktop-only" id="conn" role="status" aria-live="polite"><i></i><span>Connecting</span></span>
-    <button class="icon-btn" id="menu-btn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
-    </button>
+    <div class="hud-pill hud-left">
+      <span class="wordmark"><img class="wm-mark" src="mark.svg" alt="" width="16" height="16">Alfred <span class="wm-sub">· Desk</span></span>
+      <nav class="hud-tabs" aria-label="Workspace">
+        <button type="button" class="hud-tab" data-mode="canvas" aria-pressed="true">Canvas</button>
+        <button type="button" class="hud-tab" data-mode="focus" aria-pressed="false">Focus Chat</button>
+        <button type="button" class="hud-tab" id="hud-crew-btn">Crew<b class="hud-badge" id="crew-pill-count" hidden></b></button>
+      </nav>
+    </div>
+    <div class="hud-pill hud-right">
+      <button class="hud-chip desktop-only" id="cv-zoom" type="button" title="Reset zoom or card layout">100%</button>
+      <button class="hud-chip" id="cmdk-btn" type="button" title="Command Palette (⌘K / Ctrl+K)"><kbd>⌘K</kbd></button>
+      <button class="pc-chip native-only" id="pc-chip" type="button" data-conn="" aria-haspopup="dialog">
+        <i class="pc-light" aria-hidden="true"></i><span class="pc-name">Computer</span>
+        <svg class="pc-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4.5 6 8l4-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+      <button class="link" id="lang" type="button" aria-label="Speech language">EN</button>
+      <span class="conn desktop-only" id="conn" role="status" aria-live="polite"><i></i><span>Connecting</span></span>
+      <button class="icon-btn" id="menu-btn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+      </button>
+    </div>
     <div class="menu" id="menu" role="menu" aria-label="Menu" hidden>
       <button type="button" class="menu-update" data-act="update" hidden>Update Alfred</button>
       <section class="menu-group">
@@ -195,11 +206,14 @@
       <section class="menu-group">
         <h3 data-i18n="Alfred">Alfred</h3>
         <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
+        <button type="button" data-act="calendar" data-i18n="Calendar & Focus">Calendar & Focus</button>
         <button type="button" data-act="crew"><span data-i18n="Crew">Crew</span><b class="menu-count" id="crew-count" hidden></b></button>
         <button type="button" data-act="projects" data-i18n="Projects">Projects</button>
         <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
         <button type="button" data-act="team" data-i18n="Team task">Team task</button>
         <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
+        <button type="button" data-act="integrations" data-i18n="Integrations">Integrations</button>
+        <button type="button" data-act="automations" data-i18n="Automations">Automations</button>
         <button type="button" data-act="memory" data-i18n="What Alfred knows">What Alfred knows</button>
         <button type="button" data-act="activity" data-i18n="Activity and cost">Activity and cost</button>
         <button type="button" data-act="downloads" class="desktop-app-only" data-i18n="Downloads">Downloads</button>
@@ -258,20 +272,86 @@
     </dl>
   </main>
 
+  <section class="canvas-vp" id="canvas-vp" aria-label="Spatial Living Desk">
+    <div class="canvas-board" id="canvas-board">
+      <svg class="canvas-links" id="canvas-links" aria-hidden="true"></svg>
+
+      <article class="cv-card cv-vitals" data-card="vitals">
+        <header class="cv-head">
+          <span class="cv-head-l"><i class="cv-status-dot ok" id="cv-vitals-dot" aria-hidden="true"></i><b>Mac &amp; Cluster</b></span>
+          <button type="button" class="cv-act-btn" id="cv-open-vitals" title="Ask Alfred for a full brief">Brief</button>
+        </header>
+        <div class="cv-body" id="cv-vitals-body"><p class="cv-empty">Loading live vitals…</p></div>
+      </article>
+
+      <article class="cv-card cv-thread" data-card="thread">
+        <header class="cv-head">
+          <span class="cv-head-l"><b>Active Thread</b></span>
+          <span class="cv-head-r">
+            <span class="cv-tag" id="cv-thread-state">Ready</span>
+            <button type="button" class="cv-act-btn" id="cv-expand-chat" title="Expand to Focus Chat">Expand ⤢</button>
+          </span>
+        </header>
+        <div class="cv-thread-slot" id="cv-thread-slot"></div>
+      </article>
+
+      <article class="cv-card cv-crew" data-card="crew">
+        <header class="cv-head">
+          <span class="cv-head-l"><b id="cv-crew-title">Crew</b></span>
+          <button type="button" class="cv-act-btn" id="cv-open-crew" title="Open Crew Hub">Open ↗</button>
+        </header>
+        <div class="cv-body" id="cv-crew-body"><p class="cv-empty">Loading crew…</p></div>
+      </article>
+
+      <article class="cv-card cv-dag" data-card="dag">
+        <header class="cv-head">
+          <span class="cv-head-l"><b id="cv-dag-title">Missions &amp; Team DAG</b></span>
+          <button type="button" class="cv-act-btn" id="cv-open-dag" title="Open Missions or Team Tasks">Open ↗</button>
+        </header>
+        <div class="cv-body" id="cv-dag-body"><p class="cv-empty">Loading workflows…</p></div>
+      </article>
+    </div>
+  </section>
+
+  <span id="log-anchor" hidden></span>
   <section class="log" id="log" aria-live="polite" aria-label="Conversation"></section>
 
   <div class="rituals" id="rituals" role="toolbar" aria-label="Quick requests"></div>
   <form class="composer" id="composer" autocomplete="off">
-    <button class="attach" id="attach" type="button" aria-label="Send a file or photo">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M20.5 11.5l-8.1 8.1a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <button class="attach" id="attach" type="button" aria-label="Send a file or photo" title="Send a file or photo">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20.5 11.5l-8.1 8.1a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+    <button class="attach" id="capture" type="button" aria-label="Look at my screen" title="Look at my screen">
+      <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 20h7M12 16.5V20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
     </button>
     <input type="file" id="file" hidden>
-    <textarea id="input" rows="1" dir="auto" placeholder="Or type to Alfred" aria-label="Message"></textarea>
+    <textarea id="input" rows="1" dir="auto" placeholder="Ask Alfred or drop a card…" aria-label="Message"></textarea>
+    <button class="mic-btn" id="mic-btn" type="button" aria-label="Talk to Alfred" title="Talk to Alfred">
+      <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M9 21h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
     <button class="send" id="send" type="submit" aria-label="Send">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12h13M12 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 12h13M12 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <button class="stop" id="stop" type="button" hidden>Stop</button>
   </form>
+
+  <nav class="mob-nav" id="mob-nav" aria-label="Navigation">
+    <button type="button" data-mode="canvas">Desk</button>
+    <button type="button" data-mode="focus">Chat</button>
+    <button type="button" id="mob-crew">Crew</button>
+    <button type="button" id="mob-cmdk">More</button>
+  </nav>
+
+  <div class="cmdk-wrap" id="cmdk" role="dialog" aria-modal="true" aria-label="Command palette" hidden>
+    <div class="cmdk-box">
+      <div class="cmdk-top">
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="cmdk-input" type="search" autocomplete="off" placeholder="Jump to workspace, Crew, Automations, Settings…">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="cmdk-list" id="cmdk-list" role="listbox"></div>
+    </div>
+  </div>
 
   <div class="sheet" id="sheet" role="dialog" aria-modal="false" aria-labelledby="sheet-title" hidden>
     <p class="sheet-kicker" id="sheet-kicker">Alfred needs your go-ahead</p>

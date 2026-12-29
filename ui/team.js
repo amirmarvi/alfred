@@ -185,7 +185,11 @@ export function makeTeam({ api, md, getFile }) {
     const had = flow.contains(document.activeElement) ? document.activeElement.dataset.step : "";
     flow.innerHTML = `<svg class="tm-lines" aria-hidden="true"></svg><div class="tm-row">${node(t.plan)}</div>${stages().map((r) => `<div class="tm-row">${r.map(node).join("")}</div>`).join("")}
       ${t.state === "ready" ? `<button class="sw-add" id="tm-add" type="button"><span>+</span>Add a step</button>` : ""}`;
-    flow.querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => { sel = b.dataset.step; sig = ""; flow.querySelectorAll("[data-step]").forEach((x) => x.setAttribute("aria-pressed", x === b)); drawStep(); if (innerWidth < 900) $("tm-side").scrollIntoView({ behavior: "smooth" }); }));
+    flow.querySelectorAll("[data-step]").forEach((b) => {
+      b.onclick = () => { sel = b.dataset.step; sig = ""; flow.querySelectorAll("[data-step]").forEach((x) => x.setAttribute("aria-pressed", x === b)); drawStep(); if (innerWidth < 900) $("tm-side").scrollIntoView({ behavior: "smooth" }); };
+      b.addEventListener("pointerenter", () => flow.querySelectorAll(".tm-lines path").forEach((p) => p.classList.toggle("hi", p.dataset.from === b.dataset.step || p.dataset.to === b.dataset.step)));
+      b.addEventListener("pointerleave", () => flow.querySelectorAll(".tm-lines path.hi").forEach((p) => p.classList.remove("hi")));
+    });
     if (had) flow.querySelector(`[data-step="${had}"]`)?.focus({ preventScroll: true });
     if ($("tm-add")) $("tm-add").onclick = async () => {
       const last = t.steps[t.steps.length - 1];
@@ -197,10 +201,11 @@ export function makeTeam({ api, md, getFile }) {
     const flow = $("tm-flow"), svg = flow?.querySelector(".tm-lines"); if (!svg) return;
     const box = flow.getBoundingClientRect(), el = (id) => flow.querySelector(`[data-step="${id}"]`).getBoundingClientRect();
     svg.setAttribute("width", flow.scrollWidth); svg.setAttribute("height", flow.scrollHeight);
-    svg.innerHTML = t.steps.flatMap((s) => (s.needs.length ? s.needs : ["plan"]).map((n) => {
+    const defs = `<defs><marker id="tm-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L9 5L1 8.5Z" fill="currentColor"/></marker></defs>`;
+    svg.innerHTML = defs + t.steps.flatMap((s) => (s.needs.length ? s.needs : ["plan"]).map((n) => {
       const a = el(n), b = el(s.id), x1 = a.left + a.width / 2 - box.left + flow.scrollLeft, x2 = b.left + b.width / 2 - box.left + flow.scrollLeft, y1 = a.bottom - box.top, y2 = b.top - box.top, m = (y1 + y2) / 2;
       const from = n === "plan" ? (t.state === "planning" ? "" : "done") : step(n).state;
-      return `<path d="M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}" class="${RUNNING.includes(s.state) ? "live" : ["done", "skipped"].includes(from) ? "lit" : ""}"/>`;
+      return `<path d="M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}" data-from="${n}" data-to="${s.id}" marker-end="url(#tm-arr)" class="${RUNNING.includes(s.state) ? "live" : ["done", "skipped"].includes(from) ? "lit" : ""}"/>`;
     })).join("");
   }
   function times() {

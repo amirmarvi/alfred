@@ -5,6 +5,7 @@ import { makeCrew } from "./crew.js";
 import { makeComputers } from "./computers.js";
 import { startSky } from "./sky.js";
 import { startDeck } from "./deck.js";
+import { makeCanvas, makeCmdK } from "./canvas.js";
 
 const $ = (id) => document.getElementById(id);
 const native = window.AlfredoNative || null;           // present inside the Android app
@@ -64,7 +65,21 @@ const api = (path, opts = {}) => fetch(cfg.server.replace(/\/$/, "") + path, {
 const drop = new Drop($("drop"), { onTap: () => toggleListening() });
 startSky($("sky"));
 // tr is defined further down: the deck asks for words only after its first reading comes back
-const deck = startDeck($("deck"), { api, tr: (s) => tr(s) });
+const deck = startDeck($("deck"), {
+  api,
+  tr: (s) => tr(s),
+  onAsk: (prompt) => {
+    if (SAVER) return;
+    if (deskOn) setDesk(false);
+    sayText(prompt);
+  },
+  onOpen: (what) => {
+    if (SAVER) return;
+    if (deskOn) setDesk(false);
+    if (what === "reminders") panels.reminders();
+    if (what === "agents") panels.agents();
+  },
+});
 const haptic = (ms = 12) => { native ? native.vibrate(ms) : navigator.vibrate?.(ms); };
 
 // ---------- greeting and state line ----------
@@ -100,6 +115,8 @@ function refreshState() {
   $("stop").hidden = !busy; $("send").hidden = busy;
   document.body.classList.toggle("is-busy", busy || listening);
   document.body.dataset.state = pendingApprovals.length ? "attention" : listening ? "listening" : speaking ? "speaking" : busy ? "thinking" : "idle";
+  const stTag = $("cv-thread-state");
+  if (stTag) stTag.textContent = pendingApprovals.length ? "Needs approval" : listening ? "Listening" : speaking ? "Speaking" : busy ? "Working" : "Ready";
 }
 
 // ---------- conversation rendering ----------
@@ -289,7 +306,7 @@ function handle(ev, replay = false) {
       (ev.pending || []).forEach((p) => handle(p, true));
       showProgress(ev.busy ? (ev.progress || { phase: "thinking", text: "Working on it" }) : null);
       toBottom();
-      teamCards.clear(); team.refresh(); crew.changed();
+      teamCards.clear(); team.refresh(); crew.changed(); canvas?.refresh();
       break;
     case "user":
       current = null;
@@ -364,12 +381,15 @@ function handle(ev, replay = false) {
     case "reminders": if (!replay) panels.onReminders(); break;
     case "task": if (!replay) { panels.onTask(ev.task); taskCard(ev.task); } break;
     case "task_event": if (!replay) panels.onTaskEvent(ev.task, ev.entry); break;
-    case "team": if (!replay) { team.onTeam(ev.team); teamCard(ev.team); } break;
+    case "team": if (!replay) { team.onTeam(ev.team); teamCard(ev.team); canvas?.refresh(); } break;
     case "team_step": team.onStep(ev.team, ev.step); break;
     case "team_event": team.onEvent(ev.team, ev.step, ev.entry); break;
-    case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); break;
-    case "crew": if (!replay) { crew.changed(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } if (ev.ring) { chime(); haptic(400); if (cfg.speak && (deskOn || document.visibilityState === "visible")) say(`${ev.title}. ${ev.text}`); } } break;
-    case "crew_changed": crew.changed(); break;
+    case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); canvas?.refresh(); break;
+    case "crew": if (!replay) { crew.changed(); canvas?.refresh(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } if (ev.ring) { chime(); haptic(400); if (cfg.speak && (deskOn || document.visibilityState === "visible")) say(`${ev.title}. ${ev.text}`); } } break;
+    case "crew_changed": crew.changed(); canvas?.refresh(); break;
+    case "mcp_changed": panels.onMcp(); break;
+    case "triggers_changed": panels.onTriggers(); break;
+    case "focus_changed": panels.onFocus(); canvas?.refresh(); break;
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
@@ -377,6 +397,17 @@ function handle(ev, replay = false) {
     case "error": note(ev.message, true); busy = false; break;
   }
   refreshState();
+}
+
+function renderDiff(diff) {
+  return String(diff || "").split("\n").map((line) => {
+    const cls = line.startsWith("@@") ? "diff-hunk"
+      : line.startsWith("+++") || line.startsWith("---") ? "diff-head"
+      : line.startsWith("+") ? "diff-add"
+      : line.startsWith("-") ? "diff-del"
+      : "diff-ctx";
+    return `<span class="diff-line ${cls}">${esc(line)}</span>`;
+  }).join("\n");
 }
 
 // ---------- approval sheet ----------
@@ -392,7 +423,14 @@ function showSheet() {
   if (p.task?.team) $("sheet-kicker").textContent += ` (Team task, ${p.task.from})`;
   if (p.task?.crew) $("sheet-kicker").textContent += ` (${p.task.from}'s task: ${p.task.title})`;
   $("sheet-title").textContent = p.title;
-  $("sheet-detail").textContent = p.detail;
+  const det = $("sheet-detail");
+  if (p.diff) {
+    det.classList.add("diff-view");
+    det.innerHTML = renderDiff(p.diff);
+  } else {
+    det.classList.remove("diff-view");
+    det.textContent = p.detail;
+  }
   $("allow").hidden = high; $("hold").hidden = !high;
   (high ? $("hold") : $("allow")).focus({ preventScroll: true });
   refreshState();
@@ -516,7 +554,7 @@ const FA = {
   "Speaking. Tap the drop to stop.": "دارم حرف می‌زنم. برای قطع، روی قطره بزن.",
   "Or type to Alfred": "یا برای آلفرد بنویس",
   "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
-  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Past conversations": "گفتگوهای قبلی", "Model and effort": "مدل و میزان تلاش", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
+  "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Integrations": "اتصال‌ها", "Automations": "خودکارسازی‌ها", "Calendar & Focus": "تقویم و تمرکز", "Past conversations": "گفتگوهای قبلی", "Model and effort": "مدل و میزان تلاش", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
   "Read replies aloud": "خواندن پاسخ‌ها با صدا", "Keep listening after a reply": "گوش دادن بعد از پاسخ", "type": "نوشتن", "menu": "منو", "Latest": "تازه‌ترین",
   "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
@@ -705,6 +743,14 @@ function fileDone(id, result, path) {
 window.__alfredo = {
   updates() { refreshUpdate(); },
   fileDone(id, result) { fileDone(id, result); },
+  quickAction(act) {
+    if (act === "capture") $("capture")?.click();
+    else if (act === "focus") {
+      api("/api/calendar/focus", { method: "POST", body: JSON.stringify({ minutes: 60, reason: "Focus mode" }) })
+        .then((r) => toast(r?.ok ? "Focus on for 1 hour." : "Couldn't turn on Focus."))
+        .catch(() => toast("Couldn't turn on Focus."));
+    }
+  },
   recorded(b64, mime) { // the Android app's recording, on its way to Whisper
     rec = null;
     const bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -780,12 +826,12 @@ async function recordForWhisper() {
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType: type } : {});
   const chunks = [];
-  const ac = new AudioContext(), an = ac.createAnalyser(); an.fftSize = 512;
+  const ac = new AudioContext(), an = ac.createAnalyser(); an.fftSize = 512; an.smoothingTimeConstant = 0.72;
   ac.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
+  const buf = new Uint8Array(an.fftSize), fbuf = new Uint8Array(an.frequencyBinCount);
   const t0 = performance.now();
   let heard = false, quietSince = t0, raf = 0, cancelled = false;
-  const cleanup = () => { cancelAnimationFrame(raf); stream.getTracks().forEach((t) => t.stop()); ac.close(); rec = null; };
+  const cleanup = () => { cancelAnimationFrame(raf); drop.setSpectrum(null); stream.getTracks().forEach((t) => t.stop()); ac.close(); rec = null; };
   rec = {
     finish() { if (mr.state === "recording") mr.stop(); },
     cancel() { cancelled = true; this.finish(); },
@@ -795,6 +841,7 @@ async function recordForWhisper() {
     let sum = 0; for (const v of buf) sum += ((v - 128) / 128) ** 2;
     const level = Math.sqrt(sum / buf.length);
     drop.setLevel(level * 4);
+    drop.setSpectrum(readBands(an, fbuf));
     const now = performance.now();
     if (level > 0.035) { heard = true; quietSince = now; }
     if ((heard && now - quietSince > 1400) || (!heard && now - t0 > 8000) || now - t0 > 30000) return rec?.finish();
@@ -821,7 +868,45 @@ async function transcribe(blob) {
   } catch { window.__alfredo.voice("error", "Couldn't reach Alfred's ears on the computer. Try again, or switch Voice to this device."); }
 }
 
-let speakAbort = null;
+let speakAbort = null, ttsCtx = null, ttsRaf = 0;
+function readBands(an, fbuf, count = 16) {
+  an.getByteFrequencyData(fbuf);
+  const bands = new Float32Array(count), maxBin = Math.min(fbuf.length, 96);
+  for (let k = 0; k < count; k++) {
+    const a = Math.floor(Math.pow(k / count, 1.45) * maxBin);
+    const b = Math.max(a + 1, Math.floor(Math.pow((k + 1) / count, 1.45) * maxBin));
+    let sum = 0;
+    for (let i = a; i < b; i++) sum += fbuf[i];
+    bands[k] = Math.min(1, (sum / ((b - a) * 255)) * 1.45);
+  }
+  return bands;
+}
+function attachTtsMeter(el) {
+  cancelAnimationFrame(ttsRaf);
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return () => {};
+    if (!ttsCtx || ttsCtx.state === "closed") ttsCtx = new AC();
+    if (ttsCtx.state === "suspended") ttsCtx.resume().catch(() => {});
+    const src = ttsCtx.createMediaElementSource(el);
+    const an = ttsCtx.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = 0.72;
+    src.connect(an); an.connect(ttsCtx.destination);
+    const fbuf = new Uint8Array(an.frequencyBinCount);
+    const loop = () => {
+      if (el.paused || el.ended) return;
+      const bands = readBands(an, fbuf);
+      let avg = 0; for (let k = 0; k < bands.length; k++) avg += bands[k];
+      drop.setSpectrum(bands);
+      drop.setLevel(Math.min(1, (avg / bands.length) * 1.8));
+      ttsRaf = requestAnimationFrame(loop);
+    };
+    el.addEventListener("playing", () => { cancelAnimationFrame(ttsRaf); loop(); }, { once: true });
+    return () => {
+      cancelAnimationFrame(ttsRaf); drop.setSpectrum(null); drop.setLevel(0);
+      try { src.disconnect(); an.disconnect(); } catch {}
+    };
+  } catch { return () => {}; }
+}
 function splitSentences(t) {
   const raw = (t.match(/[^.!?؟\n]+[.!?؟]?/g) || [t]).map((s) => s.trim()).filter(Boolean);
   const out = [];
@@ -850,10 +935,12 @@ async function speakLocal(t, lang) {
       if (my !== speakSeq) { URL.revokeObjectURL(url); if (prefetch) prefetch.then((u) => URL.revokeObjectURL(u)).catch(() => {}); return; }
       await new Promise((resolve, reject) => {
         audioOut = new Audio(url);
+        const detach = attachTtsMeter(audioOut);
+        const done = (fn, arg) => { detach(); URL.revokeObjectURL(url); audioOut = null; fn(arg); };
         audioOut.onplay = () => { if (!started) { started = true; window.__alfredo.tts("start"); } };
-        audioOut.onended = () => { URL.revokeObjectURL(url); audioOut = null; resolve(); };
-        audioOut.onerror = () => { URL.revokeObjectURL(url); audioOut = null; reject(new Error("audio")); };
-        audioOut.play().catch((e) => { URL.revokeObjectURL(url); audioOut = null; reject(e); });
+        audioOut.onended = () => done(resolve);
+        audioOut.onerror = () => done(reject, new Error("audio"));
+        audioOut.play().catch((e) => done(reject, e));
       });
     }
     if (my === speakSeq && started) window.__alfredo.tts("end");
@@ -862,24 +949,25 @@ async function speakLocal(t, lang) {
     if (my === speakSeq && !started) throw e;
   }
 }
-function endListening() { listening = false; rec = null; stopMeter(); drop.setLevel(0); refreshState(); }
+function endListening() { listening = false; rec = null; stopMeter(); drop.setSpectrum(null); drop.setLevel(0); refreshState(); }
 async function startMeter() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const ac = new AudioContext(), an = ac.createAnalyser(); an.fftSize = 512;
+    const ac = new AudioContext(), an = ac.createAnalyser(); an.fftSize = 512; an.smoothingTimeConstant = 0.72;
     ac.createMediaStreamSource(stream).connect(an);
-    const buf = new Uint8Array(an.fftSize);
+    const buf = new Uint8Array(an.fftSize), fbuf = new Uint8Array(an.frequencyBinCount);
     meter = { stream, ac, raf: 0 };
     const tick = () => {
       an.getByteTimeDomainData(buf);
       let sum = 0; for (const v of buf) sum += ((v - 128) / 128) ** 2;
       drop.setLevel(Math.sqrt(sum / buf.length) * 4);
+      drop.setSpectrum(readBands(an, fbuf));
       meter.raf = requestAnimationFrame(tick);
     };
     tick();
   } catch {}
 }
-function stopMeter() { if (!meter) return; cancelAnimationFrame(meter.raf); meter.stream.getTracks().forEach((t) => t.stop()); meter.ac.close(); meter = null; }
+function stopMeter() { if (!meter) return; cancelAnimationFrame(meter.raf); drop.setSpectrum(null); meter.stream.getTracks().forEach((t) => t.stop()); meter.ac.close(); meter = null; }
 
 // ---------- voice out: a short spoken version, never code ----------
 function spoken(text) {
@@ -905,6 +993,7 @@ function deviceSay(t, lang) {
 function stopSpeaking() {
   speakSeq++;
   speakAbort?.abort(); speakAbort = null;
+  cancelAnimationFrame(ttsRaf); drop.setSpectrum(null); drop.setLevel(0);
   if (audioOut) { audioOut.pause(); audioOut = null; }
   native ? native.stopSpeaking() : window.speechSynthesis?.cancel();
   speaking = false; refreshState();
@@ -931,10 +1020,48 @@ function voiceLabel() {
 }
 speakLabel();
 const team = makeTeam({ api, md, getFile: taskFile });
-const crew = makeCrew({ api, getFile: taskFile, toast, copy: copyText, onCount: (n) => {
+const crew = makeCrew({ api, getFile: taskFile, toast, copy: copyText, openTeam: (tid) => { crew.close(); team.show(tid); }, onCount: (n) => {
   $("crew-count").hidden = !n; $("crew-count").textContent = n; menuBtn.classList.toggle("has-news", n > 0);
+  const pill = $("crew-pill-count"); if (pill) { pill.hidden = !n; pill.textContent = n; }
 } });
-const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
+const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile,
+  openTeam: (tid) => { panels.close(); team.show(tid); }, openCrew: (page, id) => { panels.close(); crew.open(page, id); } });
+const canvas = makeCanvas({
+  api,
+  onOpenCrew: (page, id) => crew.open(page, id),
+  onOpenTeam: (tid) => (tid ? team.show(tid) : team.open()),
+  onOpenPanel: (k) => { if (k === "activity") panels.activity(); },
+  onAsk: (text) => sayText(text),
+});
+const cmdk = makeCmdK(() => [
+  { group: "Workspace", label: "Spatial Canvas (Living Desk)", kbd: "Desk", run: () => canvas.setMode("canvas") },
+  { group: "Workspace", label: "Focus Chat (Full thread)", kbd: "Chat", run: () => canvas.setMode("focus") },
+  { group: "Workspace", label: "Reset Canvas card layout", run: () => { canvas.setMode("canvas"); canvas.resetLayout(); toast("Canvas layout reset."); } },
+  { group: "Workspace", label: "Crew Hub (Rooms, Tasks, Missions)", run: () => crew.open() },
+  { group: "Workspace", label: "Team Tasks (Multi-model DAG)", run: () => team.open() },
+  { group: "Conversation", label: "New conversation", kbd: "⇧⌘O", run: () => newConversation() },
+  { group: "Conversation", label: "Past conversations", run: () => panels.history() },
+  { group: "Conversation", label: "Brief me now", run: () => { pendingBrief = true; setState("Putting your briefing together…"); api("/api/brief", { method: "POST" }).catch(() => {}); } },
+  { group: "Alfred", label: "Activity & Cave Chronicle", run: () => panels.activity() },
+  { group: "Alfred", label: "Calendar & Focus Mode", run: () => panels.calendar() },
+  { group: "Alfred", label: "Automations & Triggers", run: () => panels.automations() },
+  { group: "Alfred", label: "Integrations (MCP Hub)", run: () => panels.integrations() },
+  { group: "Alfred", label: "Reminders", run: () => panels.reminders() },
+  { group: "Alfred", label: "Projects", run: () => panels.projects() },
+  { group: "Alfred", label: "Skills & Runbooks", run: () => panels.skills() },
+  { group: "Alfred", label: "What Alfred knows (Memory)", run: () => panels.memory() },
+  { group: "Alfred", label: "Linked computers & Agents", run: () => panels.agents() },
+  { group: "Settings", label: "Accounts and usage", run: () => panels.accounts() },
+  { group: "Settings", label: "Model and effort", run: () => panels.brain() },
+  { group: "Settings", label: "Devices", run: () => panels.devices() },
+  { group: "Settings", label: "Desk mode (ambient clock)", hidden: native || phoneWeb, run: () => setDesk(true) },
+]);
+document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => canvas.setMode(b.dataset.mode)));
+$("hud-crew-btn")?.addEventListener("click", () => crew.open());
+$("mob-crew")?.addEventListener("click", () => crew.open());
+$("cmdk-btn")?.addEventListener("click", () => cmdk.toggle());
+$("mob-cmdk")?.addEventListener("click", () => cmdk.toggle());
+$("mic-btn")?.addEventListener("click", () => toggleListening());
 document.body.append(menu); // outside the bar: its glass blur would trap a fixed menu inside it
 const menuItems = () => [...menu.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
 function openMenu(on) {
@@ -975,9 +1102,12 @@ menu.onclick = async (e) => {
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
   if (a === "skills") panels.skills();
+  if (a === "integrations") panels.integrations();
+  if (a === "automations") panels.automations();
   if (a === "history") panels.history();
   if (a === "welcome") panels.welcome();
   if (a === "reminders") panels.reminders();
+  if (a === "calendar") panels.calendar();
   if (a === "agents") panels.agents();
   if (a === "team") team.open();
   if (a === "crew") crew.open();
@@ -1270,6 +1400,21 @@ async function loadRituals() { try { const r = await api("/api/rituals"); if (r.
 
 // ---------- send a file or photo ----------
 $("attach").onclick = () => $("file").click();
+$("capture").onclick = async () => {
+  const btn = $("capture"); btn.disabled = true;
+  const n = note(fa() ? "در حال گرفتن تصویر صفحه…" : "Looking at your screen…");
+  try {
+    const r = await api("/api/desktop/screenshot", { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || "Couldn't capture the screen.");
+    const where = j.app ? ` (${j.app}${j.title ? " — " + j.title : ""})` : "";
+    n.textContent = (fa() ? "تصویر صفحه گرفته شد" : "Captured screen") + where + ".";
+    const ask = input.value.trim(); input.value = "";
+    sayText(`Here is a screenshot of my screen${where}: ${j.path}. ${ask || "Look at it and tell me what matters."}`);
+  } catch (err) {
+    n.textContent = err.message || "Couldn't capture the screen."; n.classList.add("err");
+  } finally { btn.disabled = false; }
+};
 // Before anything is said, the chat column offers the last few conversations (wide screens only).
 async function emptyState() {
   if (!matchMedia("(min-width: 900px)").matches) return;
@@ -1298,9 +1443,9 @@ log.addEventListener("scroll", () => { if (log.scrollHeight - log.scrollTop - lo
 addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openMenu(menu.hidden); return; }
+  if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); cmdk.toggle(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newConversation(); return; }
-  if (e.key === "/" && !typing && !mod && $("drawer").hidden && $("sheet").hidden) { e.preventDefault(); input.focus(); }
+  if (e.key === "/" && !typing && !mod && $("drawer").hidden && $("sheet").hidden && !cmdk.isOpen()) { e.preventDefault(); input.focus(); }
 });
 $("file").onchange = () => { const f = $("file").files[0]; $("file").value = ""; if (f) sendFile(f); };
 let dragDepth = 0;

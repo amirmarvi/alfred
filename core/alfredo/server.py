@@ -21,14 +21,16 @@ from fastapi.staticfiles import StaticFiles
 
 from .agents import Agents
 from .auth import Auth
-from .brain import Butler
+from .brain import Butler, is_read_only_command
+from .calendar_sync import CalendarHub
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
 from .crewjobs import Jobs
 from .crewkit import Kit
 from .crewbox import BadEnvelope
 from .gate import vpn_state
-from . import skills
+from . import desktop, skills
 from .login import Login
+from .mcp_hub import McpHub
 from .codex import CodexLogin
 from .release import Releases, Updater
 from .tls import TLS
@@ -43,6 +45,8 @@ from .records import Records
 from .reminders import Reminders
 from .schedule import Scheduler
 from .team import Teams
+from .triggers import Triggers
+from .undo import UndoStack
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
 from .machine import Machine
@@ -134,6 +138,12 @@ async def _heartbeat() -> None:
 
 
 butler = Butler(HOME, WORKDIR, USER, broadcast, records)
+undo_stack = butler.undo or UndoStack(HOME)
+butler.undo = undo_stack
+calendar_hub = CalendarHub(HOME)
+butler.calendar = calendar_hub
+mcp_hub = McpHub(HOME)  # external MCP servers (~/.config/alfredo/mcp.json), exposed across every brain
+butler.mcp = mcp_hub
 releases = Releases(HOME)  # what this computer hands out to installed Alfreds (release.py)
 updater = Updater(broadcast, key_file=HOME / "update.json")  # an installed Alfred's own updates; off when running from source
 claude_login = Login(butler.accounts)
@@ -144,6 +154,9 @@ USAGE_EVERY = int(os.environ.get("ALFREDO_USAGE_SECONDS", "300"))
 watchdog = Watchdog(WORKDIR, butler.alert)
 machine = Machine(WORKDIR)  # the desktop's motion deck: this computer and the cluster in numbers
 scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
+triggers = Triggers(HOME, WORKDIR, butler.alert, butler.run_rule, broadcast,
+                    allowed=lambda: vpn_state()["ok"], over_cap=records.over_cap)
+butler.triggers = triggers
 voice = Voice()
 reminders_rev = 0  # counts every change to the reminder list; phones refetch it when this moves
 
@@ -160,13 +173,31 @@ butler.reminders = reminders
 relay = Relay(HOME, lambda: updater.key, hub_url, lambda: {"id": reminders.me["id"], "name": reminders.me["name"]})
 
 
+async def _calendar_loop() -> None:
+    """Refresh ICS feeds / macOS Calendar gently every 5 minutes so Focus and briefings stay fresh."""
+    await asyncio.sleep(5)
+    while True:
+        try:
+            if vpn_state()["ok"] and (calendar_hub.feeds or calendar_hub.use_macos):
+                await calendar_hub.refresh(days=7)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[alfred calendar] {e!r}", flush=True)
+        await asyncio.sleep(300)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await mcp_hub.start()
+    butler._tools = butler._make_tools()
     await butler.start()
     tasks = [
         asyncio.create_task(watchdog.run()),
         asyncio.create_task(_heartbeat()),
         asyncio.create_task(scheduler.loop()),
+        asyncio.create_task(triggers.loop()),
+        asyncio.create_task(_calendar_loop()),
         asyncio.create_task(_gate_loop()),
         asyncio.create_task(_usage_loop()),
         asyncio.create_task(voice.tidy()),
@@ -190,6 +221,7 @@ async def lifespan(_app: FastAPI):
     await kit.shutdown()
     await teams.shutdown()
     await butler.stop()
+    await mcp_hub.close()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -331,6 +363,10 @@ reminders.known = lambda: [{"id": x["id"], "name": x["name"]} for x in peers.pub
 def _make_task_butler(task: dict, state_file: Path, emit) -> Butler:
     b = Butler(HOME, WORKDIR, USER, emit, records, state_file=state_file, task=task)
     b.reminders = reminders
+    b.mcp = mcp_hub
+    b.calendar = calendar_hub
+    b.undo = undo_stack
+    b._tools = b._make_tools()
     return b
 
 
@@ -356,12 +392,37 @@ butler.agents = agents
 # Teammates' Alfreds (crew.py): sealed envelopes only, over the VPN or through the hub. No teammate gets a key to this computer.
 crew = Crew(HOME, peers, reminders, broadcast, USER, hub_key=lambda: updater.key, hub_url=hub_url, addresses=_addresses,
             allowed=lambda: vpn_state()["ok"])
+
+
+def _crew_presence_status() -> dict:
+    st = calendar_hub.focus_state()
+    if st.get("in_meeting"):
+        cur = st.get("current_event") or {}
+        return {"mode": "meeting", "note": cur.get("title") or st.get("reason") or "In a meeting", "until": st.get("until") or 0}
+    if st.get("active"):
+        return {"mode": "focus", "note": st.get("reason") or "Focus", "until": st.get("until") or 0}
+    return {"mode": "available", "note": "", "until": 0}
+
+
+crew.status_fn = _crew_presence_status
 butler.crew = crew
-crew.jobs = crew_jobs = Jobs(HOME, crew, lambda task, state_file, emit: Butler(HOME, task["folder"], USER, emit, records, state_file=state_file, task=task),
+def _make_crew_butler(task: dict, state_file: Path, emit) -> Butler:
+    w = task.get("worker")
+    pinned = Pinned(HOME, w["account"], w["model"], w.get("effort") or "") if isinstance(w, dict) and w.get("account") and w.get("model") else None
+    return Butler(HOME, task["folder"], USER, emit, records, state_file=state_file, task=task, accounts=pinned)
+
+
+crew.jobs = crew_jobs = Jobs(HOME, crew, _make_crew_butler,
                              lambda: {n: WORKDIR / n for n in _project_names()})
 crew.kit = kit = Kit(HOME, crew, crew_jobs.make_butler, crew_jobs.projects, lambda: butler.engine, lambda text: butler.say(text, None), butler.documents)
 Butler.keys = kit
-watchdog.on_issues, watchdog.more_brief = kit.issues, lambda: kit.brief(mark=True)
+
+
+def _more_brief() -> str:
+    return " ".join(p for p in (calendar_hub.brief(), kit.brief(mark=True)) if p)
+
+
+watchdog.on_issues, watchdog.more_brief = kit.issues, _more_brief
 
 
 # ---- team tasks: one goal, planned by one model and done by several (team.py) ----
@@ -384,6 +445,10 @@ def _make_team_butler(ctx: dict, state_file: Path, emit, meter) -> Butler:
     b = Butler(HOME, ctx["folder"], USER, emit, _Meter(meter), state_file=state_file, task=ctx,
                accounts=Pinned(HOME, who["account"], who["model"], who["effort"]))
     b.reminders = reminders
+    b.mcp = mcp_hub
+    b.calendar = calendar_hub
+    b.undo = undo_stack
+    b._tools = b._make_tools()
     return b
 
 
@@ -394,6 +459,8 @@ async def _team_catalog(force: bool = False) -> list[dict]:
 
 teams = Teams(HOME, WORKDIR, broadcast, _make_team_butler, _team_catalog)
 butler.teams = teams
+kit.teams = teams
+teams.on_done = kit.sync_team_done
 usage.in_use = teams.accounts_in_use
 
 
@@ -427,8 +494,22 @@ def _qr(text: str) -> str:
         return ""
 
 
+def _urgent_during_focus(ev: dict) -> bool:
+    """Only approvals, reminders, ringing alarms, and bad alerts break through Focus/meeting mode."""
+    kind = ev.get("type")
+    if kind in ("approval", "reminder"):
+        return True
+    if kind == "crew" and (ev.get("ring") or ev.get("kind") == "key"):
+        return True
+    if kind == "alert" and ev.get("level") == "bad":
+        return True
+    return False
+
+
 def _push_quietly(ev: dict, skip: set[str]) -> None:
     try:
+        if calendar_hub.focus_state().get("active") and not _urgent_during_focus(ev):
+            return
         push.notify(ev, skip)
     except Exception as e:  # a notification must never break the conversation
         print(f"[alfred push] {e!r}", flush=True)
@@ -633,6 +714,100 @@ async def revoke(device_id: str, request: Request):
 async def activity(request: Request):
     _device(request)
     return {"today": records.today(), "audit": records.recent_audit(150)}
+
+
+def _iso_epoch(ts: str) -> float:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+@app.get("/api/chronicle")
+async def chronicle(request: Request, kind: str = "", q: str = "", limit: int = 120):
+    """Cave Chronicle: unified chronological timeline across actions, file snapshots, Crew, automations, and Team tasks."""
+    _device(request)
+    entries: list[dict] = []
+    want = str(kind or "").strip().lower()
+    needle = str(q or "").strip().lower()
+
+    if want in ("", "all", "action"):
+        for a in records.recent_audit(80):
+            entries.append({
+                "kind": "action",
+                "at": _iso_epoch(a.get("ts", "")),
+                "title": str(a.get("summary") or a.get("tool") or "Action"),
+                "detail": " · ".join(x for x in (a.get("decision"), "high risk" if a.get("risk") == "high" else "",
+                                                 f"on {a['context']}" if a.get("context") else "",
+                                                 f"by {a['by']}" if a.get("by") else "") if x),
+                "badge": str(a.get("decision") or ""),
+                "risk": str(a.get("risk") or "normal"),
+            })
+
+    if want in ("", "all", "undo") and butler.undo:
+        for u in butler.undo.listing(40):
+            entries.append({
+                "kind": "undo",
+                "at": float(u.get("at") or 0),
+                "title": f"{'Reverted' if u.get('undone') else ('Edited' if u.get('existed') else 'Created')} {u.get('name', 'file')}",
+                "detail": str(u.get("path") or ""),
+                "badge": "undone" if u.get("undone") else "snapshot",
+                "undo_id": u.get("id") if not u.get("undone") else "",
+            })
+
+    if want in ("", "all", "crew") and crew:
+        for it in list(crew.items.values()):
+            if it.get("gone"):
+                continue
+            entries.append({
+                "kind": "crew",
+                "at": float(it.get("updated") or it.get("created") or 0),
+                "title": str(it.get("title") or "Crew task"),
+                "detail": f"Crew {it.get('kind', 'task')} · {it.get('state', '')}" + (f" · {crew.person(it['who'])}" if it.get("who") else ""),
+                "badge": str(it.get("state") or ""),
+                "crew_item": it.get("id", ""),
+            })
+        if kit:
+            for al in list(kit.alarms.values())[:20]:
+                txt = kit._text(al) if al.get("mine") else al.get("text", "On-call alarm")
+                entries.append({
+                    "kind": "crew",
+                    "at": float(al.get("at") or 0),
+                    "title": f"Alarm: {txt[:120]}",
+                    "detail": f"On call · {al.get('state', '')}" + (f" · {al.get('cause', '')[:120]}" if al.get("cause") else ""),
+                    "badge": str(al.get("state") or "alarm"),
+                    "risk": "high" if al.get("state") == "ringing" else "normal",
+                })
+
+    if want in ("", "all", "trigger") and triggers:
+        for tr in (triggers.public().get("items") or []):
+            last_at = float(tr.get("last_fired") or tr.get("last_checked") or 0)
+            if not last_at:
+                continue
+            entries.append({
+                "kind": "trigger",
+                "at": last_at,
+                "title": str(tr.get("name") or "Automation"),
+                "detail": f"{tr.get('kind', '')} · {tr.get('last_summary') or ('enabled' if tr.get('enabled') else 'paused')}",
+                "badge": "fired" if tr.get("last_fired") else ("on" if tr.get("enabled") else "off"),
+            })
+
+    if want in ("", "all", "team") and teams:
+        for tm in teams.list():
+            entries.append({
+                "kind": "team",
+                "at": float(tm.get("updated") or tm.get("created") or 0),
+                "title": str(tm.get("title") or "Team task"),
+                "detail": f"Team task · {tm.get('done', 0)}/{tm.get('steps', 0)} steps · {tm.get('state', '')}",
+                "badge": str(tm.get("state") or ""),
+                "team_id": tm.get("id", ""),
+            })
+
+    if needle:
+        entries = [e for e in entries if needle in (e["title"] + " " + e["detail"] + " " + e["badge"]).lower()]
+    entries.sort(key=lambda e: -float(e.get("at") or 0))
+    return {"items": entries[:max(1, min(int(limit or 120), 250))], "today": records.today()}
 
 
 # ---- the world outside the conversation ----
@@ -968,6 +1143,237 @@ async def get_skills(request: Request):
     return {"skills": rows, "folder": str(HOME / "skills")}
 
 
+# ---- external MCP integrations (mcp_hub.py): one config works across Claude, Codex, Antigravity and API brains ----
+async def _mcp_reload() -> None:
+    await butler.reload_tools()
+    await broadcast({"type": "mcp_changed"})
+
+
+@app.get("/api/mcp")
+async def get_mcp(request: Request):
+    dev = _device(request)
+    return mcp_hub.public() | {"editable": dev.get("kind") == "desktop"}
+
+
+@app.post("/api/mcp/test")
+async def test_mcp_config(body: dict, request: Request):
+    """Test an unsaved (or being-edited) MCP server before saving it."""
+    _device(request, desktop=True)
+    try:
+        return await mcp_hub.test_config(body, sid=body.get("sid") or None)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/mcp")
+async def add_mcp(body: dict, request: Request):
+    _device(request, desktop=True)
+    try:
+        srv = await mcp_hub.add(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await _mcp_reload()
+    return srv
+
+
+@app.put("/api/mcp/{sid}")
+async def update_mcp(sid: str, body: dict, request: Request):
+    _device(request, desktop=True)
+    try:
+        srv = await mcp_hub.update(sid, body)
+    except KeyError:
+        raise HTTPException(404, "No such integration.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await _mcp_reload()
+    return srv
+
+
+@app.post("/api/mcp/{sid}/toggle")
+async def toggle_mcp(sid: str, body: dict, request: Request):
+    _device(request)
+    try:
+        srv = await mcp_hub.toggle(sid, bool(body.get("enabled")))
+    except KeyError:
+        raise HTTPException(404, "No such integration.")
+    await _mcp_reload()
+    return srv
+
+
+@app.post("/api/mcp/{sid}/test")
+async def reconnect_mcp(sid: str, request: Request):
+    _device(request)
+    if sid not in mcp_hub.servers:
+        raise HTTPException(404, "No such integration.")
+    try:
+        await mcp_hub.connect(sid)
+    except Exception as e:
+        await _mcp_reload()
+        raise HTTPException(400, str(e))
+    await _mcp_reload()
+    return mcp_hub.public_server(sid)
+
+
+@app.post("/api/mcp/{sid}/delete")
+async def delete_mcp(sid: str, request: Request):
+    _device(request, desktop=True)
+    try:
+        await mcp_hub.remove(sid)
+    except KeyError:
+        raise HTTPException(404, "No such integration.")
+    await _mcp_reload()
+    return {"ok": True}
+
+
+# ---- screen vision & desktop context (desktop.py) ----
+@app.get("/api/desktop/context")
+async def get_desktop_context(request: Request):
+    _device(request)
+    return {"text": await desktop.context_snapshot()}
+
+
+@app.post("/api/desktop/screenshot")
+async def take_desktop_screenshot(request: Request):
+    _device(request)
+    try:
+        got = await desktop.capture_screen(HOME)
+    except (ValueError, RuntimeError, OSError) as e:
+        raise HTTPException(400, str(e))
+    records.audit("screen_capture", got["path"], "auto", "auto")
+    return {k: got[k] for k in ("path", "name", "size", "app", "title")}
+
+
+# ---- event-driven automations / triggers (triggers.py) ----
+def _check_trigger_perm(dev: dict, body: dict, existing: dict | None = None) -> None:
+    kind = str(body.get("kind", (existing or {}).get("kind", ""))).strip().lower()
+    cmd = str(body.get("command", (existing or {}).get("command", ""))).strip()
+    if kind == "command" and cmd and not is_read_only_command(cmd) and dev.get("kind") != "desktop":
+        raise HTTPException(403, "Only this computer can save a mutating command automation")
+
+
+@app.get("/api/triggers")
+async def get_triggers(request: Request):
+    dev = _device(request)
+    return triggers.public() | {"editable": dev.get("kind") == "desktop"}
+
+
+@app.post("/api/triggers")
+async def add_trigger(body: dict, request: Request):
+    dev = _device(request)
+    _check_trigger_perm(dev, body)
+    try:
+        return await triggers.add(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/triggers/{tid}")
+async def update_trigger(tid: str, body: dict, request: Request):
+    dev = _device(request)
+    existing = triggers.items.get(tid)
+    if not existing:
+        raise HTTPException(404, "No such automation.")
+    _check_trigger_perm(dev, body, existing)
+    try:
+        return await triggers.update(tid, body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/triggers/{tid}/toggle")
+async def toggle_trigger(tid: str, body: dict, request: Request):
+    _device(request)
+    try:
+        return await triggers.toggle(tid, bool(body.get("enabled")))
+    except KeyError:
+        raise HTTPException(404, "No such automation.")
+
+
+@app.post("/api/triggers/{tid}/run")
+async def run_trigger_now(tid: str, request: Request):
+    _device(request)
+    try:
+        return await triggers.check_one(tid, force=True)
+    except KeyError:
+        raise HTTPException(404, "No such automation.")
+
+
+@app.post("/api/triggers/{tid}/delete")
+async def delete_trigger(tid: str, request: Request):
+    _device(request)
+    try:
+        await triggers.delete(tid)
+    except KeyError:
+        raise HTTPException(404, "No such automation.")
+    return {"ok": True}
+
+
+# ---- safety undo snapshots (undo.py) ----
+@app.get("/api/undo")
+async def list_undo(request: Request):
+    _device(request)
+    return {"items": undo_stack.listing(25)}
+
+
+@app.post("/api/undo/{eid}")
+async def apply_undo(eid: str, request: Request):
+    dev = _device(request)
+    try:
+        res = undo_stack.undo(eid)
+    except KeyError:
+        raise HTTPException(404, "No such snapshot.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    records.audit("undo", res["entry"]["path"], "normal", "allowed", dev["name"])
+    return res
+
+
+# ---- calendar & focus mode (calendar_sync.py) ----
+@app.get("/api/calendar")
+async def get_calendar(request: Request, force: bool = False):
+    _device(request)
+    return await calendar_hub.public(force=force)
+
+
+@app.post("/api/calendar/feeds")
+async def add_calendar_feed(body: dict, request: Request):
+    _device(request)
+    try:
+        feed = calendar_hub.add_feed(str(body.get("name") or ""), str(body.get("url") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await calendar_hub.refresh(days=7, force=True)
+    return feed
+
+
+@app.post("/api/calendar/feeds/{fid}/delete")
+async def delete_calendar_feed(fid: str, request: Request):
+    _device(request)
+    try:
+        calendar_hub.remove_feed(fid)
+    except KeyError:
+        raise HTTPException(404, "No such calendar feed.")
+    return {"ok": True}
+
+
+@app.post("/api/calendar/macos")
+async def set_calendar_macos(body: dict, request: Request):
+    _device(request)
+    calendar_hub.set_macos(bool(body.get("enabled")))
+    await calendar_hub.refresh(days=7, force=True)
+    return {"use_macos": calendar_hub.use_macos}
+
+
+@app.post("/api/calendar/focus")
+async def set_focus_mode(body: dict, request: Request):
+    _device(request)
+    st = calendar_hub.set_focus(int(body.get("minutes") or 0), str(body.get("reason") or ""), bool(body.get("clear")))
+    await broadcast({"type": "focus_changed", "focus": st})
+    if crew.id:
+        crew.ping(False)
+    return st
+
+
 @app.put("/api/memory")
 async def put_memory(body: dict, request: Request):
     _device(request)
@@ -1186,10 +1592,23 @@ async def crew_name(body: dict, request: Request):
     return crew.view()
 
 
+@app.post("/api/crew/presence")
+async def crew_presence(body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.set_presence(body.get("mode") or "available", body.get("note") or "", int(body.get("minutes") or 0)))
+
+
 @app.post("/api/crew/invite")
 async def crew_invite(request: Request):
     _device(request)
-    inv = await _crew_do(crew.invite())
+    raw = await request.body()
+    body = json.loads(raw) if raw.strip() else {}
+    inv = await _crew_do(crew.invite(
+        squad=str(body.get("squad") or ""),
+        rooms=body.get("rooms") or None,
+        lists=body.get("lists") or None,
+        uses=int(body.get("uses") or 1),
+    ))
     return inv | {"qr": _qr(inv["link"])}
 
 
@@ -1257,7 +1676,17 @@ async def crew_kit(what: str, body: dict, request: Request):
 @app.get("/api/crew/jobs")
 async def crew_job_choices(request: Request):
     _device(request)
-    return {"projects": _project_names(), "brain": butler.engine_label, "asks_out": butler.engine not in ("claude", "api")}
+    models = []
+    try:
+        cat = await _team_catalog(False)
+        for a in cat:
+            for m in (a.get("models") or [])[:12]:
+                models.append({"account": a["account"], "account_label": a["label"], "engine": a["engine"],
+                               "model": m["id"], "label": m["label"], "efforts": m.get("efforts") or []})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"projects": _project_names(), "brain": butler.engine_label, "asks_out": butler.engine not in ("claude", "api"),
+            "models": models}
 
 
 @app.get("/api/crew/jobs/{iid}")
@@ -1271,8 +1700,12 @@ async def crew_job_view(iid: str, request: Request):
 @app.post("/api/crew/jobs/{iid}/{what}")
 async def crew_job_do(iid: str, what: str, body: dict, request: Request):
     _device(request)
-    do = {"start": lambda: crew_jobs.start(iid, str(body.get("folder") or ""), body.get("text") or ""),
-          "say": lambda: crew_jobs.say(iid, body.get("text")), "stop": lambda: crew_jobs.stop(iid)}.get(what)
+    do = {"start": lambda: crew_jobs.start(iid, str(body.get("folder") or ""), body.get("text") or "",
+                                           folders=body.get("folders"), caps=body.get("caps"),
+                                           worker=body.get("worker"), review=bool(body.get("review"))),
+          "say": lambda: crew_jobs.say(iid, body.get("text")),
+          "approve": lambda: crew_jobs.approve(iid, body.get("text")),
+          "stop": lambda: crew_jobs.stop(iid)}.get(what)
     if not do:
         raise HTTPException(404, "No such thing")
     return await _crew_do(do())
@@ -1294,6 +1727,74 @@ async def crew_list_new(body: dict, request: Request):
 async def crew_list_change(lid: str, body: dict, request: Request):
     _device(request)
     await _crew_do(crew.change_list(lid, body.get("name"), body.get("members"), bool(body.get("delete"))))
+    return {"ok": True}
+
+
+# ---- crew group channels, war rooms & shared runbooks ----
+@app.post("/api/crew/rooms")
+async def crew_room_new(body: dict, request: Request):
+    _device(request)
+    rm = await _crew_do(crew.make_room(body.get("name"), body.get("members") or [], body.get("topic") or "",
+                                       body.get("kind") or "channel", body.get("alarm") or ""))
+    if body.get("opening"):
+        await _crew_do(crew.room_say(rm["id"], str(body["opening"])))
+    return rm
+
+
+@app.post("/api/crew/rooms/{rid}")
+async def crew_room_change(rid: str, body: dict, request: Request):
+    _device(request)
+    await _crew_do(crew.change_room(rid, body.get("name"), body.get("members"), body.get("topic"), bool(body.get("delete"))))
+    return {"ok": True}
+
+
+@app.get("/api/crew/rooms/{rid}/messages")
+async def crew_room_messages(rid: str, request: Request):
+    _device(request)
+    try:
+        return {"items": crew.room_messages(rid)[-300:]}
+    except (KeyError, ValueError):
+        raise HTTPException(404, "No such channel")
+
+
+@app.post("/api/crew/rooms/{rid}/say")
+async def crew_room_say(rid: str, body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.room_say(rid, body.get("text")))
+
+
+@app.post("/api/crew/rooms/{rid}/read")
+async def crew_room_read(rid: str, request: Request):
+    _device(request)
+    await _crew_do(crew.read_room(rid))
+    return {"ok": True}
+
+
+@app.post("/api/crew/skills")
+async def crew_skill_share(body: dict, request: Request):
+    _device(request)
+    name, desc, guide = body.get("name"), body.get("description") or "", body.get("guide") or ""
+    if body.get("from_skill") and not guide:
+        all_sk = skills.everything(HOME)
+        key = str(body["from_skill"])
+        if key not in all_sk:
+            raise HTTPException(404, "No such local skill")
+        name = name or key
+        desc = desc or all_sk[key][0]
+        guide = all_sk[key][1]
+    return await _crew_do(crew.share_skill(name, desc, guide, body.get("members") or []))
+
+
+@app.post("/api/crew/skills/{sid}/accept")
+async def crew_skill_accept(sid: str, request: Request):
+    _device(request)
+    return await _crew_do(crew.accept_skill(sid))
+
+
+@app.post("/api/crew/skills/{sid}/remove")
+async def crew_skill_remove(sid: str, request: Request):
+    _device(request)
+    await _crew_do(crew.remove_skill(sid))
     return {"ok": True}
 
 
@@ -1587,7 +2088,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
         except asyncio.TimeoutError:
             break
     return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending() + crew_jobs.pending() + kit.pending(),
-            "reminders_rev": f"{reminders.me['id']}:{reminders_rev}"}
+            "reminders_rev": f"{reminders.me['id']}:{reminders_rev}", "focus": calendar_hub.focus_state()}
 
 
 @app.post("/api/approve")

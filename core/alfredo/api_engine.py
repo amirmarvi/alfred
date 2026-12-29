@@ -39,7 +39,8 @@ API_NOTE = """
 Answer in the language of the person's latest message: English in, English out; Persian in, Persian out.
 Here you run on {model}, with these tools: run_command (a shell command on this computer), read_file, write_file,
 edit_file, and Alfred's own tools (send_to_phone, reminders, other Alfreds, use_skill, make_document,
-cluster_health, find_logs). For a PDF, Word or Excel file always use make_document. Where these notes say the Read,
+cluster_health, find_logs, screen_capture, desktop_context, clipboard, app_control, system_control, browser_inspect,
+triggers_list, trigger_add, trigger_change, calendar_today, focus_mode, undo_list, undo_last). For a PDF, Word or Excel file always use make_document. Where these notes say the Read,
 Edit or Write tool, use read_file, edit_file or write_file. Read before you change; keep commands short and
 non-interactive (no editors, no pagers; add -y where a tool asks). Your context is small: look at the parts of
 files and outputs you need (head, tail, grep, sed -n), not whole large files.
@@ -345,7 +346,7 @@ class ApiEngine:
             gate_name, data = TOOL_PREFIX + name, args
         else:
             return f"Error: there's no tool called {name}."
-        verb, summary = describe_tool(gate_name, data)
+        verb, summary = describe_tool(gate_name, data, b.mcp)
         await b._emit({"type": "tool", "id": cid, "verb": verb, "summary": summary})
         await b._progress("running", f"{verb}: {summary}"[:140])
         res = await b._can_use_tool(gate_name, data, None)

@@ -54,6 +54,10 @@ BRIDGE = """
     folder: () => call("folder"),
     saverOff: () => call("saver_off"),
   };
+  window.AlfredPill = {
+    hide: () => call("pill_hide"),
+    expand: () => call("pill_expand"),
+  };
 })();
 """
 
@@ -93,9 +97,19 @@ def token() -> str:
 
 class Alfred(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.win = None
         self.web = None
+        self.quick_win = None
+        self.quick_web = None
+
+    def do_command_line(self, cli):
+        args = cli.get_arguments()[1:]
+        if "--quick" in args:
+            self.toggle_quick()
+        else:
+            self.activate()
+        return 0
 
     # ---- window ----
     def do_activate(self):
@@ -150,9 +164,82 @@ class Alfred(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         self.saver = None
+        self.tray = None
         act = Gio.SimpleAction.new("screensaver", GLib.VariantType.new("b"))
         act.connect("activate", lambda _a, on: self.screensaver(on.get_boolean()))
         self.add_action(act)
+        qact = Gio.SimpleAction.new("quick", None)
+        qact.connect("activate", lambda *_: self.toggle_quick())
+        self.add_action(qact)
+        self.setup_tray()
+
+    def _post_core(self, path: str, payload: dict, method: str = "POST"):
+        def go():
+            try:
+                req = urllib.request.Request(BASE + path, data=json.dumps(payload).encode(), method=method,
+                                             headers={"Content-Type": "application/json", "Authorization": f"Bearer {token()}"})
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception:
+                pass
+        threading.Thread(target=go, daemon=True).start()
+
+    def setup_tray(self):
+        """Optional system tray / top-bar indicator (AyatanaAppIndicator3 / AppIndicator3) matching macOS & Windows."""
+        ind_mod = None
+        for mod_name in ("AyatanaAppIndicator3", "AppIndicator3"):
+            try:
+                gi.require_version(mod_name, "0.1")
+                ind_mod = __import__("gi.repository", fromlist=[mod_name])
+                ind_mod = getattr(ind_mod, mod_name)
+                break
+            except (ValueError, ImportError, AttributeError):
+                continue
+        if not ind_mod:
+            return
+        menu = Gtk.Menu()
+        def item(label, cb):
+            m = Gtk.MenuItem(label=label)
+            m.connect("activate", lambda *_: cb())
+            menu.append(m)
+        item("Quick Command", self.toggle_quick)
+        item("Open Alfred", self.activate)
+        menu.append(Gtk.SeparatorMenuItem())
+        item("Focus mode (1 hour)", lambda: self._post_core("/api/calendar/focus", {"minutes": 60, "reason": "Focus mode"}))
+        item("Access: Ask first", lambda: self._post_core("/api/access", {"access": "ask"}, "PUT"))
+        item("Access: Risky only", lambda: self._post_core("/api/access", {"access": "risky"}, "PUT"))
+        item("Access: Full", lambda: self._post_core("/api/access", {"access": "full"}, "PUT"))
+        menu.append(Gtk.SeparatorMenuItem())
+        item("Quit Alfred", self.quit)
+        menu.show_all()
+        ind = ind_mod.Indicator.new("alfred-tray", "alfredo", ind_mod.IndicatorCategory.APPLICATION_STATUS)
+        ind.set_status(ind_mod.IndicatorStatus.ACTIVE)
+        ind.set_menu(menu)
+        self.tray = ind
+
+    def toggle_quick(self):
+        """Floating Spotlight-style quick command pill (gapplication action app.alfredo.Alfred quick, or alfred-app --quick)."""
+        if self.quick_win and self.quick_win.is_visible():
+            self.quick_win.hide()
+            return
+        if not token():
+            self.activate()
+            return
+        if not self.quick_win:
+            self.quick_win = Gtk.Window(application=self, title="Alfred Quick Command")
+            self.quick_win.set_default_size(680, 440)
+            self.quick_win.set_decorated(False)
+            self.quick_win.set_keep_above(True)
+            self.quick_win.set_skip_taskbar_hint(True)
+            self.quick_win.set_position(Gtk.WindowPosition.CENTER)
+            self.quick_win.set_icon_name("alfredo")
+            self.quick_web = self.make_web()
+            self.quick_win.add(self.quick_web)
+            self.quick_win.connect("focus-out-event", lambda *_: (self.quick_win.hide(), False)[1])
+            self.quick_win.connect("delete-event", lambda *_: (self.quick_win.hide(), True)[1])
+            self.quick_web.load_uri(f"{BASE}/pill.html#t={token()}")
+        self.quick_win.show_all()
+        self.quick_win.present()
+        self.quick_web.evaluate_javascript("window.__pillFocus?.()", -1, None, None, None, None, None)
 
     def screensaver(self, on: bool):
         if not on:
@@ -284,6 +371,13 @@ class Alfred(Gtk.Application):
             self.reply(rid, self.listing())
         elif cmd == "saver_off":  # a key or click in the screensaver window
             self.screensaver(False)
+        elif cmd == "pill_hide":
+            if self.quick_win:
+                self.quick_win.hide()
+        elif cmd == "pill_expand":
+            if self.quick_win:
+                self.quick_win.hide()
+            self.activate()
 
     def save(self, rid, fid: str, name: str):
         """Fetch a file Alfred sent (/api/files/<id>) straight into ~/Downloads/Alfred."""

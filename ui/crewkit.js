@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const PART = { later: "Not yet", offered: "Waiting for a yes", open: "On the list", doing: "In progress", done: "Done", declined: "Said no", cancelled: "Cancelled" };
 const HOW = { fine: "On track", late: "Running late", blocked: "Blocked" };
 
-export function makeKit({ view, post, run, esc, who, friends, when, clock, top, go, wire, toast, main }) {
+export function makeKit({ view, post, run, esc, who, friends, when, clock, top, go, wire, toast, main, openTeam }) {
   const k = () => view().kit;
   const me = () => view().me.pid;
   const send = (what, data) => run(() => post(`/api/crew/kit/${what}`, data));
@@ -30,14 +30,18 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
       + dutyAsks().map((p) => `<section class="cr-ask"><p><b dir="auto">${esc(who(p))}</b> asks you to be on call.</p><p class="cr-code">Their Alfred would ring you when something he watches breaks.</p>
         <div class="cr-acts"><button class="btn amber" type="button" data-duty="${p}">Agree</button><button class="btn" type="button" data-noduty="${p}">No</button></div></section>`).join("");
   }
-  const tabs = (tab) => (k() ? `<h3>Together</h3><nav aria-label="Together">${tab("ask", "", "Ask the crew", 0, openAsks().length)}${tab("missions", "", "Missions", k().missions.filter((m) => m.state === "running").length, ready().length)}
-    ${tab("duty", "", "On call", k().alarms.filter((a) => a.state !== "over").length, ringing().length)}${tab("keys", "", "Two keys", 0, keys().length)}</nav>` : "");
+  const missionTab = (tab) => (k() ? tab("missions", "", "Missions", k().missions.filter((m) => m.state === "running").length, ready().length) : "");
+  const opsTabs = (tab, pendingSkills = 0) => (k() ? `<h3>Operations &amp; Runbooks</h3><nav aria-label="Operations">${tab("ask", "", "Ask the crew", 0, openAsks().length)}
+    ${tab("duty", "", "On call", k().alarms.filter((a) => a.state !== "over").length, ringing().length)}${tab("keys", "", "Two keys", 0, keys().length)}${tab("standup", "", "Daily standup", k().set.standup ? 1 : 0)}${tab("skills", "", "Runbooks", (view().skills || []).length, pendingSkills)}</nav>` : "");
+  const tabs = (tab) => missionTab(tab) + opsTabs(tab);
   function wireAll(el) {
     const on = (attr, fn) => el.querySelectorAll(`[data-${attr}]`).forEach((b) => (b.onclick = () => { b.disabled = true; fn(b.dataset[attr]).then((ok) => { if (!ok) b.disabled = false; }); }));
     on("take", (id) => send("take", { id, yes: true })); on("pass", (id) => send("take", { id, yes: false }));
     on("duty", (pid) => send("agree_duty", { pid, yes: true })); on("noduty", (pid) => send("agree_duty", { pid, yes: false }));
     on("close", (id) => send("close", { id }));
+    on("warroom", async (id) => { const r = await send("war_room", { id }); if (r?.got?.id) go("room", r.got.id); return r; });
     on("writeup", async (id) => { const ok = await send("write_up", { id }); if (ok) toast("Alfred is writing it, in your conversation."); return ok; });
+    el.querySelectorAll("[data-openteam]").forEach((b) => (b.onclick = () => openTeam && openTeam(b.dataset.openteam)));
     el.querySelectorAll("[data-turn]").forEach((b) => hold(b, () => send("key", { id: b.dataset.turn, yes: true }).then((ok) => { if (ok) { toast("Your key is given."); go("keys"); } })));
   }
   // press and hold, as for every dangerous action
@@ -110,18 +114,23 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
     $("ck-shareform").onsubmit = async (e) => { e.preventDefault(); if (await send("set", { share: $("ck-on").checked, folders: picked("ck-folder"), about: $("ck-about").value })) toast("Saved"); };
   }
 
-  // ---------------- two keys
+  // ---------------- two keys (M-of-N quorum)
   function drawKeys() {
     const s = k().set, wait = k().keys.filter((x) => x.mine);
-    page("Two keys", "", `${wait.map((x) => `<section class="cr-how"><p>Waiting for ${esc(x.to.map(who).join(" or "))}: <span dir="auto">${esc(x.title)}</span></p></section>`).join("")}
-      ${keys().map((x) => `<section class="cr-ask"><p><b dir="auto">${esc(who(x.by))}</b> needs your key: ${esc(x.title)}</p><div class="cr-acts"><button class="btn amber" type="button" data-page="key" data-id="${x.id}">Look at it</button></div></section>`).join("")}
-      <p>Your Alfred's dangerous actions wait for a second person, after your own yes. They see exactly what would run and hold a button to agree. No answer in 15 minutes means no.</p>
-      ${able().length ? `<form id="ck-keys" class="cr-form">${opt("ck-kon", s.keys, "Ask for a second key", "In every conversation on this computer, even when Alfred has full access.")}
-        <fieldset><legend>Who can give it (one of them is enough)</legend>${pick("ck-kw", able(), s.keys_with)}</fieldset>
-        <label>For<select id="ck-kscope"><option value="cluster" ${s.keys_scope === "cluster" ? "selected" : ""}>Changes to a cluster</option><option value="high" ${s.keys_scope === "high" ? "selected" : ""}>Everything risky: clusters, deleting, sudo, restarts, ssh</option></select></label>
-        <p class="hint">Passwords and tokens in a command are hidden before it's sent. This guards the commands Alfred runs. It doesn't cover what you type in a terminal yourself, or a script file that changes the cluster from inside.</p>
+    page("Two keys", "", `${wait.map((x) => `<section class="cr-how"><p>Waiting for ${esc(x.to.map(who).join(x.need > 1 ? ", " : " or "))}${x.need > 1 ? ` (${(x.yes_by || []).length} of ${x.need} keys given)` : ""}: <span dir="auto">${esc(x.title)}</span></p></section>`).join("")}
+      ${keys().map((x) => `<section class="cr-ask"><p><b dir="auto">${esc(who(x.by))}</b> needs your key${x.need > 1 ? ` (${x.need} keys needed)` : ""}: ${esc(x.title)}</p><div class="cr-acts"><button class="btn amber" type="button" data-page="key" data-id="${x.id}">Look at it</button></div></section>`).join("")}
+      <p>Your Alfred's dangerous actions wait for teammate keys, after your own yes. They see exactly what would run and hold a button to agree. No answer in 15 minutes means no.</p>
+      ${able().length ? `<form id="ck-keys" class="cr-form">${opt("ck-kon", s.keys, "Ask for teammate keys", "In every conversation on this computer, even when Alfred has full access.")}
+        <fieldset><legend>Who can give a key</legend>${pick("ck-kw", able(), s.keys_with)}</fieldset>
+        <div class="cr-two"><label>Quorum needed<select id="ck-kquorum">
+          <option value="1" ${(s.keys_quorum || 1) === 1 ? "selected" : ""}>1 key (any one)</option>
+          <option value="2" ${s.keys_quorum === 2 ? "selected" : ""}>2 keys (2-of-N)</option>
+          <option value="3" ${s.keys_quorum === 3 ? "selected" : ""}>3 keys (3-of-N)</option>
+        </select></label>
+        <label>For<select id="ck-kscope"><option value="cluster" ${s.keys_scope === "cluster" ? "selected" : ""}>Changes to a cluster</option><option value="high" ${s.keys_scope === "high" ? "selected" : ""}>Everything risky: clusters, deleting, sudo, restarts, ssh</option></select></label></div>
+        <p class="hint">Passwords and tokens in a command are hidden before it's sent. Incoming key requests survive restarts until their 15-minute window expires.</p>
         <div class="cr-acts"><button class="btn" type="submit">Save</button></div></form>` : `<p class="hint">Add a teammate first.</p>`}${update()}`);
-    const f = $("ck-keys"); if (f) f.onsubmit = async (e) => { e.preventDefault(); if (await send("set", { keys: $("ck-kon").checked, keys_with: picked("ck-kw"), keys_scope: $("ck-kscope").value })) toast("Saved"); };
+    const f = $("ck-keys"); if (f) f.onsubmit = async (e) => { e.preventDefault(); if (await send("set", { keys: $("ck-kon").checked, keys_with: picked("ck-kw"), keys_scope: $("ck-kscope").value, keys_quorum: +$("ck-kquorum").value || 1 })) toast("Saved"); };
   }
   function drawKey(id) {
     const x = keys().find((y) => y.id === id);
@@ -142,6 +151,7 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
       ${a.cause ? `<p dir="auto"><small>Likely cause, Alfred's guess</small><br>${esc(a.cause)}</p>` : ""}${a.detail ? `<details><summary>Last log lines</summary><pre class="cr-cmd" dir="ltr" tabindex="0">${esc(a.detail)}</pre></details>` : ""}
       ${a.mine ? `<details><summary>What happened</summary><ul class="cr-line-up">${a.line.map(([t, w]) => `<li><small>${clock(t)}</small> ${esc(w)}</li>`).join("")}</ul></details>` : ""}
       <div class="cr-acts">${ringing().includes(a) ? `<button class="btn amber" type="button" data-take="${a.id}">I'll take it</button><button class="btn" type="button" data-pass="${a.id}">I can't</button>` : ""}
+      ${a.room ? `<button class="btn" type="button" data-page="room" data-id="${esc(a.room)}">Open War Room</button>` : a.state !== "over" ? `<button class="btn" type="button" data-warroom="${a.id}">Open War Room</button>` : ""}
       ${a.mine && a.state !== "over" ? `<button class="btn" type="button" data-close="${a.id}">Close it</button>` : ""}${a.mine && a.report ? `<button class="btn" type="button" data-writeup="${a.id}">Have Alfred write the report</button>` : ""}</div></li>`;
     page("On call", s.duty && k().on_duty ? `${k().on_duty === me() ? "You're" : `${esc(who(k().on_duty))} is`} on call now` : "", `
       ${k().alarms.length ? `<ul class="cr-comments">${k().alarms.map(alarm).join("")}</ul>` : ""}
@@ -151,10 +161,47 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
         <fieldset><legend>Who, in this order</legend><ul class="cr-rota">${order.map((p) => `<li data-pid="${p.pid}"><label class="cr-opt"><input type="checkbox" class="ck-ro" id="ckd-${p.pid}" value="${p.pid}" ${s.rota.includes(p.pid) ? "checked" : ""}><span dir="auto">${esc(p.name)}${state(p) ? ` <small>${state(p)}</small>` : ""}</span></label><button class="btn" type="button" data-up aria-label="Move ${esc(p.name)} up">Up</button></li>`).join("")}</ul></fieldset>
         <div class="cr-two"><label>Each one's turn lasts<select id="ck-every"><option value="week" ${s.every === "week" ? "selected" : ""}>A week</option><option value="day" ${s.every === "day" ? "selected" : ""}>A day</option></select></label>
         <label>Minutes before the next is rung<input id="ck-min" type="number" min="1" max="60" value="${s.minutes}"></label></div>
+        ${opt("ck-dskip", s.duty_skip_focus !== false, "Route around Focus, Meetings, and DND", "Rings available teammates on the rota first; falls back to busy teammates if nobody else is free.")}
         <p class="hint">Teammates are asked first; nobody is rung who hasn't agreed. They get what broke and the last log lines, with passwords and tokens hidden.</p>
         <div class="cr-acts"><button class="btn" type="submit">Save</button></div></form>${update()}`);
     main.querySelectorAll("[data-up]").forEach((b) => (b.onclick = () => { const li = b.parentElement; if (li.previousElementSibling) li.previousElementSibling.before(li); b.focus(); }));
-    $("ck-duty").onsubmit = async (e) => { e.preventDefault(); if (await send("set", { duty: $("ck-don").checked, rota: picked("ck-ro"), every: $("ck-every").value, minutes: +$("ck-min").value || 5 })) toast("Saved"); };
+    $("ck-duty").onsubmit = async (e) => { e.preventDefault(); if (await send("set", { duty: $("ck-don").checked, duty_skip_focus: $("ck-dskip").checked, rota: picked("ck-ro"), every: $("ck-every").value, minutes: +$("ck-min").value || 5 })) toast("Saved"); };
+  }
+
+  // ---------------- auto daily standup
+  const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
+  function drawStandup() {
+    const s = k().set, rooms = view().rooms || [], days = s.standup_days || ["mon", "tue", "wed", "thu", "fri"];
+    page("Daily standup", s.standup ? `Auto-posts at ${s.standup_at || "09:30"}` : "Off", `
+      <p>Zero-token daily standup built from your Crew tasks, blockers, and presence — posted automatically into a crew channel on your schedule.</p>
+      <form id="ck-suform" class="cr-form">
+        ${opt("ck-suon", s.standup, "Post daily standup automatically", "Posts once per selected weekday at your chosen local time.")}
+        <div class="cr-two">
+          <label>Target channel<select id="ck-suroom"><option value="">Choose a channel…</option>${rooms.map((r) => `<option value="${esc(r.id)}" ${s.standup_room === r.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></label>
+          <label>Time (local)<input id="ck-suat" type="time" value="${esc(s.standup_at || "09:30")}"></label>
+        </div>
+        <fieldset><legend>Days</legend><div class="cr-caps">${DAYS.map(([d, w]) => `<label class="cr-chip"><input type="checkbox" class="ck-suday" value="${d}" ${days.includes(d) ? "checked" : ""}><span>${w}</span></label>`).join("")}</div></fieldset>
+        <div class="cr-acts"><button class="btn solid" type="submit">Save schedule</button></div>
+      </form>
+      <section class="cr-how"><h3>Preview &amp; post now</h3>
+        <textarea id="ck-sutext" dir="auto" rows="6" maxlength="4000" placeholder="Loading preview…"></textarea>
+        <div class="cr-acts"><button class="btn" type="button" id="ck-suref">Refresh preview</button>
+          <button class="btn amber" type="button" id="ck-supost" ${rooms.length ? "" : "disabled"}>Post standup now</button></div>
+      </section>`);
+    const loadPrev = async () => { const r = await post("/api/crew/kit/standup_preview", {}).catch(() => null); if (r?.got?.text && $("ck-sutext")) $("ck-sutext").value = r.got.text; };
+    loadPrev();
+    $("ck-suref").onclick = loadPrev;
+    $("ck-suform").onsubmit = async (e) => {
+      e.preventDefault();
+      if (await send("set", { standup: $("ck-suon").checked, standup_room: $("ck-suroom").value, standup_at: $("ck-suat").value || "09:30", standup_days: picked("ck-suday") })) toast("Standup schedule saved.");
+    };
+    $("ck-supost").onclick = async (e) => {
+      const room = $("ck-suroom").value || s.standup_room;
+      if (!room) return toast("Choose a channel first");
+      e.target.disabled = true;
+      const r = await send("standup_post", { room, text: $("ck-sutext").value });
+      if (r) { toast("Standup posted."); go("room", room); } else e.target.disabled = false;
+    };
   }
 
   // ---------------- missions
@@ -180,15 +227,46 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
     page(m.title, MSTATE[m.state] + (m.state === "running" ? ` · ${m.steps.filter((s) => s.state === "done").length} of ${m.steps.length} done` : ""), `
       ${m.error ? `<p class="hint bad">${esc(m.error)}</p>` : ""}${m.how && plan ? `<p dir="auto">${esc(m.how)}</p>` : ""}${m.report ? `<h3>How it went</h3><p class="cr-notes" dir="auto">${esc(m.report)}</p>` : ""}
       ${m.state === "planning" ? `<p class="cr-now working" role="status">Splitting it between ${esc(m.people.map(name).join(", "))}</p>` : ""}
-      <div class="cr-board">${cols.map((c, n) => `<section><h3>${n ? "Then" : "First"}</h3>${c.map((s) => `<article class="cr-part ${plan ? "" : s.state}"><p dir="auto"><b>${esc(s.title)}</b></p>
+      <div class="cr-dag-wrap" id="cr-dag-wrap"><svg class="cr-dag-lines" aria-hidden="true"></svg>
+      <div class="cr-board">${cols.map((c, n) => `<section><h3>${n ? "Then" : "First"}</h3>${c.map((s) => `<article class="cr-part ${plan ? "" : s.state}" data-msid="${esc(s.id)}"><p dir="auto"><b>${esc(s.title)}</b></p>
         ${plan ? `<label>For <select id="ckm-${s.id}" data-step="${s.id}">${m.people.map((p) => `<option value="${p}" ${p === s.who ? "selected" : ""}>${esc(name(p))}</option>`).join("")}</select></label>
           <label class="cr-opt"><input type="checkbox" id="ckma-${s.id}" data-ai="${s.id}" ${s.alfred ? "checked" : ""}><span>Our Alfreds can work on it</span></label><details><summary>What to do</summary><p dir="auto">${esc(s.prompt)}</p></details>${s.due ? `<p class="cr-note">By ${when(new Date(s.due).getTime() / 1000)}</p>` : ""}<button class="link" type="button" data-drop="${s.id}">Take it out</button>`
-        : `<p class="cr-meta" dir="auto">${esc(name(s.who))} · ${PART[s.state] || esc(s.state)}</p>${s.report ? `<p class="cr-note" dir="auto">${esc(s.report.slice(0, 300))}</p>` : ""}${view().items.some((i) => i.id === s.item) ? `<button class="link" type="button" data-page="item" data-id="${esc(s.item)}">Open the task</button>` : ""}`}</article>`).join("")}</section>`).join("")}</div>
+        : `<p class="cr-meta" dir="auto">${esc(name(s.who))} · ${PART[s.state] || esc(s.state)}</p>${s.report ? `<p class="cr-note" dir="auto">${esc(s.report.slice(0, 300))}</p>` : ""}${view().items.some((i) => i.id === s.item) ? `<button class="link" type="button" data-page="item" data-id="${esc(s.item)}">Open the task</button>` : ""}${k().team_links?.[s.item] && openTeam && k().team_links[s.item].state !== "gone" ? ` · <button class="link" type="button" data-openteam="${esc(k().team_links[s.item].tid)}">Team task (${esc(k().team_links[s.item].state)})</button>` : ""}`}</article>`).join("")}</section>`).join("")}</div></div>
       ${plan || (m.mine && m.state === "failed") ? `<form id="ck-replan" class="cr-say"><input id="ck-change" dir="auto" maxlength="2000" autocomplete="off" aria-label="Change the plan" placeholder="Change the plan: Sara does the tests" required><button class="btn" type="submit">Plan again</button></form>` : ""}
       ${m.state === "running" && m.steps.some((s) => s.state === "declined") ? `<p class="hint">Somebody said no to a part. Open that task and give it to someone else, or cancel it so the rest can go on.</p>` : ""}
       ${plan ? `<p class="hint">Starting makes a shared list and offers each person their part; everyone still accepts their own.</p>` : ""}
       <div class="cr-acts">${plan ? `<button class="btn amber" type="button" id="ck-launch">Start the mission</button>` : ""}${m.mine ? `<button class="btn ${m.state === "running" ? "danger" : ""}" type="button" id="ck-mstop">${m.state === "running" ? "Stop the mission" : "Remove it"}</button>` : ""}</div>`);
     const edit = (step, data) => send("step", { id, step, ...data });
+    const drawDag = () => {
+      const wrap = $("cr-dag-wrap"), svg = wrap?.querySelector(".cr-dag-lines");
+      if (!wrap || !svg) return;
+      if (matchMedia("(max-width: 800px)").matches) { svg.innerHTML = ""; return; }
+      const box = wrap.getBoundingClientRect();
+      svg.setAttribute("width", wrap.scrollWidth); svg.setAttribute("height", wrap.scrollHeight);
+      const byId = Object.fromEntries(m.steps.map((x) => [x.id, x]));
+      const defs = `<defs><marker id="cr-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L9 5L1 8.5Z" fill="currentColor"/></marker></defs>`;
+      const paths = m.steps.flatMap((s) => (s.needs || []).map((nid) => {
+        const aEl = wrap.querySelector(`[data-msid="${nid}"]`), bEl = wrap.querySelector(`[data-msid="${s.id}"]`);
+        if (!aEl || !bEl) return "";
+        const a = aEl.getBoundingClientRect(), b = bEl.getBoundingClientRect();
+        const x1 = a.right - box.left + wrap.scrollLeft, y1 = a.top + a.height / 2 - box.top;
+        const x2 = b.left - box.left + wrap.scrollLeft, y2 = b.top + b.height / 2 - box.top;
+        const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+        const cls = ["doing", "offered"].includes(s.state) ? "live" : s.state === "declined" ? "bad" : byId[nid]?.state === "done" ? "lit" : "";
+        return `<path d="M${x1} ${y1}C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}" class="${cls}" data-from="${nid}" data-to="${s.id}" marker-end="url(#cr-arr)"/>`;
+      })).join("");
+      svg.innerHTML = defs + paths;
+    };
+    requestAnimationFrame(drawDag);
+    const wrap = $("cr-dag-wrap");
+    if (wrap) {
+      wrap.querySelectorAll("[data-msid]").forEach((card) => {
+        const sid = card.dataset.msid;
+        card.addEventListener("pointerenter", () => wrap.querySelectorAll(".cr-dag-lines path").forEach((p) => p.classList.toggle("hi", p.dataset.from === sid || p.dataset.to === sid)));
+        card.addEventListener("pointerleave", () => wrap.querySelectorAll(".cr-dag-lines path.hi").forEach((p) => p.classList.remove("hi")));
+      });
+      new ResizeObserver(() => { if (wrap.isConnected) drawDag(); }).observe(wrap);
+    }
     main.querySelectorAll("[data-step]").forEach((x) => (x.onchange = () => edit(x.dataset.step, { who: x.value })));
     main.querySelectorAll("[data-ai]").forEach((x) => (x.onchange = () => edit(x.dataset.ai, { alfred: x.checked })));
     main.querySelectorAll("[data-drop]").forEach((x) => (x.onclick = () => edit(x.dataset.drop, { drop: true })));
@@ -199,5 +277,5 @@ export function makeKit({ view, post, run, esc, who, friends, when, clock, top, 
       if (await send("stop_mission", { id }) && m.state !== "running") go("missions");
     };
   }
-  return { count, urgent, tabs, wireAll, onItem, wireItem, nudged, drawHandoff, drawAsk, drawKeys, drawKey, drawDuty, drawMissions, drawMission };
+  return { count, urgent, tabs, missionTab, opsTabs, wireAll, onItem, wireItem, nudged, drawHandoff, drawAsk, drawKeys, drawKey, drawDuty, drawStandup, drawMissions, drawMission };
 }

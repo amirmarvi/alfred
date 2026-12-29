@@ -10,7 +10,7 @@ const ago = (unix) => {
 };
 const time = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-export function makePanels({ api, say, isDesktop, onRituals, computers = null, md = esc, getFile = null }) {
+export function makePanels({ api, say, isDesktop, onRituals, computers = null, md = esc, getFile = null, openTeam = null, openCrew = null }) {
   const drawer = $("drawer");
   const body = $("drawer-body");
   function open(title, html) {
@@ -25,25 +25,86 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   addEventListener("keydown", (e) => { if (e.key === "Escape" && !drawer.hidden) close(); });
   const fail = (what) => open(what, `<p class="empty">Couldn't load this from the computer. Check the connection and try again.</p>`);
 
-  async function activity() {
-    const r = await api("/api/activity"); if (!r.ok) return fail("Activity and cost");
+  async function activity(msg = "", tab = "chronicle", filterKind = "all", query = "") {
+    const qs = new URLSearchParams();
+    if (filterKind && filterKind !== "all") qs.set("kind", filterKind);
+    if (query) qs.set("q", query);
+    const [r, ur, cr] = await Promise.all([
+      api("/api/activity"),
+      api("/api/undo").catch(() => null),
+      api(`/api/chronicle${qs.toString() ? `?${qs}` : ""}`).catch(() => null),
+    ]);
+    if (!r.ok) return fail("Activity and cost");
     const { today, audit } = await r.json();
+    const undoItems = ur && ur.ok ? (await ur.json()).items || [] : [];
+    const chron = cr && cr.ok ? (await cr.json()).items || [] : [];
     const cap = today.cap_usd ? ` of a $${today.cap_usd.toFixed(2)} daily cap` : "";
     const how = (a) => ({ auto: "Ran by itself (read-only)", allowed: `Allowed${a.by ? " on " + esc(a.by) : ""}`, denied: `Declined${a.by ? " on " + esc(a.by) : ""}`, timeout: "No answer, not run" }[a.decision] || esc(a.decision));
+    const undoRows = undoItems.slice(0, 10).map((u) => `
+      <li class="row mcp-card">
+        <div class="mcp-head">
+          <span class="what" dir="ltr">${esc(u.name)} ${u.undone ? `<small class="pill engine">Undone</small>` : `<small class="pill ok">${u.existed ? "Edited" : "Created"}</small>`}</span>
+          <span class="how" dir="ltr">${esc(u.path)} · ${esc(ago(u.at))}</span>
+        </div>
+        ${u.undone ? "" : `<div class="mcp-acts"><button class="link danger" type="button" data-undo="${esc(u.id)}">Undo change</button></div>`}
+      </li>`).join("");
     const rows = audit.map((a) => `
       <li class="row ${esc(a.decision)}">
         <span class="when">${esc(time(a.ts))}</span>
         <span class="what" dir="ltr">${esc(a.summary)}</span>
         <span class="how">${how(a)}${a.risk === "high" ? ", high risk" : ""}${a.context ? `, on ${esc(a.context)}` : ""}</span>
       </li>`).join("");
-    open("Activity and cost", `
+    const KINDS = [["all", "All"], ["action", "Actions"], ["undo", "File edits"], ["crew", "Crew"], ["trigger", "Automations"], ["team", "Team tasks"]];
+    const chronRows = chron.map((e) => `
+      <li class="chr-item chr-${esc(e.kind)}${e.risk === "high" ? " high" : ""}">
+        <i class="chr-dot" aria-hidden="true"></i>
+        <div class="chr-body">
+          <div class="chr-top"><span class="chr-title" dir="auto">${esc(e.title)}</span><time>${esc(ago(e.at))}</time></div>
+          ${e.detail ? `<p class="chr-detail" dir="auto">${esc(e.detail)}</p>` : ""}
+          <div class="chr-acts">
+            ${e.badge ? `<small class="pill">${esc(e.badge)}</small>` : ""}
+            ${e.undo_id ? `<button class="link danger" type="button" data-undo="${esc(e.undo_id)}">Undo change</button>` : ""}
+            ${e.team_id && openTeam ? `<button class="link" type="button" data-chr-team="${esc(e.team_id)}">Open Team task</button>` : ""}
+            ${e.crew_item && openCrew ? `<button class="link" type="button" data-chr-crew="${esc(e.crew_item)}">Open in Crew</button>` : ""}
+          </div>
+        </div>
+      </li>`).join("");
+    open("Activity & Cave Chronicle", `
       <div class="stats">
         <div><b>${today.turns}</b><span>requests today</span></div>
         <div><b>$${today.cost_usd.toFixed(2)}</b><span>spent today${cap}</span></div>
         <div><b>${Math.round((today.input + today.output) / 1000)}k</b><span>tokens today</span></div>
       </div>
-      <h3>Every command and change, newest first</h3>
-      ${rows ? `<ul class="rows">${rows}</ul>` : `<p class="empty">Nothing yet. Commands Alfred runs and changes you approve show up here.</p>`}`);
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      <div class="chr-tabs" role="tablist">
+        <button type="button" class="btn ${tab === "chronicle" ? "solid" : "ghost"}" data-acttab="chronicle">Cave Chronicle</button>
+        <button type="button" class="btn ${tab === "audit" ? "solid" : "ghost"}" data-acttab="audit">Audit &amp; Undo</button>
+      </div>
+      ${tab === "chronicle" ? `
+        <form id="chr-search" class="chr-bar">
+          <input id="chr-q" type="search" dir="auto" placeholder="Filter timeline…" value="${esc(query)}">
+          <button class="btn ghost" type="submit">Filter</button>
+        </form>
+        <div class="chr-chips">${KINDS.map(([k, w]) => `<button type="button" class="chr-chip${filterKind === k ? " on" : ""}" data-chrkind="${k}">${w}</button>`).join("")}</div>
+        ${chronRows ? `<ol class="chr-list">${chronRows}</ol>` : `<p class="empty">Nothing matches in the Cave Chronicle yet.</p>`}
+      ` : `
+        ${undoRows ? `<h3>Recent file changes (one-tap Undo)</h3><ul class="rows">${undoRows}</ul>` : ""}
+        <h3>Every command and change, newest first</h3>
+        ${rows ? `<ul class="rows">${rows}</ul>` : `<p class="empty">Nothing yet. Commands Alfred runs and changes you approve show up here.</p>`}
+      `}`);
+    body.querySelectorAll("[data-acttab]").forEach((b) => (b.onclick = () => activity("", b.dataset.acttab, filterKind, query)));
+    body.querySelectorAll("[data-chrkind]").forEach((b) => (b.onclick = () => activity("", "chronicle", b.dataset.chrkind, $("chr-q")?.value || "")));
+    if ($("chr-search")) $("chr-search").onsubmit = (e) => { e.preventDefault(); activity("", "chronicle", filterKind, $("chr-q").value.trim()); };
+    body.querySelectorAll("[data-chr-team]").forEach((b) => (b.onclick = () => openTeam && openTeam(b.dataset.chrTeam)));
+    body.querySelectorAll("[data-chr-crew]").forEach((b) => (b.onclick = () => openCrew && openCrew("item", b.dataset.chrCrew)));
+    body.querySelectorAll("[data-undo]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to revert file"; return; }
+      b.disabled = true;
+      const res = await api(`/api/undo/${encodeURIComponent(b.dataset.undo)}`, { method: "POST" }).catch(() => null);
+      if (!res || !res.ok) return activity(await detail(res, "Couldn't undo that change."), tab, filterKind, query);
+      const j = await res.json();
+      activity(j.message || "Reverted.", tab, filterKind, query);
+    }));
   }
 
   async function projects() {
@@ -127,6 +188,432 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
         <code dir="ltr">---<br>name: deploy-shop<br>description: Deploying the shop to production<br>---</code><br>
         then the steps. Or just ask Alfred: "make a skill for how we deploy the shop".</p>`);
   }
+
+  // External MCP integrations (core/alfredo/mcp_hub.py): one setup works across Claude, Codex, Antigravity and API brains.
+  const MCP_TRUST = { ask: "Follows Access", readonly_free: "Read-only runs freely", strict: "Always ask" };
+  let mcpOpen = false, mcpFormOpen = false;
+  async function integrations(msg = "") {
+    mcpFormOpen = false;
+    const r = await api("/api/mcp").catch(() => null);
+    if (!r || !r.ok) return fail("Integrations");
+    const v = await r.json();
+    mcpOpen = true;
+    const editable = !!v.editable;
+    const cardHtml = (s) => {
+      const stPill = s.state === "connected" ? `<small class="pill ok">Connected · ${s.active_tools} tool${s.active_tools === 1 ? "" : "s"}</small>`
+        : s.state === "connecting" ? `<small class="pill task-working">Connecting</small>`
+        : s.state === "error" ? `<small class="pill task-failed">Error</small>`
+        : `<small class="pill engine">Off</small>`;
+      const target = s.transport === "stdio" ? [s.command, ...(s.args || [])].join(" ") : s.url;
+      const toolsList = s.tools.length ? `<details class="skill mcp-tools"><summary><span>Tools (${s.tools.length})</span></summary>
+        <ul class="mcp-tool-list">${s.tools.map((t) => `<li>
+          <label class="mcp-tool-row"><input type="checkbox" data-mcptool="${esc(s.id)}" data-tname="${esc(t.name)}" ${t.enabled ? "checked" : ""} ${editable ? "" : "disabled"}>
+            <span><b dir="ltr">${esc(t.name)}</b>${t.destructive ? ` <small class="pill task-failed">destructive</small>` : t.readOnly ? ` <small class="pill ok">read-only</small>` : ""}${t.description ? `<small>${esc(t.description)}</small>` : ""}</span>
+          </label></li>`).join("")}</ul></details>` : "";
+      return `<li class="row mcp-card">
+        <div class="mcp-head"><span class="what" dir="auto">${esc(s.name)} ${stPill} <small class="pill engine">${esc(s.transport)}</small></span>
+          <span class="how"><code dir="ltr">${esc(target)}</code> · ${esc(MCP_TRUST[s.trust] || s.trust)}</span></div>
+        ${s.error ? `<p class="hint err" dir="auto">${esc(s.error)}</p>` : ""}
+        ${toolsList}
+        <div class="mcp-acts">
+          <button class="link" type="button" data-mcptoggle="${esc(s.id)}" data-on="${s.enabled ? "0" : "1"}">${s.enabled ? "Turn off" : "Turn on"}</button>
+          ${s.enabled ? `<button class="link" type="button" data-mcprecon="${esc(s.id)}">Reconnect</button>` : ""}
+          ${editable ? `<button class="link" type="button" data-mcpedit="${esc(s.id)}">Edit</button>
+            <button class="link danger" type="button" data-mcpdel="${esc(s.id)}">Remove</button>` : ""}
+        </div></li>`;
+    };
+    open("Integrations", `
+      <p class="hint">Connect MCP servers once and use their tools on every brain (Claude, Codex, Antigravity, and API models), all through Alfred's approvals and audit log.</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      ${v.servers.length ? `<ul class="rows">${v.servers.map(cardHtml).join("")}</ul>`
+        : `<p class="empty">No integrations yet. Add GitHub, PostgreSQL, Playwright, or any stdio/HTTP MCP server.</p>`}
+      ${editable ? `<div class="panel-actions"><button class="btn solid" type="button" id="mcp-add">Add integration</button></div>`
+        : `<p class="hint">Add or edit integrations from this computer's Alfred window. You can turn existing ones on or off from here.</p>`}
+      <p class="hint"><small>Stored in <code dir="ltr">${esc(v.file)}</code> (0600; secrets are never sent back to screens).</small></p>`);
+    body.querySelector("#mcp-add")?.addEventListener("click", () => mcpForm(v, null));
+    body.querySelectorAll("[data-mcpedit]").forEach((b) => (b.onclick = () => {
+      const srv = v.servers.find((x) => x.id === b.dataset.mcpedit);
+      if (srv) mcpForm(v, srv);
+    }));
+    body.querySelectorAll("[data-mcptoggle]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      const r2 = await api(`/api/mcp/${encodeURIComponent(b.dataset.mcptoggle)}/toggle`, { method: "POST", body: JSON.stringify({ enabled: b.dataset.on === "1" }) }).catch(() => null);
+      integrations(r2?.ok ? (b.dataset.on === "1" ? "Connected." : "Turned off.") : await detail(r2, "Couldn't update that integration."));
+    }));
+    body.querySelectorAll("[data-mcprecon]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = "Connecting…";
+      const r2 = await api(`/api/mcp/${encodeURIComponent(b.dataset.mcprecon)}/test`, { method: "POST" }).catch(() => null);
+      integrations(r2?.ok ? "Reconnected and refreshed tools." : await detail(r2, "Couldn't connect."));
+    }));
+    body.querySelectorAll("[data-mcpdel]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
+      b.disabled = true;
+      const r2 = await api(`/api/mcp/${encodeURIComponent(b.dataset.mcpdel)}/delete`, { method: "POST" }).catch(() => null);
+      integrations(r2?.ok ? "Removed." : await detail(r2, "Couldn't remove it."));
+    }));
+    body.querySelectorAll("[data-mcptool]").forEach((cb) => (cb.onchange = async () => {
+      const sid = cb.dataset.mcptool;
+      const srv = v.servers.find((x) => x.id === sid); if (!srv) return;
+      const dis = new Set(srv.disabled_tools || []);
+      if (cb.checked) dis.delete(cb.dataset.tname); else dis.add(cb.dataset.tname);
+      cb.disabled = true;
+      const r2 = await api(`/api/mcp/${encodeURIComponent(sid)}`, { method: "PUT", body: JSON.stringify({ disabled_tools: [...dis] }) }).catch(() => null);
+      if (r2?.ok) srv.disabled_tools = [...dis];
+      cb.disabled = false;
+    }));
+  }
+
+  function mcpForm(view, srv) {
+    mcpOpen = false; mcpFormOpen = true;
+    const isNew = !srv;
+    const init = srv || { name: "", transport: "stdio", trust: "ask", command: "", args: [], cwd: "", url: "", env_keys: [], header_keys: [] };
+    const kvRow = (k = "", v = "", kept = false) => `<div class="mcp-kv">
+      <input type="text" class="kv-k" dir="ltr" placeholder="NAME" value="${esc(k)}">
+      <input type="password" class="kv-v" dir="ltr" autocomplete="off" placeholder="${kept ? "Keep existing secret" : "value"}" data-kept="${kept ? "1" : ""}" value="${esc(v)}">
+      <button type="button" class="link danger kv-rm" aria-label="Remove">×</button></div>`;
+    const initialKeys = (init.transport === "stdio" ? init.env_keys : init.header_keys) || [];
+    open(isNew ? "Add integration" : `Edit ${init.name}`, `
+      ${isNew && view.presets?.length ? `<div class="mcp-presets"><p class="hint">Quick templates:</p>
+        <div class="mcp-chips">${view.presets.map((p) => `<button type="button" class="chip" data-preset="${esc(p.id)}" title="${esc(p.description)}">${esc(p.name)}</button>`).join("")}</div></div>` : ""}
+      <form id="mcp-form" class="mcp-form">
+        <label><span>Name</span><input id="mf-name" dir="auto" maxlength="60" placeholder="GitHub" value="${esc(init.name)}" required></label>
+        <div class="mcp-two">
+          <label><span>Transport</span><select id="mf-tr">
+            <option value="stdio" ${init.transport === "stdio" ? "selected" : ""}>Local command (stdio)</option>
+            <option value="http" ${init.transport === "http" ? "selected" : ""}>Remote HTTP (streamable)</option>
+            <option value="sse" ${init.transport === "sse" ? "selected" : ""}>Remote SSE (legacy)</option>
+          </select></label>
+          <label><span>Approvals</span><select id="mf-trust">
+            <option value="ask" ${init.trust === "ask" ? "selected" : ""}>Follow Access setting</option>
+            <option value="readonly_free" ${init.trust === "readonly_free" ? "selected" : ""}>Read-only runs freely</option>
+            <option value="strict" ${init.trust === "strict" ? "selected" : ""}>Always ask</option>
+          </select></label>
+        </div>
+        <div id="mf-stdio">
+          <label><span>Command</span><input id="mf-cmd" dir="ltr" placeholder="npx" value="${esc(init.command || "")}"></label>
+          <label><span>Arguments</span><input id="mf-args" dir="ltr" placeholder="-y @modelcontextprotocol/server-github" value="${esc((init.args || []).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" "))}"></label>
+          <label><span>Working folder (optional)</span><input id="mf-cwd" dir="ltr" placeholder="Leave blank for default" value="${esc(init.cwd || "")}"></label>
+        </div>
+        <div id="mf-remote" hidden>
+          <label><span>Server URL</span><input id="mf-url" dir="ltr" type="url" placeholder="https://example.com/mcp" value="${esc(init.url || "")}"></label>
+        </div>
+        <div class="mcp-kv-box">
+          <div class="mcp-kv-head"><span id="mf-kv-label">${init.transport === "stdio" ? "Environment variables" : "HTTP headers"}</span>
+            <button type="button" class="link" id="mf-kv-add">+ Add</button></div>
+          <div id="mf-kvs">${initialKeys.map((k) => kvRow(k, "", true)).join("")}</div>
+        </div>
+        <p class="hint" id="mf-status" role="status"></p>
+        <div class="panel-actions">
+          <button type="button" class="btn ghost" id="mf-back">Back</button>
+          <button type="button" class="btn" id="mf-test">Test connection</button>
+          <button type="submit" class="btn solid" id="mf-save">${isNew ? "Add" : "Save"}</button>
+        </div>
+      </form>`);
+    const bindRm = (el) => el.querySelectorAll(".kv-rm").forEach((b) => (b.onclick = () => b.closest(".mcp-kv").remove()));
+    const syncTr = () => {
+      const tr = $("mf-tr").value;
+      $("mf-stdio").hidden = tr !== "stdio";
+      $("mf-remote").hidden = tr === "stdio";
+      $("mf-kv-label").textContent = tr === "stdio" ? "Environment variables" : "HTTP headers";
+    };
+    const collect = () => {
+      const tr = $("mf-tr").value;
+      const kv = {};
+      body.querySelectorAll("#mf-kvs .mcp-kv").forEach((row) => {
+        const k = row.querySelector(".kv-k").value.trim();
+        const vEl = row.querySelector(".kv-v");
+        const v = vEl.value;
+        if (!k) return;
+        kv[k] = !v && vEl.dataset.kept === "1" ? "__KEEP__" : v;
+      });
+      const out = { name: $("mf-name").value.trim(), transport: tr, trust: $("mf-trust").value };
+      if (tr === "stdio") { out.command = $("mf-cmd").value.trim(); out.args = $("mf-args").value.trim(); out.cwd = $("mf-cwd").value.trim(); out.env = kv; }
+      else { out.url = $("mf-url").value.trim(); out.headers = kv; }
+      return out;
+    };
+    bindRm($("mf-kvs"));
+    syncTr();
+    $("mf-tr").onchange = syncTr;
+    $("mf-kv-add").onclick = () => { $("mf-kvs").insertAdjacentHTML("beforeend", kvRow()); bindRm($("mf-kvs")); $("mf-kvs").lastElementChild.querySelector(".kv-k").focus(); };
+    $("mf-back").onclick = () => integrations();
+    body.querySelectorAll("[data-preset]").forEach((b) => (b.onclick = () => {
+      const p = view.presets.find((x) => x.id === b.dataset.preset); if (!p) return;
+      $("mf-name").value = p.name;
+      $("mf-tr").value = p.transport;
+      $("mf-trust").value = p.trust || "ask";
+      $("mf-cmd").value = p.command || "";
+      $("mf-args").value = (p.args || []).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ");
+      $("mf-url").value = p.url || "";
+      const keys = p.transport === "stdio" ? (p.env_keys || []) : (p.header_keys || []);
+      $("mf-kvs").innerHTML = keys.map((k) => kvRow(k, "", false)).join("");
+      bindRm($("mf-kvs"));
+      syncTr();
+    }));
+    $("mf-test").onclick = async () => {
+      const st = $("mf-status"), btn = $("mf-test");
+      btn.disabled = true; st.className = "hint"; st.textContent = "Testing connection…";
+      const payload = collect(); if (!isNew) payload.sid = srv.id;
+      const r2 = await api("/api/mcp/test", { method: "POST", body: JSON.stringify(payload) }).catch(() => null);
+      btn.disabled = false;
+      if (!r2 || !r2.ok) { st.className = "hint err"; st.textContent = await detail(r2, "Couldn't connect to that server."); return; }
+      const j = await r2.json();
+      const names = (j.tools || []).slice(0, 6).map((t) => t.name).join(", ");
+      st.textContent = `Connected! Found ${(j.tools || []).length} tool${(j.tools || []).length === 1 ? "" : "s"}${names ? `: ${names}${(j.tools || []).length > 6 ? ", …" : ""}` : ""}.`;
+    };
+    $("mcp-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const st = $("mf-status"), btn = $("mf-save");
+      btn.disabled = true; st.className = "hint"; st.textContent = "Saving and connecting…";
+      const payload = collect();
+      const r2 = await api(isNew ? "/api/mcp" : `/api/mcp/${encodeURIComponent(srv.id)}`, { method: isNew ? "POST" : "PUT", body: JSON.stringify(payload) }).catch(() => null);
+      if (!r2 || !r2.ok) { btn.disabled = false; st.className = "hint err"; st.textContent = await detail(r2, "Couldn't save that integration."); return; }
+      integrations(isNew ? "Integration added." : "Saved.");
+    };
+  }
+  function onMcp() { if (mcpOpen && !mcpFormOpen && !drawer.hidden && $("drawer-title").textContent === "Integrations") integrations(); }
+
+  // Event-driven automations (core/alfredo/triggers.py): folder, HTTP/TLS, Docker, and command watchers.
+  const TR_ACT = { alert: "Alert only", ask: "Ask Alfred (read-only)", both: "Alert + Ask Alfred" };
+  let trigOpen = false, trigFormOpen = false;
+  async function automations(msg = "") {
+    trigFormOpen = false;
+    const r = await api("/api/triggers").catch(() => null);
+    if (!r || !r.ok) return fail("Automations");
+    const v = await r.json();
+    trigOpen = true;
+    const cardHtml = (t) => {
+      const stPill = !t.enabled ? `<small class="pill engine">Off</small>`
+        : t.state === "triggered" ? `<small class="pill task-waiting">Triggered</small>`
+        : t.state === "error" ? `<small class="pill task-failed">Error</small>`
+        : `<small class="pill ok">Watching</small>`;
+      const target = t.kind === "folder" ? `${t.path} (${t.pattern || "*"})`
+        : t.kind === "http" ? `${t.url}${t.tls_days ? ` · TLS ≥ ${t.tls_days}d` : ""}`
+        : t.kind === "docker" ? (t.container ? `container: ${t.container}` : "all Docker containers")
+        : `${t.command} (on ${t.on})`;
+      return `<li class="row mcp-card">
+        <div class="mcp-head"><span class="what" dir="auto">${esc(t.name)} ${stPill} <small class="pill engine">${esc(t.kind)}</small></span>
+          <span class="how"><code dir="ltr">${esc(target)}</code> · ${esc(TR_ACT[t.action] || t.action)} · every ${t.interval}s · ${t.fired_today}/${t.max_per_day} today</span></div>
+        ${t.last_error ? `<p class="hint err" dir="auto">${esc(t.last_error)}</p>` : t.last_event ? `<p class="hint" dir="auto">Last: ${esc(t.last_event)}${t.last_fired ? ` (${esc(ago(t.last_fired))})` : ""}</p>` : ""}
+        <div class="mcp-acts">
+          <button class="link" type="button" data-trrun="${esc(t.id)}">Check now</button>
+          <button class="link" type="button" data-trtoggle="${esc(t.id)}" data-on="${t.enabled ? "0" : "1"}">${t.enabled ? "Pause" : "Resume"}</button>
+          <button class="link" type="button" data-tredit="${esc(t.id)}">Edit</button>
+          <button class="link danger" type="button" data-trdel="${esc(t.id)}">Remove</button>
+        </div></li>`;
+    };
+    open("Automations", `
+      <p class="hint">Watch folders, websites/TLS certificates, Docker containers, or checks at zero token cost. Alfred alerts you—or runs a safe read-only investigation—only when something happens.</p>
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      ${v.items.length ? `<ul class="rows">${v.items.map(cardHtml).join("")}</ul>`
+        : `<p class="empty">No automations yet. Add one below, or just ask Alfred: "watch https://... for downtime".</p>`}
+      <div class="panel-actions"><button class="btn solid" type="button" id="tr-add">Add automation</button></div>`);
+    body.querySelector("#tr-add").onclick = () => triggerForm(v, null);
+    body.querySelectorAll("[data-tredit]").forEach((b) => (b.onclick = () => {
+      const it = v.items.find((x) => x.id === b.dataset.tredit);
+      if (it) triggerForm(v, it);
+    }));
+    body.querySelectorAll("[data-trrun]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = "Checking…";
+      const r2 = await api(`/api/triggers/${encodeURIComponent(b.dataset.trrun)}/run`, { method: "POST" }).catch(() => null);
+      if (!r2 || !r2.ok) return automations(await detail(r2, "Check failed."));
+      const j = await r2.json();
+      automations(`Checked: ${j.summary}${j.fired ? " (fired)" : ""}`);
+    }));
+    body.querySelectorAll("[data-trtoggle]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      const r2 = await api(`/api/triggers/${encodeURIComponent(b.dataset.trtoggle)}/toggle`, { method: "POST", body: JSON.stringify({ enabled: b.dataset.on === "1" }) }).catch(() => null);
+      automations(r2?.ok ? (b.dataset.on === "1" ? "Resumed." : "Paused.") : await detail(r2, "Couldn't update it."));
+    }));
+    body.querySelectorAll("[data-trdel]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to remove"; return; }
+      b.disabled = true;
+      const r2 = await api(`/api/triggers/${encodeURIComponent(b.dataset.trdel)}/delete`, { method: "POST" }).catch(() => null);
+      automations(r2?.ok ? "Removed." : await detail(r2, "Couldn't remove it."));
+    }));
+  }
+
+  function triggerForm(view, t) {
+    trigOpen = false; trigFormOpen = true;
+    const isNew = !t;
+    const it = t || { name: "", kind: "http", action: "alert", interval: 60, cooldown: 300, max_per_day: 10,
+      path: "~/Downloads", pattern: "*", url: "", expect_status: 200, contains: "", tls_days: 14,
+      container: "", command: "", on: "fail", match: "", prompt: "", message: "" };
+    open(isNew ? "Add automation" : `Edit ${it.name}`, `
+      ${isNew && view.presets?.length ? `<div class="mcp-presets"><p class="hint">Quick templates:</p>
+        <div class="mcp-chips">${view.presets.map((p) => `<button type="button" class="chip" data-tpreset="${esc(p.id)}">${esc(p.name)}</button>`).join("")}</div></div>` : ""}
+      <form id="tr-form" class="mcp-form">
+        <label><span>Name</span><input id="tf-name" dir="auto" maxlength="80" placeholder="Watch API health" value="${esc(it.name)}" required></label>
+        <div class="mcp-two">
+          <label><span>Watch</span><select id="tf-kind">
+            <option value="folder" ${it.kind === "folder" ? "selected" : ""}>Folder (new files)</option>
+            <option value="http" ${it.kind === "http" ? "selected" : ""}>Website / API (HTTP & TLS)</option>
+            <option value="docker" ${it.kind === "docker" ? "selected" : ""}>Docker containers</option>
+            <option value="command" ${it.kind === "command" ? "selected" : ""}>Shell check command</option>
+          </select></label>
+          <label><span>When it fires</span><select id="tf-act">
+            <option value="alert" ${it.action === "alert" ? "selected" : ""}>Alert only (zero tokens)</option>
+            <option value="ask" ${it.action === "ask" ? "selected" : ""}>Ask Alfred (read-only)</option>
+            <option value="both" ${it.action === "both" ? "selected" : ""}>Alert + Ask Alfred</option>
+          </select></label>
+        </div>
+        <div id="tf-folder" class="mcp-two" hidden>
+          <label><span>Folder path</span><input id="tf-path" dir="ltr" placeholder="~/Downloads" value="${esc(it.path || "")}"></label>
+          <label><span>File pattern</span><input id="tf-pat" dir="ltr" placeholder="*.pdf" value="${esc(it.pattern || "*")}"></label>
+        </div>
+        <div id="tf-http" hidden>
+          <label><span>URL</span><input id="tf-url" dir="ltr" type="url" placeholder="https://example.com/healthz" value="${esc(it.url || "")}"></label>
+          <div class="mcp-two" style="margin-top:8px">
+            <label><span>Expected HTTP status</span><input id="tf-status" type="number" min="100" max="599" value="${it.expect_status ?? 200}"></label>
+            <label><span>Warn if TLS expires in (days)</span><input id="tf-tls" type="number" min="0" max="365" value="${it.tls_days ?? 0}"></label>
+          </div>
+          <label style="margin-top:8px"><span>Body must contain (optional)</span><input id="tf-contains" dir="ltr" placeholder="ok" value="${esc(it.contains || "")}"></label>
+        </div>
+        <div id="tf-docker" hidden>
+          <label><span>Container filter (blank = all)</span><input id="tf-cont" dir="ltr" placeholder="postgres" value="${esc(it.container || "")}"></label>
+        </div>
+        <div id="tf-command" hidden>
+          <label><span>Check command</span><input id="tf-cmd" dir="ltr" placeholder="df -h /" value="${esc(it.command || "")}"></label>
+          <div class="mcp-two" style="margin-top:8px">
+            <label><span>Trigger when</span><select id="tf-on">
+              <option value="fail" ${it.on === "fail" ? "selected" : ""}>Non-zero exit code</option>
+              <option value="output" ${it.on === "output" ? "selected" : ""}>Any output printed</option>
+              <option value="match" ${it.on === "match" ? "selected" : ""}>Output matches regex</option>
+            </select></label>
+            <label><span>Regex (for match)</span><input id="tf-match" dir="ltr" placeholder="ERROR|FATAL" value="${esc(it.match || "")}"></label>
+          </div>
+        </div>
+        <div class="mcp-two">
+          <label><span>Check every (seconds)</span><input id="tf-int" type="number" min="10" max="86400" value="${it.interval ?? 60}"></label>
+          <label><span>Cooldown (seconds)</span><input id="tf-cool" type="number" min="5" max="86400" value="${it.cooldown ?? 300}"></label>
+        </div>
+        <label id="tf-msg-wrap"><span>Alert message (optional; supports {event}, {file}, {url})</span>
+          <input id="tf-msg" dir="auto" maxlength="500" placeholder="{name}: {event}" value="${esc(it.message || "")}"></label>
+        <label id="tf-prompt-wrap"><span>Prompt for Alfred (supports {event}, {file}, {url}, {container}, {output})</span>
+          <textarea id="tf-prompt" dir="auto" rows="3" maxlength="2000" placeholder="Investigate {event} and summarize what needs attention.">${esc(it.prompt || "")}</textarea></label>
+        <p class="hint" id="tf-err" role="alert"></p>
+        <div class="panel-actions">
+          <button type="button" class="btn ghost" id="tf-back">Back</button>
+          <button type="submit" class="btn solid" id="tf-save">${isNew ? "Add" : "Save"}</button>
+        </div>
+      </form>`);
+    const sync = () => {
+      const k = $("tf-kind").value, a = $("tf-act").value;
+      for (const x of ["folder", "http", "docker", "command"]) $(`tf-${x}`).hidden = x !== k;
+      $("tf-msg-wrap").hidden = a === "ask";
+      $("tf-prompt-wrap").hidden = a === "alert";
+    };
+    sync();
+    $("tf-kind").onchange = $("tf-act").onchange = sync;
+    $("tf-back").onclick = () => automations();
+    body.querySelectorAll("[data-tpreset]").forEach((b) => (b.onclick = () => {
+      const p = view.presets.find((x) => x.id === b.dataset.tpreset); if (!p) return;
+      $("tf-name").value = p.name; $("tf-kind").value = p.kind; $("tf-act").value = p.action;
+      $("tf-int").value = p.interval ?? 60; $("tf-cool").value = p.cooldown ?? 300;
+      if (p.path !== undefined) $("tf-path").value = p.path;
+      if (p.pattern !== undefined) $("tf-pat").value = p.pattern;
+      if (p.url !== undefined) $("tf-url").value = p.url;
+      if (p.expect_status !== undefined) $("tf-status").value = p.expect_status;
+      if (p.tls_days !== undefined) $("tf-tls").value = p.tls_days;
+      if (p.container !== undefined) $("tf-cont").value = p.container;
+      if (p.command !== undefined) $("tf-cmd").value = p.command;
+      if (p.on !== undefined) $("tf-on").value = p.on;
+      $("tf-msg").value = p.message || ""; $("tf-prompt").value = p.prompt || "";
+      sync();
+    }));
+    $("tr-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const k = $("tf-kind").value;
+      const payload = {
+        name: $("tf-name").value.trim(), kind: k, action: $("tf-act").value,
+        interval: +$("tf-int").value || 60, cooldown: +$("tf-cool").value || 300,
+        message: $("tf-msg").value.trim(), prompt: $("tf-prompt").value.trim(),
+      };
+      if (k === "folder") { payload.path = $("tf-path").value.trim(); payload.pattern = $("tf-pat").value.trim() || "*"; }
+      if (k === "http") { payload.url = $("tf-url").value.trim(); payload.expect_status = +$("tf-status").value || 200; payload.tls_days = +$("tf-tls").value || 0; payload.contains = $("tf-contains").value.trim(); }
+      if (k === "docker") { payload.container = $("tf-cont").value.trim(); }
+      if (k === "command") { payload.command = $("tf-cmd").value.trim(); payload.on = $("tf-on").value; payload.match = $("tf-match").value.trim(); }
+      $("tf-save").disabled = true; $("tf-err").textContent = "";
+      const r2 = await api(isNew ? "/api/triggers" : `/api/triggers/${encodeURIComponent(t.id)}`, { method: isNew ? "POST" : "PUT", body: JSON.stringify(payload) }).catch(() => null);
+      if (!r2 || !r2.ok) { $("tf-save").disabled = false; $("tf-err").className = "hint err"; $("tf-err").textContent = await detail(r2, "Couldn't save that automation."); return; }
+      automations(isNew ? "Automation added." : "Saved.");
+    };
+  }
+  function onTriggers() { if (trigOpen && !trigFormOpen && !drawer.hidden && $("drawer-title").textContent === "Automations") automations(); }
+
+  // Calendar & Focus (core/alfredo/calendar_sync.py): ICS feeds, macOS Calendar.app, and Focus/DND timer.
+  let calOpen = false;
+  const evTime = (e) => {
+    const s = new Date(e.start * 1000), end = new Date(e.end * 1000);
+    const day = s.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    if (e.all_day) return `${day} · All day`;
+    const hm = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return `${day} · ${hm(s)}–${hm(end)}`;
+  };
+  async function calendar(msg = "", force = false) {
+    const r = await api(`/api/calendar${force ? "?force=1" : ""}`).catch(() => null);
+    if (!r || !r.ok) return fail("Calendar & Focus");
+    const v = await r.json();
+    calOpen = true;
+    const foc = v.focus || {};
+    const untilTxt = foc.until ? new Date(foc.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    open("Calendar & Focus", `
+      ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
+      <section class="mcp-card" style="padding-bottom:12px;border-bottom:1px solid var(--hair);margin-bottom:14px">
+        <div class="mcp-head">
+          <span class="what">Focus mode ${foc.active ? `<small class="pill task-waiting">On${untilTxt ? ` until ${esc(untilTxt)}` : ""}</small>` : `<small class="pill engine">Off</small>`}</span>
+          <span class="how">${foc.active ? esc(foc.reason || "Quiet time") : "Let Alfred know when you're in deep work or a meeting."}</span>
+        </div>
+        <div class="mcp-chips">
+          <button class="chip" type="button" data-focus="30">30 min</button>
+          <button class="chip" type="button" data-focus="60">1 hour</button>
+          <button class="chip" type="button" data-focus="120">2 hours</button>
+          ${foc.manual ? `<button class="chip" type="button" data-focus="0">End Focus</button>` : ""}
+        </div>
+      </section>
+      <h3>Upcoming (next 3 days) <button class="link" type="button" id="cal-refresh" style="margin-inline-start:8px;font-weight:400">Refresh</button></h3>
+      ${v.events.length ? `<ul class="rows">${v.events.map((e) => `<li class="row">
+        <span class="what" dir="auto">${esc(e.title)}</span>
+        <span class="how">${esc(evTime(e))}${e.location ? ` · ${esc(e.location)}` : ""}${e.source ? ` · ${esc(e.source)}` : ""}</span>
+      </li>`).join("")}</ul>` : `<p class="empty">No upcoming events. Add an .ics feed below${v.macos_available ? " or turn on macOS Calendar" : ""}.</p>`}
+      <h3>Calendars</h3>
+      ${v.macos_available ? `<label class="saver-row" style="margin-bottom:10px"><span><b>macOS Calendar app</b><small>Read events directly from Apple Calendar on this Mac.</small></span>
+        <input type="checkbox" id="cal-mac" ${v.use_macos ? "checked" : ""}></label>` : ""}
+      ${v.feeds.length ? `<ul class="rows">${v.feeds.map((f) => `<li class="row mcp-card">
+        <div class="mcp-head"><span class="what" dir="auto">${esc(f.name)}</span>
+          <span class="how" dir="ltr">${esc(f.url_masked)}</span></div>
+        ${f.error ? `<p class="hint err">${esc(f.error)}</p>` : ""}
+        <div class="mcp-acts"><button class="link danger" type="button" data-caldel="${esc(f.id)}">Remove</button></div>
+      </li>`).join("")}</ul>` : ""}
+      <form id="cal-add" class="mcp-form" style="margin-top:12px">
+        <label><span>Add private iCal (.ics) feed</span>
+          <input id="cal-name" dir="auto" maxlength="60" placeholder="Work (Google / iCloud / Nextcloud)" required></label>
+        <input id="cal-url" dir="ltr" type="url" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" required>
+        <p class="hint" id="cal-err" role="alert"></p>
+        <div class="panel-actions"><button class="btn solid" type="submit" id="cal-save">Add calendar</button></div>
+      </form>`);
+    body.querySelectorAll("[data-focus]").forEach((b) => (b.onclick = async () => {
+      const m = +b.dataset.focus;
+      await api("/api/calendar/focus", { method: "POST", body: JSON.stringify(m ? { minutes: m, reason: "Focus mode" } : { clear: true }) });
+      calendar(m ? `Focus on for ${m} minutes.` : "Focus turned off.");
+    }));
+    body.querySelector("#cal-refresh").onclick = () => calendar("Refreshed.", true);
+    body.querySelector("#cal-mac")?.addEventListener("change", async (e) => {
+      await api("/api/calendar/macos", { method: "POST", body: JSON.stringify({ enabled: e.target.checked }) });
+      calendar(e.target.checked ? "macOS Calendar enabled." : "macOS Calendar disabled.");
+    });
+    body.querySelectorAll("[data-caldel]").forEach((b) => (b.onclick = async () => {
+      await api(`/api/calendar/feeds/${encodeURIComponent(b.dataset.caldel)}/delete`, { method: "POST" });
+      calendar("Calendar removed.");
+    }));
+    body.querySelector("#cal-add").onsubmit = async (e) => {
+      e.preventDefault();
+      $("cal-save").disabled = true; $("cal-err").textContent = "";
+      const res = await api("/api/calendar/feeds", { method: "POST", body: JSON.stringify({ name: $("cal-name").value.trim(), url: $("cal-url").value.trim() }) }).catch(() => null);
+      if (!res || !res.ok) { $("cal-save").disabled = false; $("cal-err").className = "hint err"; $("cal-err").textContent = await detail(res, "Couldn't add that feed."); return; }
+      calendar("Calendar added.");
+    };
+  }
+  function onFocus() { if (calOpen && !drawer.hidden && $("drawer-title").textContent === "Calendar & Focus") calendar(); }
 
   // First run on a new computer: pick a brain, connect the phone, a short tour. Shown once (app.js decides when),
   // and again from the menu: Setup guide.
@@ -1037,6 +1524,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   const phoneLockRefresh = () => { if (phoneLockOpen && !drawer.hidden && $("drawer-title").textContent === "Lock screen and Always On") phoneLock(); };
 
-  return { phoneLockRefresh, activity, projects, memory, skills, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
-    agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; } };
+  return { phoneLockRefresh, activity, projects, memory, skills, integrations, onMcp, automations, onTriggers, calendar, onFocus, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
+    agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; mcpOpen = false; mcpFormOpen = false; trigOpen = false; trigFormOpen = false; calOpen = false; } };
 }

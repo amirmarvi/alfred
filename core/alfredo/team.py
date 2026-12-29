@@ -215,6 +215,7 @@ class Teams:
         self._turns: dict[tuple[str, str], int] = {}    # messages given to it that haven't been answered yet
         self._last: dict[tuple[str, str], dict] = {}    # the last words or error of its turn
         self._jobs: set[asyncio.Task] = set()
+        self.on_done = None                             # optional async callback(task_dict) when a team task finishes
         self._load()
 
     # ---------------------------------------------------------------- storage
@@ -602,6 +603,8 @@ class Teams:
             t["result"] = s["result"] if state == "done" else self._reports(t["steps"], 1500)
             await self._changed(t)
             await self._tell(t, "Finished", t["result"])
+            if self.on_done:
+                await self.on_done(t)
 
     async def _tell(self, t: dict, what: str, text: str = "") -> None:
         """A notification on phones that aren't looking (screens show the task itself)."""
@@ -626,14 +629,18 @@ class Teams:
 
     async def stop(self, tid: str, why: str = "Stopped") -> dict:
         t = self.get(tid)
+        finished = False
         if t["state"] == "wrapping":  # the work itself is done
             t["state"], t["result"] = "done", self._reports(t["steps"], 1500)
+            finished = True
         elif t["state"] == "stuck":
             t["state"] = "stopped"
         self._rest(t)  # before its steps end, so none of them starts another
         await asyncio.gather(*(self._halt(t, s, why) for s in [t["plan"], *t["steps"]] if s["state"] in RUNNING))
         await self._changed(t)
         await self._pump_all()  # its places are free for other tasks
+        if finished and self.on_done:
+            await self.on_done(t)
         return self.view(tid)
 
     async def stop_all(self, why: str) -> None:

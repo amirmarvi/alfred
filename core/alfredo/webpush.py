@@ -101,7 +101,8 @@ def payload_for(ev: dict) -> dict | None:
             return None
         return {"title": "Reminder", "body": (ev.get("text") or "")[:400], "tag": f"reminder-{ev.get('id')}"}
     if kind == "crew":
-        return {"title": ev.get("title") or "Crew", "body": (ev.get("text") or "")[:400], "tag": f"crew-{ev.get('item') or ev.get('alarm') or ev.get('key') or ev.get('ask') or ev.get('pid') or 'news'}"}
+        tag_id = ev.get("item") or ev.get("room") or ev.get("skill") or ev.get("alarm") or ev.get("key") or ev.get("ask") or ev.get("pid") or "news"
+        return {"title": ev.get("title") or "Crew", "body": (ev.get("text") or "")[:400], "tag": f"crew-{tag_id}"}
     return None
 
 
@@ -205,7 +206,7 @@ class Push:
         p = payload_for(ev)
         if not p:
             return 0
-        p["urgent"] = ev.get("type") in ("approval", "reminder")
+        p["urgent"] = ev.get("type") in ("approval", "reminder") or (ev.get("type") == "crew" and bool(ev.get("ring") or ev.get("kind") == "key"))
         return self.send(p, skip)
 
 

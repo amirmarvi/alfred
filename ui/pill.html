@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Alfred Quick Command</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    @font-face { font-family: "Unbounded"; src: url("fonts/unbounded-latin.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+    @font-face { font-family: "Vazirmatn"; src: url("fonts/vazirmatn-latin.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+    @font-face { font-family: "Vazirmatn"; src: url("fonts/vazirmatn-arabic.woff2") format("woff2"); font-weight: 400 700; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+FB50-FDFF, U+FE70-FEFF; }
+    :root {
+      --night: #111318; --fog: #0D0F14; --surface: rgba(24, 27, 35, .92); --hair: rgba(148, 163, 184, .18);
+      --ink: #F1F5F9; --mute: #8B95A8; --lens: #818CF8; --amber: #F59E0B; --amber-ink: #1C1302; --ok: #34D399; --bad: #F87171;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; background: transparent; color: var(--ink);
+      font: 15px/1.5 "Vazirmatn", system-ui, -apple-system, sans-serif; overflow: hidden; }
+    .shell {
+      height: 100%; display: flex; flex-direction: column; border-radius: 16px;
+      background: rgba(21, 24, 32, .96);
+      border: 1px solid #2E3446; box-shadow: 0 24px 70px rgba(0, 0, 0, .75);
+      overflow: hidden;
+    }
+    .bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--hair); }
+    .orb {
+      width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--lens);
+      box-shadow: 0 0 12px rgba(129, 140, 248, .75); transition: background .2s, box-shadow .2s, transform .2s;
+    }
+    .orb.listening { background: #A5B4FC; transform: scale(1.25); box-shadow: 0 0 18px var(--lens); }
+    .orb.thinking { animation: pulse 1.2s ease-in-out infinite; }
+    .orb.attention { background: var(--amber); box-shadow: 0 0 16px var(--amber); animation: pulse 1s ease-in-out infinite; }
+    .orb.offline { background: var(--bad); box-shadow: none; }
+    @keyframes pulse { 0%, 100% { transform: scale(.95); opacity: .75; } 50% { transform: scale(1.25); opacity: 1; } }
+    #q {
+      flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--ink);
+      font: 16px/1.4 "Vazirmatn", system-ui, sans-serif;
+    }
+    #q::placeholder { color: var(--mute); }
+    .ibtn {
+      width: 34px; height: 34px; border-radius: 10px; border: 1px solid transparent; background: transparent;
+      color: var(--mute); display: grid; place-items: center; cursor: pointer; flex: none;
+    }
+    .ibtn:hover, .ibtn:focus-visible { color: var(--ink); background: rgba(227, 245, 255, .08); border-color: var(--hair); outline: none; }
+    .ibtn.on { color: var(--lens); border-color: rgba(79, 216, 255, .45); background: rgba(79, 216, 255, .12); }
+    .ctx {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 6px 14px; font-size: 12px; color: var(--mute); border-bottom: 1px solid rgba(227, 245, 255, .07);
+      white-space: nowrap; overflow: hidden;
+    }
+    .ctx span { overflow: hidden; text-overflow: ellipsis; }
+    .ctx kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--hair); color: var(--ink); }
+    .body { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+    .status { font-size: 13px; color: var(--lens); margin: 0; }
+    .status.err { color: var(--bad); }
+    .steps { display: flex; flex-wrap: wrap; gap: 6px; }
+    .step { font-size: 12px; color: var(--mute); padding: 3px 8px; border-radius: 8px; background: rgba(227, 245, 255, .06); border: 1px solid var(--hair); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .reply { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.55; margin: 0; }
+    .reply code { font-family: ui-monospace, monospace; font-size: 13px; background: rgba(0, 0, 0, .3); padding: 1px 4px; border-radius: 4px; }
+    .appr { border: 1px solid var(--amber); border-radius: 12px; padding: 10px 12px; background: rgba(244, 196, 48, .08); display: grid; gap: 8px; }
+    .appr h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--amber); }
+    .appr pre { margin: 0; max-height: 160px; overflow: auto; font: 12.5px/1.45 ui-monospace, monospace; background: rgba(0, 0, 0, .32); padding: 8px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .diff-line { display: block; padding: 0 4px; border-radius: 3px; }
+    .diff-add { background: rgba(80, 220, 150, .16); color: #8ff0be; }
+    .diff-del { background: rgba(255, 110, 110, .16); color: #ff9c9c; }
+    .diff-hunk { color: var(--lens); opacity: .85; }
+    .diff-head { color: var(--mute); }
+    .acts { display: flex; gap: 8px; justify-content: flex-end; }
+    .btn { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--hair); background: var(--surface); color: var(--ink); font: 500 13px/1 "Vazirmatn", sans-serif; cursor: pointer; position: relative; overflow: hidden; }
+    .btn.amber { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); font-weight: 600; }
+    .btn.hold .fill { position: absolute; inset: 0; background: rgba(0, 0, 0, .2); transform: scaleX(0); transform-origin: left; transition: transform .2s linear; }
+    .btn.hold.holding .fill { transform: scaleX(1); }
+    .btn.hold span.lbl { position: relative; }
+    .hint-empty { color: var(--mute); font-size: 13.5px; margin: auto 0; text-align: center; }
+    .hint-empty b { color: var(--ink); font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <form class="bar" id="form" autocomplete="off">
+      <i class="orb" id="orb" aria-hidden="true"></i>
+      <input id="q" dir="auto" placeholder="Ask Alfred anything…" aria-label="Ask Alfred" autofocus>
+      <button type="button" class="ibtn" id="mic" title="Speak" aria-label="Speak">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+      </button>
+      <button type="button" class="ibtn" id="shot" title="Include screenshot (⌘Enter)" aria-label="Include screenshot">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>
+      </button>
+      <button type="button" class="ibtn" id="stop" title="Stop" aria-label="Stop" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+      <button type="button" class="ibtn" id="expand" title="Open full Alfred" aria-label="Open full Alfred">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+      </button>
+    </form>
+    <div class="ctx">
+      <span id="ctx-line">Connecting to Alfred…</span>
+      <span><kbd>↵</kbd> send · <kbd>⌘↵</kbd> with screen · <kbd>Esc</kbd> hide</span>
+    </div>
+    <div class="body" id="body">
+      <p class="hint-empty">Type or speak. Try <b>"look at my screen"</b>, <b>"check the cluster"</b>, or <b>"focus mode 1 hour"</b>.</p>
+    </div>
+  </div>
+  <script type="module" src="pill.js"></script>
+</body>
+</html>

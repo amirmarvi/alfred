@@ -61,6 +61,9 @@
 
     <li id="s6"><b>Open Alfred from the Home Screen and pair it.</b> On this computer, open Alfred's menu, <b>Pair a phone</b>, and type
       the 6-digit code into the iPhone. Then, in Alfred's menu on the iPhone, turn <b>Notifications</b> on.</li>
+
+    <li id="s7"><b>Optional — Quick Command &amp; Action Button.</b> Open <code id="pill-url"></code> to pin the compact Quick Command pill,
+      or bind your iPhone's Action Button / Siri Shortcuts to <code>POST /api/calendar/focus</code> (Focus mode) or <code>POST /api/desktop/screenshot</code>.</li>
   </ol>
   <p class="hint" style="margin-top:20px">Remove it any time: Settings → General → VPN &amp; Device Management → Alfred → Remove Profile.</p>
 </main>
@@ -78,6 +81,7 @@
     } catch {}
     document.getElementById("secure").href = secure();
     document.getElementById("secure-url").textContent = secure();
+    document.getElementById("pill-url").textContent = secure() + "pill.html";
   }
   async function check() {
     const st = document.getElementById("check-status");

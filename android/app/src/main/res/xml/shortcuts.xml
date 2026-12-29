@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="talk"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat"
+        android:shortcutShortLabel="@string/sc_talk"
+        android:shortcutLongLabel="@string/sc_talk">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.locnall.KimGiSa"
+            android:targetClass="app.alfredo.MainActivity">
+            <extra android:name="listen" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="capture"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat"
+        android:shortcutShortLabel="@string/sc_screen"
+        android:shortcutLongLabel="@string/sc_screen">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.locnall.KimGiSa"
+            android:targetClass="app.alfredo.MainActivity">
+            <extra android:name="quick_action" android:value="capture" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="focus"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat"
+        android:shortcutShortLabel="@string/sc_focus"
+        android:shortcutLongLabel="@string/sc_focus">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.locnall.KimGiSa"
+            android:targetClass="app.alfredo.MainActivity">
+            <extra android:name="quick_action" android:value="focus" />
+        </intent>
+    </shortcut>
+</shortcuts>

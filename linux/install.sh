@@ -15,6 +15,19 @@ if command -v gnome-extensions >/dev/null; then
   mkdir -p "$EXT" && cp -r "$ROOT/linux/gnome-extension/alfred@vayudev.ir/." "$EXT/"
   gnome-extensions enable alfred@vayudev.ir 2>/dev/null || true
 fi
+# Global Quick Command shortcut on GNOME (Super+Shift+A -> floating pill)
+if command -v gsettings >/dev/null; then
+  SLOT="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/alfred-quick/"
+  SCHEMA="org.gnome.settings-daemon.plugins.media-keys"
+  CUR="$(gsettings get "$SCHEMA" custom-keybindings 2>/dev/null || echo "[]")"
+  if [[ "$CUR" != *"$SLOT"* ]]; then
+    if [ "$CUR" = "@as []" ] || [ "$CUR" = "[]" ]; then NEW="['$SLOT']"; else NEW="${CUR%]}, '$SLOT']"; fi
+    gsettings set "$SCHEMA" custom-keybindings "$NEW" 2>/dev/null || true
+  fi
+  gsettings set "$SCHEMA.custom-keybinding:$SLOT" name "Alfred Quick Command" 2>/dev/null || true
+  gsettings set "$SCHEMA.custom-keybinding:$SLOT" command "$ROOT/linux/alfred-app --quick" 2>/dev/null || true
+  gsettings set "$SCHEMA.custom-keybinding:$SLOT" binding "<Super><Shift>a" 2>/dev/null || true
+fi
 systemctl --user daemon-reload
 systemctl --user enable --now alfredo.service
 /usr/bin/python3 -c 'import gi; gi.require_version("WebKit2", "4.1")' 2>/dev/null \

@@ -62,6 +62,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private static final int NOTIFY_REQUEST = 8;
     private static final String LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
     private boolean pageReady, listenOnLoad;
+    private String actionOnLoad;
     private long lastShake;
     private static final String HOST = "alfredo.local";
     private static final int MIC_REQUEST = 7;
@@ -126,6 +127,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             public void onPageFinished(WebView view, String url) {
                 pageReady = true;
                 if (listenOnLoad) { listenOnLoad = false; view.postDelayed(() -> js("window.__alfredo.listenNow()"), 700); }
+                if (actionOnLoad != null) {
+                    String act = actionOnLoad; actionOnLoad = null;
+                    view.postDelayed(() -> js("window.__alfredo.quickAction && window.__alfredo.quickAction(" + JSONObject.quote(act) + ")"), 700);
+                }
             }
 
             @Override
@@ -142,6 +147,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         });
         listenOnLoad = getIntent().getBooleanExtra("listen", false);
+        actionOnLoad = getIntent().getStringExtra("quick_action");
         AlfredoService.useComputer(this, getIntent().getStringExtra("computer")); // opened from a notification
         web.loadUrl("http://" + HOST + "/index.html");
         // Notifications, and on Android 17+ the local network: without it the app can't reach a computer
@@ -168,8 +174,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (AlfredoService.useComputer(this, intent.getStringExtra("computer"))) { // a notification from another computer
             pageReady = false;
             listenOnLoad = intent.getBooleanExtra("listen", false);
+            actionOnLoad = intent.getStringExtra("quick_action");
             web.reload();
             return;
+        }
+        String qa = intent.getStringExtra("quick_action");
+        if (qa != null && !qa.isEmpty()) {
+            if (pageReady) js("window.__alfredo.quickAction && window.__alfredo.quickAction(" + JSONObject.quote(qa) + ")");
+            else actionOnLoad = qa;
         }
         if (intent.getBooleanExtra("listen", false)) {
             if (pageReady) js("window.__alfredo.listenNow()"); else listenOnLoad = true;

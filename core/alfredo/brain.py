@@ -4,6 +4,7 @@ connected screen. Reading is free; changing anything waits for a person's go-ahe
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import mimetypes
 import os
@@ -41,11 +42,12 @@ from claude_agent_sdk import (
 from .accounts import Accounts, describe_limit, label
 from .antigravity import AntigravityEngine
 from .api_engine import ApiEngine, ApiError
-from . import brains, devops, documents, skills
+from . import brains, desktop, devops, documents, skills
 from .codex import CodexEngine, limit_info
 from .conversations import Conversations
 from .guard import assess
 from .records import Records
+from .undo import UndoStack
 
 PERSONA = """
 You are Alfred, {user}'s butler, living on their {machine} (host {host}). Think of the loyal
@@ -89,6 +91,12 @@ To give {user} a file (a PDF you made, an image, an export, a log), call the sen
 its absolute path. It appears in the app as a card they tap to save and open it on the phone. Do this
 whenever they ask for a file or you've made one for them; a path on this computer is no use on a phone.
 
+This computer's screen and desktop: you can look at what {user} is seeing with screen_capture (or get a quick
+snapshot of the active app, open windows and audio with desktop_context), read or write the clipboard with
+clipboard, list/open/focus/quit apps or open URLs with app_control, adjust volume/mute/brightness/notifications
+or lock/sleep with system_control, and render or screenshot web pages (including localhost dashboards) with
+browser_inspect. Prefer these clean tools over raw osascript/xdotool/PowerShell shell commands.
+
 Reminders ("remind me to ...", "every morning at 8 tell me ...", "wake me at ..."): use the reminder
 tools, never a daily rule. A reminder rings by itself at its time, with no Claude turn, on every linked
 computer and on the phone, with Done and Snooze. It's synced across all of {user}'s linked computers,
@@ -126,6 +134,14 @@ a report), not for a plain reminder. A button with "at" runs by itself every day
 ("days" optional, omit for every day). When {user} asks for a daily check or report at a fixed time, add or
 change a rule there with Edit or Write (no approval needed), then confirm the time and days in one line.
 Scheduled runs are read-only: they can look, write files only into {reports}, and send them with send_to_phone.
+
+Event-driven automations ("when a PDF lands in Downloads, summarize it", "watch https://... for downtime or
+expiring TLS", "alert me when a Docker container crashes"): use triggers_list, trigger_add and trigger_change
+(menu: Automations). They watch silently at zero token cost and only alert or run a read-only turn when
+something actually happens.
+
+Calendar, Focus & Undo: use calendar_today to check upcoming meetings and focus_mode to turn Focus/DND on or off.
+Every file you create or edit is snapshotted first; use undo_list and undo_last if {user} asks to undo a recent change.
 """
 
 # Added to the persona when Alfred runs on Codex: the notes above speak in Claude Code's tool names.
@@ -171,6 +187,20 @@ CREW_SEND = {"mcp__alfred__crew_say", "mcp__alfred__crew_add", "mcp__alfred__cre
 # Skills and the tools they use: reading a guide, kubectl get/top/logs, and a new file in Alfred's documents
 # folder (never overwriting). None changes anything, so none asks.
 SKILL_TOOLS = {"mcp__alfred__use_skill", "mcp__alfred__cluster_health", "mcp__alfred__find_logs", "mcp__alfred__make_document"}
+DESKTOP_TOOLS = {
+    "mcp__alfred__screen_capture",
+    "mcp__alfred__desktop_context",
+    "mcp__alfred__clipboard",
+    "mcp__alfred__app_control",
+    "mcp__alfred__system_control",
+    "mcp__alfred__browser_inspect",
+}
+TRIGGER_READ = "mcp__alfred__triggers_list"
+TRIGGER_TOOLS = {TRIGGER_READ, "mcp__alfred__trigger_add", "mcp__alfred__trigger_change"}
+CALENDAR_READ = "mcp__alfred__calendar_today"
+FOCUS_TOOL = "mcp__alfred__focus_mode"
+UNDO_READ = "mcp__alfred__undo_list"
+UNDO_TOOL = "mcp__alfred__undo_last"
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{12,32}$")
 
 # Tools that only look. Everything else asks.
@@ -178,19 +208,24 @@ READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "WebSearch", "WebFetch", "TodoW
 
 _SAFE_CMD = re.compile(
     r"""^(ls|pwd|cat|head|tail|wc|grep|rg|du|df|free|uptime|whoami|hostname|date|uname|ps|ss|lsblk|which|stat|file|tree|nproc|id
-        |ip\s+(a|addr|r|route|link)\b
+        |ip\s+(?:-(?:j|json|br|4|6|c|o|s)\s+)*(?:a|addr|address|r|route|link)(?:\s+(?:show|list|ls|get)\b|\s*$)
         |journalctl\b(?!.*--(vacuum|rotate|flush))
         |systemctl\s+(status|is-active|is-enabled|list-units|list-timers)\b
         |docker\s+(ps|images|logs|inspect|version|info|stats\s+--no-stream)\b
         |docker\s+compose\s+(ps|logs|config)\b
         |kubectl\s+(get|describe|logs|top|version|explain|api-resources|cluster-info|auth\s+can-i|config\s+(current-context|get-contexts))\b
         |helm\s+(list|ls|status|get|history)\b
-        |git\s+(status|log|diff|show|branch|remote|rev-parse|blame|describe|tag\s*$|stash\s+list)\b
-        |find\b(?!.*-(exec|execdir|delete|ok|fprint))
-        )""",
+        |git\s+(?:
+            (?:status|log|diff|show|rev-parse|blame|describe|stash\s+list)\b(?!.*(?:--output(?:=|\s)|\s-o\b))
+            |branch(?:\s+(?:-[arvl]+|--list|--all|--remotes|--verbose|--show-current|--merged|--no-merged|--contains(?:\s+\S+)?))*(?:\s*$)
+            |remote(?:\s+(?:-v|--verbose|show\b.*|get-url\b.*)|\s*$)
+            |tag(?:\s+(?:-l|--list)\b.*|\s*$)
+        )
+        |find\b(?!.*-(exec|execdir|delete|ok|fprint|fls))
+        )(?:\s|$)""",
     re.X,
 )
-_PIPE_OK = re.compile(r"^(grep|rg|head|tail|wc|sort|uniq|cut|column|jq|less|tr)\b")
+_PIPE_OK = re.compile(r"^(grep|rg|head|tail|wc|uniq|cut|column|jq|less|tr|sort\b(?!.*(?:\s-o\b|--output)))\b")
 
 
 def is_read_only_command(cmd: str) -> bool:
@@ -213,8 +248,24 @@ def is_read_only_command(cmd: str) -> bool:
     return True
 
 
-def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
+def _ext_tool_parts(name: str, mcp: Any = None) -> tuple[str, str, Any]:
+    """(server_label, tool_name, ToolMeta|None) if this is an external MCP Hub tool, else ('', '', None)."""
+    meta = mcp.meta(name) if mcp is not None else None
+    if meta is not None:
+        return meta.server_name, meta.tool_name, meta
+    key = name[len("mcp__alfred__"):] if name.startswith("mcp__alfred__") else name
+    if key.startswith("ext__") and "__" in key[5:]:
+        sid, _, tname = key[5:].partition("__")
+        return sid, tname, None
+    return "", "", None
+
+
+def describe_tool(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str, str]:
     """(verb, short summary) for the conversation's margin notes."""
+    srv, ext_tool, _ = _ext_tool_parts(name, mcp)
+    if srv:
+        brief = ", ".join(f"{k}={str(v)[:60]}" for k, v in (data or {}).items() if v not in (None, ""))[:260]
+        return f"Used {srv}", (f"{ext_tool} ({brief})" if brief else ext_tool)[:400]
     g = data.get
     table = {
         "Bash": ("Ran", g("command", "")),
@@ -254,12 +305,106 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "mcp__alfred__cluster_health": ("Checked the cluster", g("context", "") or g("namespace", "")),
         "mcp__alfred__find_logs": ("Searched the logs of", f"{g('namespace', '')}/{g('target', '')} {g('pattern', '')}".strip()),
         "mcp__alfred__make_document": (f"Made a {str(g('kind', 'pdf')).upper()}", g("title", "")),
+        "mcp__alfred__screen_capture": ("Looked at the screen", g("target", "screen")),
+        "mcp__alfred__desktop_context": ("Checked the active desktop", ""),
+        "mcp__alfred__clipboard": ("Read the clipboard" if g("action", "read") == "read" else "Copied to clipboard",
+                                   "" if g("action", "read") == "read" else str(g("text", ""))[:120]),
+        "mcp__alfred__app_control": ({"list": "Listed open apps", "open": "Opened", "focus": "Focused",
+                                      "quit": "Quit", "open_url": "Opened URL"}.get(str(g("action", "")), "Controlled app"),
+                                     g("target", "")),
+        "mcp__alfred__system_control": ({"status": "Checked system controls", "volume": "Set volume", "mute": "Changed mute",
+                                         "brightness": "Set brightness", "notify": "Sent notification",
+                                         "lock": "Locked the screen", "sleep": "Put computer to sleep"}.get(str(g("action", "")), "Changed system"),
+                                        str(g("level") if g("level") is not None else g("message") or g("title") or "")),
+        "mcp__alfred__browser_inspect": ("Inspected page", f"{g('url', '')} ({g('mode', 'text')})".strip()),
+        "mcp__alfred__triggers_list": ("Looked at automations", ""),
+        "mcp__alfred__trigger_add": ("Added automation", f"{g('name', '')} ({g('kind', '')})".strip()),
+        "mcp__alfred__trigger_change": ("Changed automation", g("id", "")),
+        "mcp__alfred__calendar_today": ("Checked the calendar", ""),
+        "mcp__alfred__focus_mode": ("Cleared Focus mode" if g("clear") else "Started Focus mode",
+                                    "" if g("clear") else f"{g('minutes', 60)} min {g('reason', '')}".strip()),
+        "mcp__alfred__undo_list": ("Looked at recent file changes", ""),
+        "mcp__alfred__undo_last": ("Reverted a file change", g("id", "latest")),
     }
     verb, summary = table.get(name, ("Used", name))
     return verb, str(summary)[:400]
 
 
-def approval_text(name: str, data: dict[str, Any]) -> tuple[str, str]:
+def approval_diff(name: str, data: dict[str, Any], home: Path | None = None) -> str:
+    """Compact unified diff for Write/Edit/MultiEdit approvals (capped at 4000 chars; never reads Alfred's config dir)."""
+    if name not in ("Write", "Edit", "MultiEdit"):
+        return ""
+    raw_path = str(data.get("file_path") or "").strip()
+    if not raw_path:
+        return ""
+    fname = Path(raw_path).name or raw_path
+    chunks: list[str] = []
+    if name == "Edit":
+        old_s = str(data.get("old_string") or "")
+        new_s = str(data.get("new_string") or "")
+        lines = list(difflib.unified_diff(
+            old_s.splitlines(keepends=True),
+            new_s.splitlines(keepends=True),
+            fromfile=f"a/{fname}",
+            tofile=f"b/{fname}",
+            n=2,
+        ))
+        if lines:
+            chunks.append("".join(lines))
+    elif name == "MultiEdit":
+        for idx, ed in enumerate(data.get("edits") or [], 1):
+            if not isinstance(ed, dict):
+                continue
+            old_s = str(ed.get("old_string") or "")
+            new_s = str(ed.get("new_string") or "")
+            lines = list(difflib.unified_diff(
+                old_s.splitlines(keepends=True),
+                new_s.splitlines(keepends=True),
+                fromfile=f"a/{fname} (#{idx})",
+                tofile=f"b/{fname} (#{idx})",
+                n=2,
+            ))
+            if lines:
+                chunks.append("".join(lines))
+    elif name == "Write":
+        new_s = str(data.get("content") or "")
+        old_s = ""
+        existed = False
+        try:
+            from .crewjobs import looks_secret
+            p = Path(os.path.expanduser(raw_path)).resolve()
+            safe = not looks_secret(p, p.parent)
+            if safe and home is not None:
+                try:
+                    safe = not p.is_relative_to(home.resolve())
+                except ValueError:
+                    safe = True
+            if safe and p.is_file() and p.stat().st_size <= 200_000:
+                old_s = p.read_text(encoding="utf-8", errors="replace")
+                existed = True
+        except OSError:
+            pass
+        lines = list(difflib.unified_diff(
+            old_s.splitlines(keepends=True) if existed else [],
+            new_s.splitlines(keepends=True),
+            fromfile=f"a/{fname}" if existed else "/dev/null",
+            tofile=f"b/{fname}",
+            n=2,
+        ))
+        if lines:
+            chunks.append("".join(lines))
+    out = "\n".join(chunks).strip()
+    if len(out) > 4000:
+        out = out[:3980] + "\n… (diff truncated)"
+    return out
+
+
+def approval_text(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str, str]:
+    srv, ext_tool, meta = _ext_tool_parts(name, mcp)
+    if srv:
+        tag = " (destructive)" if meta and meta.destructive else ""
+        detail = json.dumps(data or {}, indent=2, ensure_ascii=False)[:2000] if data else "(no arguments)"
+        return f"Use {srv}: {ext_tool}{tag}", detail
     if name == "Bash":
         title = data.get("description") or "Run a command on your computer"
         return title, data.get("command", "")
@@ -281,6 +426,30 @@ def approval_text(name: str, data: dict[str, Any]) -> tuple[str, str]:
         return f"Send this to {data.get('to', 'a teammate')}", "\n\n".join(str(data[k]) for k in ("text", "file") if data.get(k))[:2000]
     if name == "mcp__alfred__crew_add":
         return f"Ask {data.get('who') or 'the list'}: {data.get('title', '')}"[:200], "\n".join(f"{k}: {v}" for k, v in data.items() if v)[:2000]
+    if name == "mcp__alfred__clipboard":
+        if data.get("action") == "write":
+            return "Copy text to your clipboard", str(data.get("text", ""))[:1500]
+        return "Read your clipboard", "Reads the current clipboard text."
+    if name == "mcp__alfred__screen_capture":
+        return "Capture your screen", f"Target: {data.get('target', 'screen')}"
+    if name == "mcp__alfred__app_control":
+        act, tgt = str(data.get("action", "")), str(data.get("target", ""))
+        verb = {"open": "Open", "focus": "Focus", "quit": "Quit", "open_url": "Open URL"}.get(act, act or "Control")
+        return f"{verb} {tgt}".strip()[:160], f"action: {act}\ntarget: {tgt}"
+    if name == "mcp__alfred__system_control":
+        act = str(data.get("action", ""))
+        titles = {"volume": f"Set volume to {data.get('level')}%", "mute": "Mute audio" if data.get("on", True) else "Unmute audio",
+                  "brightness": f"Set brightness to {data.get('level')}%", "notify": f"Show notification: {data.get('title') or 'Alfred'}",
+                  "lock": "Lock this computer's screen", "sleep": "Put this computer to sleep"}
+        return titles.get(act, f"System control: {act}"), json.dumps(data, indent=2, ensure_ascii=False)[:1500]
+    if name == "mcp__alfred__browser_inspect":
+        return f"Inspect webpage ({data.get('mode', 'text')})", str(data.get("url", ""))
+    if name in ("mcp__alfred__trigger_add", "mcp__alfred__trigger_change"):
+        return f"Automation: {data.get('name') or data.get('id') or 'update'}", json.dumps(data, indent=2, ensure_ascii=False)[:1500]
+    if name == "mcp__alfred__undo_last":
+        return "Undo file change", f"Revert snapshot: {data.get('id') or 'most recent change'}"
+    if name == "mcp__alfred__focus_mode":
+        return "Change Focus mode", json.dumps(data, indent=2, ensure_ascii=False)[:500]
     return f"Use {name}", json.dumps(data, indent=2, ensure_ascii=False)[:2000]
 
 
@@ -308,6 +477,8 @@ class Butler:
         self.reminders = None  # reminders.Reminders, set by the server
         self.task = task      # set when this Butler is doing a task another computer's Alfred handed over
         self.joint = bool(task and task.get("crew"))  # working with a teammate's Alfred (crewjobs.py): its own rules, tools and gate
+        self.mcp = None       # mcp_hub.McpHub, set by the server (never for joint crew jobs)
+        self._tools_dirty = False
         self._tools = self._make_tools()
         self._mem_seen = 0.0
         self.state_file = state_file or home / "state.json"
@@ -316,6 +487,9 @@ class Butler:
         self.agents = None    # agents.Agents, set by the server (the main Butler only)
         self.teams = None     # team.Teams, likewise
         self.crew = None      # crew.Crew, likewise
+        self.triggers = None  # triggers.Triggers, set by the server (the main Butler only)
+        self.calendar = None  # calendar_sync.CalendarHub, set by the server
+        self.undo = None if self.joint else UndoStack(home)  # pre-edit snapshot stack for one-tap Undo
         self.heard_others = False  # this turn has read a teammate's words: every change asks, whatever the access setting
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
@@ -388,7 +562,7 @@ class Butler:
                               machine={"darwin": "Mac", "win32": "Windows PC"}.get(sys.platform, "Linux PC"), workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
                               uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports,
-                              tz=self.reminders.tz if self.reminders else "local time") + skills.index(self.home)
+                              tz=self.reminders.tz if self.reminders else "local time") + skills.index(self.home) + (self.mcp.index() if self.mcp else "")
 
     async def alert(self, level: str, text: str, kind: str = "watch") -> None:
         """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
@@ -479,9 +653,7 @@ class Butler:
         await self._connect()
         self._worker = asyncio.create_task(self._run())
 
-    async def stop(self) -> None:
-        if self._worker:
-            self._worker.cancel()
+    async def _disconnect_engine(self) -> None:
         if self.client:
             await self.client.disconnect()
             self.client = None
@@ -494,6 +666,34 @@ class Butler:
         if self.agy:
             await self.agy.close()
             self.agy = None
+
+    async def stop(self) -> None:
+        if self._worker:
+            self._worker.cancel()
+        await self._disconnect_engine()
+
+    async def reload_tools(self) -> None:
+        """Rebuild Alfred's tool list (including external MCP Hub tools) and refresh the active brain."""
+        self._tools = self._make_tools()
+        if self.api:
+            self.api.tools = {t.name: t for t in self.tool_list}
+            from .api_engine import API_NOTE
+            self.api.instructions = self._persona() + API_NOTE.format(model=self.api.label)
+        if self.agy and self.agy.bridge:
+            self.agy.bridge.tools = {t.name: t for t in self.tool_list}
+        if self.codex:
+            self.codex.tools = {t.name: t for t in self.tool_list}
+        if self.busy:
+            self._tools_dirty = True
+            return
+        self._tools_dirty = False
+        if self.engine == "codex" and self.codex:
+            # Codex registers dynamicTools on thread/start: start a fresh thread carrying the recent talk.
+            self.handoff = self._recent() or self.handoff
+            self.codex_threads.pop(self.accounts.active(), None)
+        if self.client or self.codex or self.agy:
+            await self._disconnect_engine()
+            await self._connect()
 
     def _put_away(self) -> None:
         """Keep the current conversation with the past ones (the brains' own memory of it included), then forget it here."""
@@ -701,6 +901,11 @@ class Butler:
             prompt = text
             if rule and rule.get("kind") == "task":
                 prompt = text  # the note already says what happened and what to do
+            elif rule and rule.get("kind") == "trigger":
+                self.reports.mkdir(mode=0o700, exist_ok=True)
+                prompt = (f"(Automation \"{rule['name']}\" fired at {rule['at']}. Nobody is watching, so this "
+                          f"run is read-only: look and report; write files only into {self.reports} and send them "
+                          f"with send_to_phone. Keep the reply concise.)\n\n{text}")
             elif rule:
                 self.reports.mkdir(mode=0o700, exist_ok=True)
                 prompt = (f"(Daily rule \"{rule['name']}\", running by itself at {rule['at']}. Nobody is watching, so this "
@@ -750,6 +955,8 @@ class Butler:
                 self.busy, self.rule, self.progress = False, None, None
                 await self._emit({"type": "turn_end", "text": final, "cid": cid, **({"rule": rule["name"]} if rule else {})}, keep=False)
                 self._save()
+            if self._tools_dirty and self.queue.empty():
+                await self.reload_tools()
             if self.client and self.media_bytes >= MEDIA_COMPACT_BYTES and self.queue.empty():
                 await self.compact()
 
@@ -809,7 +1016,7 @@ class Butler:
                     await self._emit({"type": "text", "text": block.text})
                     last = block.text
                 elif isinstance(block, ToolUseBlock):
-                    verb, summary = describe_tool(block.name, block.input)
+                    verb, summary = describe_tool(block.name, block.input, self.mcp)
                     await self._emit({"type": "tool", "id": block.id, "verb": verb, "summary": summary})
                     await self._progress("running", f"{verb}: {summary}"[:140])
             return last
@@ -1165,9 +1372,9 @@ class Butler:
                 more += f"; Alfred is {'asking the person: ' + w['q'][:300] if w['state'] == 'asking' else 'on it'}"
             return f"- [{i['id']}] {i['kind']} \"{i['title']}\" for {who}, from {i['names'].get(i['by'], '')}: {i['state']}{when}{more}"
 
-        @tool("crew_list", "The person's crew: teammates (online or not), tasks and reminders between them, shared lists. With "
-              "`person`, the latest messages with that teammate. With `id`, one task in full.",
-              {"type": "object", "properties": {"person": {"type": "string"}, "id": {"type": "string"}}})
+        @tool("crew_list", "The person's crew: teammates (online or not), channels & war rooms, tasks and reminders between them, shared lists and runbooks. With "
+              "`person`, the latest messages with that teammate. With `room`, the latest messages in that channel/war room. With `id`, one task in full.",
+              {"type": "object", "properties": {"person": {"type": "string"}, "room": {"type": "string"}, "id": {"type": "string"}}})
         async def crew_list(args: dict) -> dict:
             if (r := no_crew()):
                 return r
@@ -1180,6 +1387,12 @@ class Butler:
                     return ok(head + crew_line(i) + f"\nNotes: {i['notes'] or '-'}\nChecklist: "
                               + ("; ".join(f"[{'x' if k['done'] else ' '}] {k['text']} ({k['id']})" for k in i["checklist"]) or "-")
                               + "\nComments:\n" + ("\n".join(f"{i['names'].get(k['by'], 'Someone')}: {k['text']}" for k in i["comments"]) or "-"))
+                if args.get("room"):
+                    rid = c.find_room(str(args["room"]))
+                    if not rid:
+                        return bad("No such channel or war room.")
+                    return ok(head + ("\n".join(f"{time.strftime('%a %H:%M', time.localtime(m['at']))} {m.get('name') or c.person(m['by'])}: {m['text']}"
+                                                for m in c.room_messages(rid)[-30:]) or "No messages in that room yet."))
                 if args.get("person"):
                     pid = c.find(args["person"])
                     return ok(head + ("\n".join(f"{time.strftime('%a %H:%M', time.localtime(m['at']))} {c.person(m['by'])}: "
@@ -1194,17 +1407,25 @@ class Butler:
             return ok(head + f"Now: {time.strftime('%A %Y-%m-%d %H:%M')}\nTeammates:\n"
                       + ("\n".join(f"- {p['name']}: {'online' if p['online'] else 'offline'}, {p['unread']} unread{here[p['state']]}"
                                    for p in v["people"] if p["state"] in here) or "- nobody yet (menu: Crew, Invite)")
-                      + "\nShared lists: " + (", ".join(f"{x['name']} ({x['id']})" for x in v["lists"]) or "none") + "\nTasks:\n"
+                      + "\nChannels & War Rooms: " + (", ".join(f"{r['name']} ({r['kind']}, {r['unread']} unread)" for r in v["rooms"]) or "none")
+                      + "\nShared lists: " + (", ".join(f"{x['name']} ({x['id']})" for x in v["lists"]) or "none")
+                      + "\nShared runbooks: " + (", ".join(f"{s['name']} ({'installed' if s['accepted'] else 'pending'})" for s in v["skills"]) or "none")
+                      + "\nTasks:\n"
                       + ("\n".join(crew_line(i) for i in v["items"] if i["state"] not in ("done", "cancelled")) or "- none open"))
 
-        @tool("crew_say", "Send a teammate a message, a file from this computer (up to 15 MB), or both.",
-              {"type": "object", "properties": {"to": {"type": "string", "description": "The teammate's name"}, "text": {"type": "string"},
-                                                "file": {"type": "string", "description": "Absolute path of a file to send"}}, "required": ["to"]})
+        @tool("crew_say", "Send a teammate or a crew channel/war room (#name) a message, or a file (up to 15 MB) to a teammate.",
+              {"type": "object", "properties": {"to": {"type": "string", "description": "Teammate's name, or channel name like #ops"}, "text": {"type": "string"},
+                                                "file": {"type": "string", "description": "Absolute path of a file to send (1-on-1 only)"}}, "required": ["to"]})
         async def crew_say(args: dict) -> dict:
             if (r := no_crew()):
                 return r
             try:
-                pid = butler.crew.find(args.get("to", ""))
+                target = str(args.get("to") or "").strip()
+                rid = butler.crew.find_room(target) if (target.startswith("#") or target.startswith("rm_")) else None
+                if rid:
+                    await butler.crew.room_say(rid, args.get("text", ""), by_alfred=True)
+                    return ok(f"Posted to {butler.crew.rooms[rid]['name']}.")
+                pid = butler.crew.find(target)
                 if args.get("file"):
                     p = Path(os.path.expanduser(str(args["file"]))).resolve()
                     if not p.is_file() or p.is_relative_to(butler.home.resolve()):
@@ -1272,26 +1493,32 @@ class Butler:
             return ok("Deleted." if i.get("gone") else "Changed. " + crew_line(i))
 
         @tool("crew_job", "A teammate's task done by Alfred himself, together with the teammate's Alfred. `start` a task they gave the "
-              "person (with `folder`, the name of the one project he may read, if it needs one), `say` the person's answer to what he "
-              "asked, or `stop` it.",
-              {"type": "object", "properties": {"id": {"type": "string"}, "do": {"type": "string", "enum": ["start", "say", "stop"]},
-                                                "folder": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "do"]})
+              "person (optional `folder` or `folders`, optional `caps` lease: edit/readonly_cmd/tests, optional `review`: true to review "
+              "the deliverable before sending), `say` the person's answer or revision note, `approve` a deliverable waiting in review, or `stop` it.",
+              {"type": "object", "properties": {"id": {"type": "string"}, "do": {"type": "string", "enum": ["start", "say", "approve", "stop"]},
+                                                "folder": {"type": "string"}, "folders": {"type": "array", "items": {"type": "string"}},
+                                                "caps": {"type": "array", "items": {"type": "string", "enum": ["edit", "readonly_cmd", "tests"]}},
+                                                "review": {"type": "boolean"}, "text": {"type": "string"}}, "required": ["id", "do"]})
         async def crew_job(args: dict) -> dict:
             if (r := no_crew()):
                 return r
             jobs, iid, what = butler.crew.jobs, str(args.get("id", "")), args.get("do")
             try:
                 if what == "start":
-                    await jobs.start(iid, str(args.get("folder") or ""), str(args.get("text") or ""))
+                    await jobs.start(iid, str(args.get("folder") or ""), str(args.get("text") or ""),
+                                     folders=args.get("folders"), caps=args.get("caps"), review=bool(args.get("review")))
                 elif what == "say":
                     await jobs.say(iid, args.get("text"))
+                elif what == "approve":
+                    await jobs.approve(iid, args.get("text"))
                 else:
                     await jobs.stop(iid)
             except KeyError:
                 return bad("No such task, or Alfred isn't on it.")
             except (ValueError, PermissionError) as e:
                 return bad(str(e))
-            return ok({"start": "He's on it, in a conversation of its own.", "say": "Passed on."}.get(what, "Stopped."))
+            return ok({"start": "He's on it, in a conversation of its own.", "say": "Passed on.",
+                       "approve": "Approved and sent to your teammate."}.get(what, "Stopped."))
 
         @tool("crew_brief", "How the crew is doing: what's finished, late, blocked or waiting, answers to questions asked of the crew, missions, alarms.",
               {"type": "object", "properties": {}})
@@ -1317,9 +1544,13 @@ class Butler:
         @tool("crew_together", "Something with the whole crew. do=ask: put a question (`text`) to the teammates' Alfreds (or only `people`); answers come later, see crew_brief. "
               "do=reply: answer a teammate's question (`id`, `text`). do=handoff: give the person's open tasks (`items` ids, or none for all) to one of `people`, with `states`: per "
               "item id, two sentences on where it stands. do=mission: plan one big goal (`text`) split between `people` (`note`: who's good at what); the person checks the plan in "
-              "the app and starts it. do=status: how a task given to the person is going (`id`, `how` fine/late/blocked, `text`).",
-              {"type": "object", "properties": {"do": {"type": "string", "enum": ["ask", "reply", "handoff", "mission", "status"]}, "text": {"type": "string"}, "note": {"type": "string"},
-                                                "id": {"type": "string"}, "how": {"type": "string", "enum": ["fine", "late", "blocked"]},
+              "the app and starts it. do=room: open a group channel or war room (`text` = channel name, `people`, `note` = optional opening message, `how` = 'warroom' for an incident room). "
+              "do=team_task: run a Crew task (`id`) assigned to the person as a local multi-model Team Task (`text` = optional project folder). "
+              "do=standup: preview or post a daily standup (`text` = optional #channel name to post to, `note` = optional custom text). "
+              "do=presence: set your crew status (`how` = available/focus/meeting/away/dnd, `text` = optional status note). "
+              "do=status: how a task given to the person is going (`id`, `how` fine/late/blocked, `text`).",
+              {"type": "object", "properties": {"do": {"type": "string", "enum": ["ask", "reply", "handoff", "mission", "room", "team_task", "standup", "presence", "status"]}, "text": {"type": "string"}, "note": {"type": "string"},
+                                                "id": {"type": "string"}, "how": {"type": "string", "enum": ["fine", "late", "blocked", "channel", "warroom", "available", "focus", "meeting", "away", "dnd"]},
                                                 "people": {"type": "array", "items": {"type": "string"}, "description": "Teammates' names"},
                                                 "items": {"type": "array", "items": {"type": "string"}}, "states": {"type": "object"}}, "required": ["do"]})
         async def crew_together(args: dict) -> dict:
@@ -1340,6 +1571,25 @@ class Butler:
                 if what == "mission":
                     await k.mission(text, people or k.mates(), str(args.get("note") or ""))
                     return ok("Planning it. The plan shows under Crew, Missions, in a minute or so; it starts when the person starts it.")
+                if what == "room":
+                    kind = "warroom" if str(args.get("how") or "") == "warroom" else "channel"
+                    rm = await butler.crew.make_room(text or "War Room", people or [p["pid"] for p in butler.crew.view()["people"] if p["state"] == "friend"],
+                                                     kind=kind)
+                    if args.get("note"):
+                        await butler.crew.room_say(rm["id"], str(args["note"]), by_alfred=True)
+                    return ok(f"Opened {rm['name']} with {len(rm['members']) - 1} teammate(s).")
+                if what == "team_task":
+                    got = await k.delegate_to_team(str(args.get("id") or ""), project=text, auto_done=False)
+                    return ok(f"Started local multi-model Team Task {got['tid']} for Crew item {got['item']}. Check it under Team tasks.")
+                if what == "standup":
+                    rid = butler.crew.find_room(text) if text else k.set.get("standup_room")
+                    if rid:
+                        got = await k.post_standup(rid, str(args.get("note") or ""))
+                        return ok(f"Posted standup to {butler.crew.rooms[rid]['name']}:\n{got['text']}")
+                    return ok(k.compose_standup())
+                if what == "presence":
+                    pr = await butler.crew.set_presence(str(args.get("how") or "available"), text)
+                    return ok(f"Crew status set to {pr['mode']}" + (f" ({pr['note']})" if pr.get("note") else "") + ".")
                 if len(people) != 1:
                     return bad("Hand over to exactly one person.")
                 mine = [i["id"] for i in butler.crew.view()["items"] if i["mine"] and i["state"] in ("open", "doing") and i["by"] != people[0]]
@@ -1350,9 +1600,232 @@ class Butler:
             except (ValueError, PermissionError) as e:
                 return bad(str(e))
 
+        @tool("screen_capture", "Capture this computer's current screen (or active window) as an image so you can see what's on screen, "
+              "plus the frontmost app and window title. Saved under captures/ (you can also send the saved path with send_to_phone).",
+              {"type": "object", "properties": {
+                  "target": {"type": "string", "enum": ["screen", "window"], "description": "Default 'screen'"},
+                  "display": {"type": "integer", "description": "Display number (1 = main display)"}}})
+        async def screen_capture(args: dict) -> dict:
+            try:
+                got = await desktop.capture_screen(butler.home, str(args.get("target") or "screen"), int(args.get("display") or 1))
+            except (ValueError, RuntimeError, OSError) as e:
+                return bad(f"Couldn't capture the screen: {e}")
+            win_info = f"Frontmost: {got['app']}" + (f" — {got['title']}" if got["title"] else "") if got["app"] else "Frontmost window: (unknown)"
+            meta = f"Captured screen to {got['path']} ({got['size']} bytes). {win_info}"
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": meta}]
+            if got["b64"]:
+                blocks.append({"type": "image", "data": got["b64"], "mimeType": got["mime"]})
+            return {"content": blocks}
+
+        @tool("desktop_context", "Fast snapshot of what's on this computer right now: frontmost app and window title, open apps, clipboard size, audio and battery.",
+              {"type": "object", "properties": {}})
+        async def desktop_context(args: dict) -> dict:
+            try:
+                return ok(await desktop.context_snapshot())
+            except Exception as e:
+                return bad(f"Couldn't read desktop context: {e}")
+
+        @tool("clipboard", "Read text from or write text to this computer's clipboard.",
+              {"type": "object", "properties": {
+                  "action": {"type": "string", "enum": ["read", "write"]},
+                  "text": {"type": "string", "description": "Text to copy (for action='write')"}},
+               "required": ["action"]})
+        async def clipboard_tool(args: dict) -> dict:
+            act = str(args.get("action") or "read").strip().lower()
+            try:
+                if act == "read":
+                    txt = await desktop.clipboard_read()
+                    return ok(txt if txt else "(clipboard is empty)")
+                if act == "write":
+                    return ok(await desktop.clipboard_write(str(args.get("text") or "")))
+                return bad("action must be 'read' or 'write'.")
+            except (ValueError, RuntimeError, OSError) as e:
+                return bad(str(e))
+
+        @tool("app_control", "List running apps, open/focus/quit an application, or open an http(s) URL in the default browser.",
+              {"type": "object", "properties": {
+                  "action": {"type": "string", "enum": ["list", "open", "focus", "quit", "open_url"]},
+                  "target": {"type": "string", "description": "App name (e.g. 'Safari', 'Visual Studio Code') or http(s) URL for open_url"}},
+               "required": ["action"]})
+        async def app_control(args: dict) -> dict:
+            try:
+                return ok(await desktop.app_action(str(args.get("action") or ""), str(args.get("target") or "")))
+            except (ValueError, RuntimeError, OSError) as e:
+                return bad(str(e))
+
+        @tool("system_control", "Check or control this computer's audio volume/mute, brightness, desktop notifications, screen lock, or sleep.",
+              {"type": "object", "properties": {
+                  "action": {"type": "string", "enum": ["status", "volume", "mute", "brightness", "notify", "lock", "sleep"]},
+                  "level": {"type": "integer", "description": "0-100 for volume or brightness"},
+                  "on": {"type": "boolean", "description": "true to mute, false to unmute"},
+                  "title": {"type": "string", "description": "Notification title"},
+                  "message": {"type": "string", "description": "Notification body"}},
+               "required": ["action"]})
+        async def system_control(args: dict) -> dict:
+            try:
+                lvl = int(args["level"]) if args.get("level") is not None else None
+                on = bool(args["on"]) if args.get("on") is not None else None
+                return ok(await desktop.system_action(str(args.get("action") or ""), lvl, on,
+                                                      str(args.get("title") or ""), str(args.get("message") or "")))
+            except (ValueError, TypeError, RuntimeError, OSError) as e:
+                return bad(str(e))
+
+        @tool("browser_inspect", "Inspect a web page (including localhost/LAN dashboards) with headless Chrome/Chromium: extract rendered text, links, or take a full-page screenshot.",
+              {"type": "object", "properties": {
+                  "url": {"type": "string", "description": "http:// or https:// URL"},
+                  "mode": {"type": "string", "enum": ["text", "links", "screenshot"], "description": "Default 'text'"},
+                  "wait_ms": {"type": "integer", "description": "Render wait in milliseconds (default 1500, max 15000)"}},
+               "required": ["url"]})
+        async def browser_inspect(args: dict) -> dict:
+            try:
+                got = await desktop.browser_inspect(butler.home, str(args.get("url") or ""),
+                                                    str(args.get("mode") or "text"), int(args.get("wait_ms") or 1500))
+            except (ValueError, RuntimeError, OSError) as e:
+                return bad(f"Couldn't inspect page: {e}")
+            if got["kind"] == "screenshot":
+                blocks: list[dict[str, Any]] = [{"type": "text", "text": f"Rendered screenshot of {got['url']} saved to {got['path']} ({got['size']} bytes)."}]
+                if got["b64"]:
+                    blocks.append({"type": "image", "data": got["b64"], "mimeType": got["mime"]})
+                return {"content": blocks}
+            return ok(got["text"])
+
+        def no_triggers() -> dict | None:
+            if not butler.triggers:
+                return bad("Automations aren't available here.")
+            return None
+
+        @tool("triggers_list", "List all event-driven automations (folder, http, docker, command) with their state, last event and daily runs.",
+              {"type": "object", "properties": {}})
+        async def triggers_list(args: dict) -> dict:
+            if (r := no_triggers()):
+                return r
+            rows = []
+            for t in butler.triggers.public()["items"]:
+                target = t.get("path") or t.get("url") or t.get("container") or t.get("command") or "all containers"
+                rows.append(f"{t['id']}: \"{t['name']}\" [{t['kind']} · {'on' if t['enabled'] else 'off'} · {t['state']}] "
+                            f"{target} -> {t['action']} (every {t['interval']}s, {t['fired_today']}/{t['max_per_day']} today)"
+                            + (f" last: {t['last_event']}" if t.get("last_event") else ""))
+            return ok("\n".join(rows) or "No automations set up yet.")
+
+        @tool("trigger_add", "Create an event-driven automation. kind: 'folder' (path, pattern), 'http' (url, expect_status, contains, tls_days), "
+              "'docker' (container filter or empty for all), or 'command' (command, on='fail'|'output'|'match', match). "
+              "action: 'alert' (zero tokens), 'ask' (read-only Alfred turn with prompt), or 'both'. "
+              "Placeholders in prompt/message: {event}, {name}, {file}, {url}, {container}, {output}.",
+              {"type": "object", "properties": {
+                  "name": {"type": "string"},
+                  "kind": {"type": "string", "enum": ["folder", "http", "docker", "command"]},
+                  "action": {"type": "string", "enum": ["alert", "ask", "both"]},
+                  "path": {"type": "string"}, "pattern": {"type": "string"},
+                  "url": {"type": "string"}, "expect_status": {"type": "integer"}, "contains": {"type": "string"}, "tls_days": {"type": "integer"},
+                  "container": {"type": "string"},
+                  "command": {"type": "string"}, "on": {"type": "string", "enum": ["fail", "output", "match"]}, "match": {"type": "string"},
+                  "interval": {"type": "integer"}, "cooldown": {"type": "integer"}, "max_per_day": {"type": "integer"},
+                  "prompt": {"type": "string"}, "message": {"type": "string"}},
+               "required": ["name", "kind"]})
+        async def trigger_add(args: dict) -> dict:
+            if (r := no_triggers()):
+                return r
+            try:
+                t = await butler.triggers.add(dict(args))
+            except (ValueError, TypeError) as e:
+                return bad(f"Not created: {e}")
+            return ok(f"Created automation {t['id']} (\"{t['name']}\", {t['kind']} -> {t['action']}, every {t['interval']}s).")
+
+        @tool("trigger_change", "Enable, disable, update, test now (run_now=true), or delete (delete=true) an automation by id.",
+              {"type": "object", "properties": {
+                  "id": {"type": "string"}, "enabled": {"type": "boolean"}, "delete": {"type": "boolean"},
+                  "run_now": {"type": "boolean"}, "name": {"type": "string"}, "interval": {"type": "integer"},
+                  "cooldown": {"type": "integer"}, "action": {"type": "string", "enum": ["alert", "ask", "both"]},
+                  "prompt": {"type": "string"}, "message": {"type": "string"}, "command": {"type": "string"}},
+               "required": ["id"]})
+        async def trigger_change(args: dict) -> dict:
+            if (r := no_triggers()):
+                return r
+            tid = str(args.get("id") or "")
+            try:
+                if args.get("delete"):
+                    await butler.triggers.delete(tid)
+                    return ok("Deleted automation.")
+                if args.get("run_now"):
+                    res = await butler.triggers.check_one(tid, force=True)
+                    return ok(f"Checked: {res['summary']}" + (" (fired)" if res["fired"] else ""))
+                fields = {k: v for k, v in args.items() if k not in ("id", "delete", "run_now")}
+                if list(fields.keys()) == ["enabled"]:
+                    t = await butler.triggers.toggle(tid, bool(fields["enabled"]))
+                else:
+                    t = await butler.triggers.update(tid, fields)
+                return ok(f"Updated {t['id']} (\"{t['name']}\", {'on' if t['enabled'] else 'off'}).")
+            except KeyError:
+                return bad(f"No automation {tid}. Call triggers_list to find its id.")
+            except (ValueError, TypeError) as e:
+                return bad(f"Not changed: {e}")
+
+        @tool("calendar_today", "List upcoming calendar events (default today; pass days=1..7) and current Focus/meeting state.",
+              {"type": "object", "properties": {"days": {"type": "integer", "description": "How many days ahead (1-7, default 1)"}}})
+        async def calendar_today(args: dict) -> dict:
+            if not butler.calendar:
+                return bad("Calendar isn't available here.")
+            days = max(1, min(int(args.get("days") or 1), 7))
+            evs = await butler.calendar.upcoming(days=days)
+            foc = butler.calendar.focus_state()
+            head = (f"Focus: ON ({foc['reason']}, until {time.strftime('%H:%M', time.localtime(foc['until']))})\n"
+                    if foc["active"] and foc.get("until") else "Focus: off\n")
+            if not evs:
+                return ok(head + f"No calendar events in the next {days} day(s).")
+            lines = []
+            for e in evs[:30]:
+                when = "All day" if e["all_day"] else f"{time.strftime('%a %H:%M', time.localtime(e['start']))}–{time.strftime('%H:%M', time.localtime(e['end']))}"
+                loc = f" @ {e['location']}" if e.get("location") else ""
+                lines.append(f"- {when}: {e['title']}{loc} [{e['source']}]")
+            return ok(head + "\n".join(lines))
+
+        @tool("focus_mode", "Turn Focus / Do-Not-Disturb mode on for N minutes (or clear=true to turn it off).",
+              {"type": "object", "properties": {
+                  "minutes": {"type": "integer", "description": "Minutes to stay in Focus mode (default 60)"},
+                  "reason": {"type": "string", "description": "Short reason (e.g. 'Deep work', 'Meeting')"},
+                  "clear": {"type": "boolean", "description": "true to end Focus mode now"}}})
+        async def focus_mode(args: dict) -> dict:
+            if not butler.calendar:
+                return bad("Calendar & Focus aren't available here.")
+            st = butler.calendar.set_focus(int(args.get("minutes") or 60), str(args.get("reason") or ""), bool(args.get("clear")))
+            await butler.broadcast({"type": "focus_changed", "focus": st})
+            if not st["manual"]:
+                return ok("Focus mode turned off.")
+            return ok(f"Focus mode on until {time.strftime('%H:%M', time.localtime(st['until']))} ({st['reason']}).")
+
+        @tool("undo_list", "List recent file changes Alfred snapshotted before editing, newest first, so one can be undone.",
+              {"type": "object", "properties": {}})
+        async def undo_list(args: dict) -> dict:
+            if not butler.undo:
+                return bad("Undo history isn't available here.")
+            rows = butler.undo.listing(15)
+            if not rows:
+                return ok("No file snapshots recorded yet.")
+            lines = [f"{e['id']}: {e['path']} ({e['tool']}, {'undone' if e['undone'] else 'can undo'}, {time.strftime('%H:%M', time.localtime(e['at']))})"
+                     for e in rows]
+            return ok("\n".join(lines))
+
+        @tool("undo_last", "Undo a recent file change Alfred made, restoring the file to its exact previous contents (or deleting it if newly created).",
+              {"type": "object", "properties": {"id": {"type": "string", "description": "Optional snapshot id from undo_list; omit for the latest change"}}})
+        async def undo_last(args: dict) -> dict:
+            if not butler.undo:
+                return bad("Undo history isn't available here.")
+            try:
+                res = butler.undo.undo(str(args.get("id") or "") or None)
+            except KeyError:
+                return bad("No matching un-reverted change to undo.")
+            except ValueError as e:
+                return bad(str(e))
+            return ok(res["message"])
+
         self.tool_list = [crew_list, crew_say, crew_add, crew_act, crew_job, crew_brief, crew_together, send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
                           agents_list, agent_task, agent_tasks, agent_message, agent_stop, team_plan,
-                          use_skill, make_document, cluster_health, find_logs]
+                          use_skill, make_document, cluster_health, find_logs,
+                          screen_capture, desktop_context, clipboard_tool, app_control, system_control, browser_inspect,
+                          triggers_list, trigger_add, trigger_change,
+                          calendar_today, focus_mode, undo_list, undo_last]
+        if self.mcp:
+            self.tool_list.extend(self.mcp.sdk_tools())
         return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
 
     async def share_file(self, path: str, note: str = "") -> dict:
@@ -1362,7 +1835,7 @@ class Butler:
         p = p.resolve()
         if not p.is_file():
             raise ValueError(f"no file at {p}")
-        if p.is_relative_to(self.home.resolve()):
+        if p.is_relative_to(self.home.resolve()) and not p.is_relative_to((self.home / "captures").resolve()):
             raise ValueError("Alfred's own settings and keys stay on this computer")
         size = p.stat().st_size
         if size == 0 or size > MAX_SEND:
@@ -1401,7 +1874,7 @@ class Butler:
                                        "permissionDecisionReason": "" if ok else res.message}}
 
     async def _can_use_tool(self, name: str, data: dict[str, Any], _ctx: Any):
-        _, summary = describe_tool(name, data)
+        _, summary = describe_tool(name, data, self.mcp)
         if self.joint:  # a teammate's words steer this one: the access setting and the usual free passes don't count
             need, who = self.task["gate"](name, data), f"with a teammate: {self.task['title']}"[:200]
             if need == "ask":
@@ -1409,9 +1882,36 @@ class Butler:
                 return await self._ask_person(name, data, summary, risk, context)
             self.records.audit(name, summary, "auto" if not need else "normal", "auto" if not need else "denied", who)
             return PermissionResultAllow() if not need else PermissionResultDeny(message="That tool isn't available in this task.")
+        if self.mcp and self.mcp.is_external(name):
+            meta = self.mcp.meta(name)
+            if not meta:
+                self.records.audit(name, summary, "normal", "denied")
+                return PermissionResultDeny(message="That integration tool is disabled or disconnected.")
+            risk = "high" if meta.destructive else "normal"
+            if self.rule:
+                if meta.trust == "readonly_free" and meta.read_only and not meta.destructive:
+                    self.records.audit(name, summary, "auto", "auto", f"rule: {self.rule['name']}")
+                    return PermissionResultAllow()
+                self.records.audit(name, summary, risk, "denied", f"rule: {self.rule['name']}")
+                return PermissionResultDeny(message=f"This is \"{self.rule['name']}\", an unattended read-only turn. "
+                                                    f"Don't retry; say in the report what would need {self.user.title()}'s go-ahead.")
+            if self.heard_others or meta.trust == "strict":
+                return await self._ask_person(name, data, summary, risk, None)
+            if meta.trust == "readonly_free" and meta.read_only and not meta.destructive:
+                self.records.audit(name, summary, "auto", "auto")
+                return PermissionResultAllow()
+            access = self.records.access()
+            need_key = bool(self.keys and self.keys.needs_key(risk, None, f"{meta.server_name}:{meta.tool_name}"))
+            if (access == "full" or (access == "risky" and risk != "high")) and not need_key:
+                self.records.audit(name, summary, risk, "auto")
+                return PermissionResultAllow()
+            return await self._ask_person(name, data, summary, risk, None)
         if name in READ_ONLY_TOOLS or name in (SEND_TOOL, REMINDER_READ):  # sending only reaches this user's paired devices
             return PermissionResultAllow()
-        if name in AGENT_READ or name in (CREW_READ, "mcp__alfred__crew_brief"):
+        if name in (AGENT_READ | {CREW_READ, "mcp__alfred__crew_brief", CALENDAR_READ, UNDO_READ}):
+            return PermissionResultAllow()
+        if name == FOCUS_TOOL and not self.rule and not self.heard_others:
+            self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
         if name == "mcp__alfred__crew_add" and not self.rule and not self.heard_others and not data.get("who") and not data.get("list"):
             self.records.audit(name, summary, "auto", "auto")  # the person's own to-do list: nobody else sees it
@@ -1420,12 +1920,58 @@ class Butler:
             if name in ("mcp__alfred__make_document", "mcp__alfred__find_logs"):
                 self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
+        if name in DESKTOP_TOOLS:
+            act = str(data.get("action") or "").strip().lower()
+            is_read = (
+                name in ("mcp__alfred__screen_capture", "mcp__alfred__desktop_context", "mcp__alfred__browser_inspect")
+                or (name == "mcp__alfred__clipboard" and act in ("", "read"))
+                or (name == "mcp__alfred__app_control" and act == "list")
+                or (name == "mcp__alfred__system_control" and act == "status")
+            )
+            privacy_read = name == "mcp__alfred__screen_capture" or (name == "mcp__alfred__clipboard" and act in ("", "read"))
+            if self.rule:
+                if is_read and not privacy_read:
+                    self.records.audit(name, summary, "auto", "auto", f"rule: {self.rule['name']}")
+                    return PermissionResultAllow()
+                self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
+                return PermissionResultDeny(message=f"This is \"{self.rule['name']}\", an unattended read-only turn. "
+                                                    f"Don't retry; say in the report what would need {self.user.title()}'s go-ahead.")
+            if is_read:
+                if self.heard_others:
+                    return await self._ask_person(name, data, summary, "normal", None)
+                self.records.audit(name, summary, "auto", "auto")
+                return PermissionResultAllow()
+            risk = "high" if (name == "mcp__alfred__system_control" and act in ("lock", "sleep")) else "normal"
+            access = "ask" if self.heard_others else self.records.access()
+            need_key = bool(self.keys and self.keys.needs_key(risk, None, f"{name}:{act}"))
+            if (access == "full" or (access == "risky" and risk != "high")) and not need_key:
+                self.records.audit(name, summary, risk, "auto")
+                return PermissionResultAllow()
+            return await self._ask_person(name, data, summary, risk, None)
         if name in AGENT_TOOLS and not self.rule and not self.heard_others:  # handing work over; the other computer's own gate still applies there
             self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
         if name in REMINDER_TOOLS and not self.rule:  # reminders are Alfred's own list, like its notes
             self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
+        if name in TRIGGER_TOOLS:
+            if name == TRIGGER_READ:
+                return PermissionResultAllow()
+            if self.rule:
+                self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
+                return PermissionResultDeny(message="Unattended rules cannot add or change automations.")
+            cmd = str(data.get("command") or "").strip()
+            mutating_cmd = bool(cmd) and not is_read_only_command(cmd)
+            if not self.heard_others and not mutating_cmd:
+                self.records.audit(name, summary, "auto", "auto")
+                return PermissionResultAllow()
+            risk, ctx = await asyncio.to_thread(assess, "Bash", {"command": cmd}) if mutating_cmd else ("normal", None)
+            access = "ask" if self.heard_others else self.records.access()
+            need_key = bool(self.keys and self.keys.needs_key(risk, ctx, cmd))
+            if (access == "full" or (access == "risky" and risk != "high")) and not need_key:
+                self.records.audit(name, summary, risk, "auto", None, ctx)
+                return PermissionResultAllow()
+            return await self._ask_person(name, data, summary, risk, ctx)
         if name == "Bash" and is_read_only_command(data.get("command", "")):
             self.records.audit(name, summary, "auto", "auto")
             return PermissionResultAllow()
@@ -1443,15 +1989,25 @@ class Butler:
         risk, context = await asyncio.to_thread(assess, name, data)
         access = "ask" if self.heard_others else self.records.access()
         if (access == "full" or (access == "risky" and risk != "high")) and not (self.keys and self.keys.needs_key(risk, context, str(data.get("command") or ""))):
+            self._snapshot_before_edit(name, data)
             self.records.audit(name, summary, risk, "auto", None, context)
             return PermissionResultAllow()
         return await self._ask_person(name, data, summary, risk, context)
 
+    def _snapshot_before_edit(self, name: str, data: dict[str, Any]) -> None:
+        if self.undo and not self.joint and name in ("Write", "Edit", "MultiEdit"):
+            path = str(data.get("file_path") or "").strip()
+            if path:
+                self.undo.snapshot_file(path, tool=name)
+
     async def _ask_person(self, name: str, data: dict[str, Any], summary: str, risk: str, context):
-        title, detail = approval_text(name, data)
+        title, detail = approval_text(name, data, self.mcp)
+        diff = await asyncio.to_thread(approval_diff, name, data, self.home)
         approval_id = uuid.uuid4().hex[:12]
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         ev = {"type": "approval", "id": approval_id, "title": title, "detail": detail, "risk": risk, "context": context}
+        if diff:
+            ev["diff"] = diff
         self.pending[approval_id] = (fut, ev)
         await self.broadcast(ev)
         decision = "denied"
@@ -1471,5 +2027,6 @@ class Butler:
             if not allowed:
                 return PermissionResultDeny(message=f"This needs a second person's yes, and didn't get it: {who}. Don't retry it or work around it.")
         if allowed:
+            self._snapshot_before_edit(name, data)
             return PermissionResultAllow()
         return PermissionResultDeny(message=f"{self.user.title()} said no to this. Don't retry it; ask what they'd like instead.")

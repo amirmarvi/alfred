@@ -3,4 +3,7 @@
     <string name="tile_label">Talk to Alfred</string>
     <string name="brief_label">Alfred brief</string>
     <string name="brief_desc">Every computer at a glance. Black, for the lock screen and Always On Display.</string>
+    <string name="sc_talk">Talk to Alfred</string>
+    <string name="sc_screen">Look at my screen</string>
+    <string name="sc_focus">Focus 1 hour</string>
 </resources>

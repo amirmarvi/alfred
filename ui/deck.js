@@ -58,6 +58,8 @@ const ring = (v, i, label, sub) => `
     <circle class="val" cx="50" cy="50" r="42" pathLength="100" style="--v:${v}"/></svg>
     <figcaption><b>${label}</b><span>${sub}</span></figcaption></figure>`;
 const head = (i, kicker, ctx = "") => `<header class="dk-head" style="--i:${i}"><span class="dk-kicker">${kicker}</span>${ctx ? `<span class="dk-ctx" title="${ctx}">${ctx}</span>` : ""}</header>`;
+const act = (prompt) => `data-ask="${esc(prompt)}" role="button" tabindex="0" class="dk-act"`;
+const openAct = (what) => `data-open="${esc(what)}" role="button" tabindex="0" class="dk-act"`;
 
 // ---------- the slides: chapter, title, when it applies, how it is built, what changes while it holds ----------
 const SLIDES = [
@@ -68,7 +70,7 @@ const SLIDES = [
       return `${head(0, esc(T("Kubernetes")), esc(c.context))}
         <div class="dk-big" style="--i:1"><span class="dk-frac" dir="ltr"><b data-k="ready">0</b><span>/${c.nodes.length}</span></span><em>${esc(T("nodes ready"))}</em></div>
         <ol class="dk-nodes ${nodes.length > 6 ? "many" : ""}">${nodes.map((n, i) => `
-          <li class="${n.ready ? "" : "down"}" style="--i:${i + 2}" title="${esc(n.name)}">
+          <li class="dk-act${n.ready ? "" : " down"}" data-ask="${esc(`Check Kubernetes node ${n.name}: conditions, capacity, and busiest pods.`)}" role="button" tabindex="0" style="--i:${i + 2}" title="${esc(n.name)} — click to inspect">
             <span class="dk-col"><i class="m" style="--v:${(n.mem ?? 0) / 100}"></i><i class="c" style="--v:${(n.cpu ?? 0) / 100}"></i></span>
             <span class="dk-nn">${esc(short(n.name))}</span></li>`).join("")}</ol>
         <p class="dk-legend" style="--i:14"><span class="lm">${esc(T("Memory"))}</span><span class="lc">CPU</span></p>`;
@@ -87,7 +89,7 @@ const SLIDES = [
       return `${head(0, esc(T("Busiest nodes")), esc(T("by memory")))}
         <div class="dk-table">
           <div class="dk-tr dk-th" style="--i:1"><span>${esc(T("Node"))}</span><span>CPU</span><span>${esc(T("Memory"))}</span><span>${esc(T("Pods"))}</span></div>
-          ${rows.map((n, i) => `<div class="dk-tr" style="--i:${i + 2}"><span class="nm" title="${esc(n.name)}">${esc(n.name)}<small>${esc(n.roles.join(", ") || T("worker"))}</small></span>
+          ${rows.map((n, i) => `<div class="dk-tr dk-act" data-ask="${esc(`Check why Kubernetes node ${n.name} is using ${n.mem ?? "?"}% memory and ${n.cpu ?? "?"}% CPU.`)}" role="button" tabindex="0" style="--i:${i + 2}"><span class="nm" title="${esc(n.name)}">${esc(n.name)}<small>${esc(n.roles.join(", ") || T("worker"))}</small></span>
             <span class="cell">${bar((n.cpu ?? 0) / 100)}<em>${n.cpu ?? "—"}%</em></span>
             <span class="cell">${bar((n.mem ?? 0) / 100, 0, (n.mem ?? 0) >= 85 ? "hot" : "")}<em>${n.mem ?? "—"}%</em></span>
             <span class="n">${n.pods}</span></div>`).join("")}
@@ -128,7 +130,7 @@ const SLIDES = [
           const x = c[k], v = x.total ? x.ready / x.total : 1;
           return `<div class="${x.ready < x.total ? "warn" : ""}">${ring(v, i + 1, `${x.ready}<small>/${x.total}</small>`, esc(label))}</div>`;
         }).join("")}</div>
-        <p class="dk-health ${all ? "ok" : "warn"}" style="--i:5"><i></i>${esc(all ? T("Every workload has all its copies running.") : T("Some workloads are short of copies."))}</p>`;
+        <p class="dk-health dk-act ${all ? "ok" : "warn"}" data-ask="${esc("Run cluster_health and summarize any degraded deployments, statefulsets, or daemonsets.")}" role="button" tabindex="0" style="--i:5"><i></i>${esc(all ? T("Every workload has all its copies running.") : T("Some workloads are short of copies."))}</p>`;
     } },
   { id: "c-restarts", ch: "Cluster", title: "Restarts", when: (d) => d.cluster?.restarts?.length,
     make: (d, T) => {
@@ -136,7 +138,7 @@ const SLIDES = [
       return `${head(0, esc(T("Restarted most")), esc(T("since each pod started")))}
         <ul class="dk-bars wide">${rs.map((r, i) => {
           const [ns, name] = r.name.includes("/") ? r.name.split("/") : ["", r.name];
-          return `<li style="--i:${i + 1}"><span class="nm" title="${esc(r.name)}">${esc(name)}<small>${esc(ns)}</small></span>${bar(r.restarts / top, 0, r.restarts >= 20 ? "hot" : "")}<span class="n">${r.restarts}</span></li>`;
+          return `<li ${act(`Check recent logs and restart reason for pod ${r.name} (${r.restarts} restarts).`)} style="--i:${i + 1}"><span class="nm" title="${esc(r.name)}">${esc(name)}<small>${esc(ns)}</small></span>${bar(r.restarts / top, 0, r.restarts >= 20 ? "hot" : "")}<span class="n">${r.restarts}</span></li>`;
         }).join("")}</ul>`;
     } },
   { id: "c-warn", ch: "Cluster", title: "Warnings", when: (d) => d.cluster?.warnings,
@@ -144,7 +146,7 @@ const SLIDES = [
       const w = d.cluster.warnings;
       if (!w.items.length) return `${head(0, esc(T("Warnings")))}<div class="dk-calm" style="--i:1"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><path d="M15 25l6 6 12-13"/></svg><p>${esc(T("No warnings in the cluster right now."))}</p></div>`;
       return `${head(0, esc(T("Latest warnings")), `${w.total} ${esc(T("in all"))}`)}
-        <ul class="dk-events">${w.items.map((e, i) => `<li style="--i:${i + 1}"><b>${esc(e.reason)}</b><span class="obj" title="${esc(e.message)}">${esc(e.object)}<small>${esc(e.namespace)}</small></span><time>${esc(ago(e.age, T))}${e.count > 1 ? ` ×${e.count}` : ""}</time></li>`).join("")}</ul>`;
+        <ul class="dk-events">${w.items.map((e, i) => `<li ${act(`Explain Kubernetes warning ${e.reason} on ${e.namespace}/${e.object}: ${e.message}`)} style="--i:${i + 1}"><b>${esc(e.reason)}</b><span class="obj" title="${esc(e.message)}">${esc(e.object)}<small>${esc(e.namespace)}</small></span><time>${esc(ago(e.age, T))}${e.count > 1 ? ` ×${e.count}` : ""}</time></li>`).join("")}</ul>`;
     } },
   { id: "c-storage", ch: "Cluster", title: "Storage", when: (d) => d.cluster?.storage?.claims,
     make: (d, T) => {
@@ -202,7 +204,7 @@ const SLIDES = [
     make: (d, T) => {
       const p = d.computer.top_cpu, top = Math.max(p[0].cpu, 1);
       return `${head(0, esc(T("Using the processor now")), `${d.computer.processes} ${esc(T("processes"))}`)}
-        <ul class="dk-bars wide" data-list="cpu">${p.map((x, i) => `<li style="--i:${i + 1}"><span class="nm">${esc(x.name)}${x.count > 1 ? `<small>×${x.count}</small>` : ""}</span>${bar(x.cpu / top)}<span class="n w">${x.cpu.toFixed(1)}%</span></li>`).join("")}</ul>`;
+        <ul class="dk-bars wide" data-list="cpu">${p.map((x, i) => `<li ${act(`Check why process "${x.name}" is using ${x.cpu.toFixed(1)}% CPU right now.`)} style="--i:${i + 1}"><span class="nm">${esc(x.name)}${x.count > 1 ? `<small>×${x.count}</small>` : ""}</span>${bar(x.cpu / top)}<span class="n w">${x.cpu.toFixed(1)}%</span></li>`).join("")}</ul>`;
     } },
   { id: "m-memory", ch: "This computer", title: "Memory", when: (d) => d.computer.memory,
     make: (d, T) => {
@@ -248,7 +250,7 @@ const SLIDES = [
       const k = d.docker;
       return `${head(0, esc(T("Docker containers")))}
         <div class="dk-big" style="--i:1"><span class="dk-frac" dir="ltr"><b data-k="run">0</b><span>/${k.total}</span></span><em>${esc(T("running"))}</em></div>
-        <ul class="dk-ctrs">${k.items.map((c, i) => `<li style="--i:${i + 2}" class="${c.state === "running" ? "on" : "off"}"><i></i><b title="${esc(c.image)}">${esc(c.name)}</b><small>${esc(c.status)}</small></li>`).join("")}</ul>`;
+        <ul class="dk-ctrs">${k.items.map((c, i) => `<li class="dk-act ${c.state === "running" ? "on" : "off"}" data-ask="${esc(`Inspect Docker container ${c.name} (${c.image}, ${c.status}) and show its recent logs.`)}" role="button" tabindex="0" style="--i:${i + 2}"><i></i><b title="${esc(c.image)}">${esc(c.name)}</b><small>${esc(c.status)}</small></li>`).join("")}</ul>`;
     },
     fill: (el, d) => tween(el.querySelector('[data-k="run"]'), d.docker.running) },
   { id: "m-system", ch: "This computer", title: "System", when: () => true,
@@ -267,7 +269,7 @@ const SLIDES = [
     make: (d, T) => {
       const rows = d.projects.slice(page * 6, page * 6 + 6);
       return `${head(0, esc(T(page ? "More projects" : "Projects")), `${d.projects.length} ${esc(T("in the projects folder"))}`)}
-        <ul class="dk-projects">${rows.map((p, i) => `<li style="--i:${i + 1}">
+        <ul class="dk-projects">${rows.map((p, i) => `<li ${act(`Show git status, current branch, and the latest commits in project ${p.name}.`)} style="--i:${i + 1}">
           <b title="${esc(p.subject)}">${esc(p.name)}</b><span class="br">${esc(p.branch)}</span>
           <span class="st">${p.changed ? `<em class="warn">${p.changed} ${esc(T("unsaved"))}</em>` : `<em>${esc(T("clean"))}</em>`}${p.ahead ? ` <em>${p.ahead} ${esc(T("to push"))}</em>` : ""}</span>
           <time>${esc(p.last)}</time></li>`).join("")}</ul>`;
@@ -301,22 +303,22 @@ const SLIDES = [
       const peers = d.alfred.peers || [];
       const ips = (d.computer.addresses || []).map((u) => u.replace(/^https?:\/\//, ""));
       return `${head(0, esc(T("Linked computers")), esc(ips.join(", ")))}
-        <ul class="dk-peers">${peers.length ? peers.map((p, i) => `<li style="--i:${i + 1}" class="${p.online ? "on" : "off"}"><i></i><span>${esc(p.name || p.id)}</span><small>${esc(p.online ? T("in sync") : (p.error || T("not reachable")))}</small></li>`).join("")
-          : `<li class="none" style="--i:1">${esc(T("None yet. Link one from the menu: Computers."))}</li>`}</ul>`;
+        <ul class="dk-peers">${peers.length ? peers.map((p, i) => `<li class="dk-act ${p.online ? "on" : "off"}" data-open="agents" role="button" tabindex="0" style="--i:${i + 1}"><i></i><span>${esc(p.name || p.id)}</span><small>${esc(p.online ? T("in sync") : (p.error || T("not reachable")))}</small></li>`).join("")
+          : `<li class="none dk-act" data-open="agents" role="button" tabindex="0" style="--i:1">${esc(T("None yet. Link one from the menu: Computers."))}</li>`}</ul>`;
     } },
   { id: "a-rem", ch: "Alfred", title: "Next reminders", when: (d) => d.reminders?.length,
     make: (d, T) => `${head(0, esc(T("Next reminders")))}
-      <ul class="dk-rems">${d.reminders.map((r, i) => `<li style="--i:${i + 1}" class="${r.state}"><time>${r.next ? new Date(r.next * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : esc(T("now"))}</time><span>${esc(r.text)}</span>${r.repeat && r.repeat !== "once" ? `<small>${esc(r.repeat)}</small>` : ""}</li>`).join("")}</ul>` },
+      <ul class="dk-rems">${d.reminders.map((r, i) => `<li class="dk-act ${r.state}" data-open="reminders" role="button" tabindex="0" style="--i:${i + 1}"><time>${r.next ? new Date(r.next * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : esc(T("now"))}</time><span>${esc(r.text)}</span>${r.repeat && r.repeat !== "once" ? `<small>${esc(r.repeat)}</small>` : ""}</li>`).join("")}</ul>` },
 ];
 
-export function startDeck(root, { api, tr, onError } = {}) {
+export function startDeck(root, { api, tr, onError, onAsk, onOpen } = {}) {
   const T = (s) => (tr ? tr(s) : s);
   let data = null, list = [], at = 0, timer = null, playing = !still(), built = {};
   root.style.setProperty("--hold", `${HOLD_S}s`);
 
   root.innerHTML = `
     <div class="dk-top">
-      <p class="dk-where"><span class="dk-ch"></span><span class="dk-title"></span></p>
+      <p class="dk-where"><button type="button" class="dk-ch" title="Jump to next chapter"></button><span class="dk-title"></span></p>
       <div class="dk-nav">
         <span class="dk-count" aria-hidden="true"><b></b><span></span></span>
         <button type="button" class="dk-btn" data-go="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
@@ -392,6 +394,23 @@ export function startDeck(root, { api, tr, onError } = {}) {
   prevB.onclick = () => go(-1);
   nextB.onclick = () => go(1);
   playB.onclick = () => { playing = !playing; labels(); show(at); };
+  root.querySelector(".dk-ch").onclick = () => {
+    if (!list.length) return;
+    const curCh = list[at]?.ch;
+    for (let k = 1; k < list.length; k++) {
+      const idx = (at + k) % list.length;
+      if (list[idx].ch !== curCh) { show(idx, 1); return; }
+    }
+  };
+  const triggerAct = (target) => {
+    if (document.body.classList.contains("saver")) return;
+    const el = target.closest?.(".dk-act");
+    if (!el || !stage.contains(el)) return;
+    if (el.dataset.ask && onAsk) onAsk(el.dataset.ask);
+    else if (el.dataset.open && onOpen) onOpen(el.dataset.open);
+  };
+  stage.addEventListener("click", (e) => triggerAct(e.target));
+  stage.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { const el = e.target.closest?.(".dk-act"); if (el) { e.preventDefault(); triggerAct(el); } } });
   rail.addEventListener("click", (e) => { const b = e.target.closest(".dk-step"); if (b) show(+b.dataset.i, +b.dataset.i >= at ? 1 : -1); });
   rail.addEventListener("animationend", (e) => { if (e.target.closest?.(".dk-step.run")) go(1); });
   root.addEventListener("keydown", (e) => {

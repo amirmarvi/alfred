@@ -487,7 +487,7 @@ class AntigravityEngine:
             self._seen.add(tid)
             await self._flush()
             name, data = as_alfred(up)
-            verb, summary = describe_tool(name, data)
+            verb, summary = describe_tool(name, data, b.mcp)
             if verb == "Used" and up.get("title"):
                 summary = str(up["title"])[:400]
             await b._emit({"type": "tool", "id": tid, "verb": verb, "summary": summary})

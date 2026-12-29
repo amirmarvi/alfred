@@ -17,10 +17,13 @@ _HIGH_BASH = re.compile(
       | \bdocker\s+(rm|rmi|kill|stop|system\s+prune|volume\s+rm|network\s+rm)\b
       | \bgit\s+(push\s+.*(-f\b|--force)|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D)
       | \b(sudo|iptables|nft|ufw)\b
+      | \b(chmod|chown)\s+-[a-zA-Z]*R
+      | \b(curl|wget)\b[^|\n]*\|\s*(ba|z|da)?sh\b
       | \bssh\b
     """,
     re.X,
 )
+_HIGH_PATH = re.compile(r"(^/(etc|usr|boot|var/lib)/|(^|/)\.(ssh|aws|kube|gnupg)(/|$)|(^|/)\.config/alfredo(/|$))")
 _KUBE = re.compile(r"\b(kubectl|helm)\b")
 _CTX_FLAG = re.compile(r"--(?:kube-)?context[= ](\S+)")
 
@@ -43,6 +46,6 @@ def assess(name: str, data: dict[str, Any]) -> tuple[str, str | None]:
             ctx = m.group(1) if m else current_context()
         return ("high" if _HIGH_BASH.search(cmd) else "normal"), ctx
     if name in ("Write", "Edit", "MultiEdit"):
-        path = str(data.get("file_path", ""))
-        return ("high" if path.startswith(("/etc/", "/usr/", "/boot/", "/var/lib/")) else "normal"), None
+        path = str(data.get("file_path", "")).replace("\\", "/")
+        return ("high" if _HIGH_PATH.search(path) else "normal"), None
     return "normal", None

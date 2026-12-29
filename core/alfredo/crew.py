@@ -37,7 +37,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -310,15 +310,20 @@ class Crew:
             s = json.loads(self.file.read_text())  # unreadable: stop loudly rather than start a new identity over it
         self.id: Identity | None = Identity(**s["identity"]) if s.get("identity") else None
         self.name: str = s.get("name") or user.title() or "Me"
+        self.presence: dict = s.get("presence") if isinstance(s.get("presence"), dict) else {"mode": "available", "note": "", "until": 0}
+        self.status_fn = lambda: {"mode": "available", "note": "", "until": 0}  # wired by server.py from calendar_hub
         self.people: dict[str, dict] = s.get("people", {})
         self.lists: dict[str, dict] = s.get("lists", {})
+        self.rooms: dict[str, dict] = s.get("rooms", {})
+        self.shared_skills: dict[str, dict] = s.get("shared_skills", {})
         self.items: dict[str, dict] = s.get("items", {})     # as the owner last sent it
         self.pending: dict[str, list] = s.get("pending", {})  # item id -> our acts the owner hasn't confirmed
-        self.invites: dict[str, float] = s.get("invites", {})
+        self.invites: dict[str, Any] = s.get("invites", {})  # secret -> expiry float OR {"exp", "uses", "squad", "rooms", "lists"}
         self.out: list[dict] = s.get("out", [])
         self.acks: list[str] = s.get("acks", [])              # hub envelopes handled, to be removed there
         self.seen: dict[str, float] = s.get("seen", {})
         self.msgs: dict[str, list] = {}
+        self.room_msgs: dict[str, list] = {}
         self.hub = {"state": "off", "error": ""}
         self.jobs = None       # crewjobs.Jobs, set by the server
         self.kit = None        # crewkit.Kit, likewise
@@ -338,9 +343,23 @@ class Crew:
         self.version = f"{a}:{int(n) + 1}"
         if len(self.seen) > KEEP_SEEN:
             self.seen = dict(sorted(self.seen.items(), key=lambda x: x[1])[-KEEP_SEEN:])
-        _write(self.file, {"identity": self.id.secret() if self.id else None, "name": self.name, "people": self.people,
-                           "lists": self.lists, "items": self.items, "pending": self.pending, "invites": self.invites,
+        _write(self.file, {"identity": self.id.secret() if self.id else None, "name": self.name, "presence": self.presence,
+                           "people": self.people, "lists": self.lists, "rooms": self.rooms, "shared_skills": self.shared_skills,
+                           "items": self.items, "pending": self.pending, "invites": self.invites,
                            "out": self.out, "acks": self.acks, "seen": self.seen})
+
+    def room_thread(self, rid: str) -> list[dict]:
+        if rid not in self.room_msgs:
+            clean_id(rid)
+            try:
+                self.room_msgs[rid] = json.loads((self.dir / f"r-{rid}.json").read_text())
+            except FileNotFoundError:
+                self.room_msgs[rid] = []
+        return self.room_msgs[rid]
+
+    def _save_room_thread(self, rid: str) -> None:
+        self.room_msgs[rid] = sorted(self.room_thread(rid), key=lambda m: m["at"])[-KEEP_MESSAGES:]
+        _write(self.dir / f"r-{rid}.json", self.room_msgs[rid])
 
     def thread(self, pid: str) -> list[dict]:
         if pid not in self.msgs:
@@ -379,7 +398,7 @@ class Crew:
             return self.name
         if pid in self.people:
             return self.people[pid]["name"]
-        return next((x["names"][pid] for x in self.lists.values() if pid in x["names"]), "Someone")
+        return next((x["names"][pid] for x in (*self.lists.values(), *self.rooms.values()) if pid in x.get("names", {})), "Someone")
 
     def item(self, iid: str) -> dict:
         """An item as it looks here: the owner's copy with our own unconfirmed acts on top."""
@@ -413,11 +432,33 @@ class Crew:
             people.append({"pid": p["pid"], "name": p["name"], "state": p["state"], "auto": p.get("auto", False),
                            "jobs": p.get("jobs", False), "can": p.get("can", []),
                            "online": p["state"] == "friend" and now - p.get("heard", 0) < ONLINE, "heard": p.get("heard"),
+                           "presence": self._active_presence(p.get("presence"), now),
                            "route": p.get("route", ""), "code": safety_code(me, p["pid"]),
                            "unread": sum(1 for m in t if m["by"] != me and m["at"] > p.get("read", 0)),
                            "last": {"text": last["text"] or (last.get("file") or {}).get("name", ""), "at": last["at"], "mine": last["by"] == me} if last else None})
-        return {"kit": self.kit.view() if self.kit else None, "me": {"pid": me, "name": self.name}, "hub": self.hub, "split": self.split, "now": now,
+        rooms = []
+        for rm in self.rooms.values():
+            if rm.get("gone"):
+                continue
+            rt = self.room_thread(rm["id"])
+            last = rt[-1] if rt else None
+            rooms.append({
+                "id": rm["id"], "name": rm["name"], "topic": rm.get("topic", ""), "kind": rm.get("kind", "channel"),
+                "alarm": rm.get("alarm", ""), "owner": rm["owner"], "owned": rm["owner"] == me,
+                "members": rm["members"], "names": rm.get("names", {}),
+                "unread": sum(1 for m in rt if m["by"] != me and m["at"] > rm.get("read", 0)),
+                "last": {"text": last["text"], "by": last.get("name") or self.person(last["by"]), "at": last["at"]} if last else None,
+            })
+        skills_out = sorted(
+            ({k: s[k] for k in ("id", "name", "description", "guide", "owner", "members", "rev", "updated", "accepted")}
+             | {"owned": s["owner"] == me, "by_name": self.person(s["owner"])}
+             for s in self.shared_skills.values() if not s.get("gone")),
+            key=lambda s: (s.get("accepted", False), s["name"].lower()),
+        )
+        return {"kit": self.kit.view() if self.kit else None, "me": {"pid": me, "name": self.name, "presence": self.my_presence(now)}, "hub": self.hub, "split": self.split, "now": now,
                 "people": sorted(people, key=lambda p: (p["state"] != "asking", p["name"].lower())),
+                "rooms": sorted(rooms, key=lambda r: (r["kind"] != "warroom", -(r["last"]["at"] if r["last"] else 0), r["name"].lower())),
+                "skills": skills_out,
                 "lists": [{k: x[k] for k in ("id", "name", "owner", "members", "names")} | {"owned": x["owner"] == me}
                           for x in self.lists.values() if not x["gone"]],
                 "items": sorted((self.public_item(i) for i in self.items.values() if not i["gone"]),
@@ -436,10 +477,63 @@ class Crew:
             p["read"] = newest
             await self._changed()
 
+    # ---------------------------------------------------------------- rich presence
+    @staticmethod
+    def _clean_presence(raw: Any) -> dict:
+        if not isinstance(raw, dict):
+            return {"mode": "available", "note": "", "until": 0, "on_duty": False}
+        mode = str(raw.get("mode") or "available").lower()
+        if mode not in ("available", "focus", "meeting", "away", "dnd"):
+            mode = "available"
+        try:
+            until = float(raw.get("until") or 0)
+        except (TypeError, ValueError):
+            until = 0.0
+        return {"mode": mode, "note": line(raw.get("note"), 80), "until": until, "on_duty": bool(raw.get("on_duty"))}
+
+    @classmethod
+    def _active_presence(cls, raw: Any, now: float | None = None) -> dict:
+        pr = cls._clean_presence(raw)
+        t = now if now is not None else time.time()
+        if pr["mode"] != "available" and pr["until"] and pr["until"] <= t:
+            return {"mode": "available", "note": "", "until": 0, "on_duty": pr["on_duty"]}
+        return pr
+
+    def my_presence(self, now: float | None = None, include_duty: bool = True) -> dict:
+        t = now if now is not None else time.time()
+        ov = self._active_presence(self.presence, t)
+        if ov["mode"] == "available" and not ov["note"]:
+            try:
+                ov = self._active_presence(self.status_fn(), t)
+            except Exception:  # noqa: BLE001
+                ov = {"mode": "available", "note": "", "until": 0, "on_duty": False}
+        me = self.id.pid if self.id else ""
+        ov["on_duty"] = bool(include_duty and me and self.kit and self.kit.on_duty() == me)
+        return ov
+
+    def person_busy(self, pid: str, now: float | None = None) -> bool:
+        """True if this person (me or a teammate) is currently in focus, meeting, or dnd."""
+        me = self.id.pid if self.id else ""
+        pr = self.my_presence(now, include_duty=False) if pid == me else self._active_presence((self.people.get(pid) or {}).get("presence"), now)
+        return pr["mode"] in ("focus", "meeting", "dnd")
+
+    async def set_presence(self, mode: str = "available", note: str = "", minutes: int = 0) -> dict:
+        m = str(mode or "available").lower()
+        if m not in ("available", "focus", "meeting", "away", "dnd"):
+            raise ValueError("Mode must be available, focus, meeting, away, or dnd")
+        mins = max(0, min(1440, int(minutes or 0)))
+        until = (time.time() + mins * 60) if (mins and m != "available") else 0
+        self.presence = {"mode": m, "note": line(note, 80), "until": until}
+        if self.id:
+            self.ping(False)
+        await self._changed()
+        return self.my_presence()
+
     # ---------------------------------------------------------------- meeting someone
     def _card(self) -> dict:
         urls = [u for u in self.addresses() if private_url(u)]
-        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job", "kit"]}
+        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job", "kit", "rooms"],
+                "presence": self.my_presence()}
 
     async def rename(self, name: str) -> None:
         self.name = line(name, 60, "your name")
@@ -447,18 +541,32 @@ class Crew:
         self.ping(True)
         await self._changed()
 
-    async def invite(self) -> dict:
+    @staticmethod
+    def _invite_exp(entry: Any) -> float:
+        return float(entry["exp"]) if isinstance(entry, dict) else float(entry or 0)
+
+    async def invite(self, squad: str = "", rooms: list[str] | None = None, lists: list[str] | None = None, uses: int = 1) -> dict:
         me, now = self._me(), time.time()
-        self.invites = {s: e for s, e in self.invites.items() if e > now}
+        self.invites = {s: e for s, e in self.invites.items() if self._invite_exp(e) > now}
         if len(self.invites) >= 20:
-            self.invites.pop(min(self.invites, key=self.invites.get))
+            self.invites.pop(min(self.invites, key=lambda k: self._invite_exp(self.invites[k])))
         secret = b64(secrets.token_bytes(16))
-        self.invites[secret] = now + INVITE_TTL
+        exp = now + INVITE_TTL
+        squad_name = line(squad, 60) if squad else ""
+        uses = max(1, min(int(uses or 1), 50))
+        if squad_name or rooms or lists or uses > 1:
+            rids = [r for r in (rooms or []) if r in self.rooms and self.rooms[r]["owner"] == me.pid and not self.rooms[r].get("gone")]
+            lids = [l for l in (lists or []) if l in self.lists and self.lists[l]["owner"] == me.pid and not self.lists[l].get("gone")]
+            self.invites[secret] = {"exp": exp, "uses": uses, "squad": squad_name or "Squad", "rooms": rids, "lists": lids}
+        else:
+            self.invites[secret] = exp
         self._save()
         self._own_wake.set()
-        code = b64(json.dumps({"k": me.keys(), "c": self._card(), "s": secret, "e": int(now + INVITE_TTL)},
-                              ensure_ascii=False, separators=(",", ":")).encode())
-        return {"link": self.hub_url().rstrip("/") + LINK + code, "expires": self.invites[secret]}
+        payload = {"k": me.keys(), "c": self._card(), "s": secret, "e": int(exp)}
+        if squad_name:
+            payload["sq"] = squad_name
+        code = b64(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        return {"link": self.hub_url().rstrip("/") + LINK + code, "expires": exp, "squad": squad_name, "uses": uses}
 
     def look(self, link: str) -> dict:
         """Who an invitation is from, before saying yes."""
@@ -472,7 +580,9 @@ class Crew:
             raise ValueError("That invitation has expired. Ask for a new one.")
         if pid == self._me().pid:
             raise ValueError("That's your own invitation. Send it to a teammate.")
-        return {"pid": pid, "name": name, "code": safety_code(self.id.pid, pid), "known": self.people.get(pid, {}).get("state") == "friend",
+        return {"pid": pid, "name": name, "code": safety_code(self.id.pid, pid),
+                "squad": line(d.get("sq"), 60) if d.get("sq") else "",
+                "known": self.people.get(pid, {}).get("state") == "friend",
                 "_keys": d["k"], "_card": d["c"], "_secret": secret}
 
     async def join(self, link: str) -> dict:
@@ -493,9 +603,11 @@ class Crew:
     def _take_card(self, p: dict, card: dict) -> bool:
         if not isinstance(card, dict):
             return False
-        before = (p.get("name"), json.dumps(p.get("urls")), p.get("can"))
-        p["can"] = [c for c in ("job", "kit") if isinstance(card.get("can"), list) and c in card["can"]]
+        before = (p.get("name"), json.dumps(p.get("urls")), p.get("can"), json.dumps(p.get("presence")))
+        p["can"] = [c for c in ("job", "kit", "rooms") if isinstance(card.get("can"), list) and c in card["can"]]
         p["name"] = line(card.get("name"), 60) or p.get("name") or "Teammate"
+        if "presence" in card:
+            p["presence"] = self._clean_presence(card.get("presence"))
         pc = str(card.get("pc") or "")
         if ID_RE.match(pc):
             urls = [u for u in (private_url(x) for x in (card.get("urls") or [])[:6]) if u]
@@ -503,7 +615,7 @@ class Crew:
             p["urls"][pc] = urls  # newest last
             for old in list(p["urls"])[:-6]:
                 del p["urls"][old]
-        return before != (p["name"], json.dumps(p.get("urls")), p["can"])
+        return before != (p["name"], json.dumps(p.get("urls")), p["can"], json.dumps(p.get("presence")))
 
     async def accept(self, pid: str) -> None:
         p = self.people[pid]
@@ -512,6 +624,20 @@ class Crew:
         p["state"], p["updated"], p["heard"] = "friend", time.time(), p.get("heard", 0)
         self._post(pid, {"t": "welcome"})
         self.ping(True, only=pid)  # their answer shows them online at once, not at the next round
+        sq = p.pop("squad_enroll", None)
+        if isinstance(sq, dict):
+            for rid in sq.get("rooms") or []:
+                rm = self.rooms.get(rid)
+                if rm and rm["owner"] == self.id.pid and not rm.get("gone") and pid not in rm["members"]:
+                    rm["members"].append(pid)
+                    rm["names"][pid] = p["name"]
+                    rm["rev"] += 1
+                    rm["updated"] = time.time()
+                    self._send_room(rm)
+            for lid in sq.get("lists") or []:
+                ls = self.lists.get(lid)
+                if ls and ls["owner"] == self.id.pid and not ls.get("gone") and pid not in ls["members"]:
+                    await self.change_list(lid, members=[*ls["members"], pid])
         await self._changed()
 
     async def trust(self, pid: str, auto: bool | None = None, jobs: bool | None = None) -> None:
@@ -539,6 +665,16 @@ class Crew:
                 x["gone"] = True
             elif x["owner"] == self.id.pid:
                 await self._drop_member(x, pid)
+        for rm in list(self.rooms.values()):
+            if pid not in rm["members"] or rm.get("gone"):
+                continue
+            if rm["owner"] == pid:
+                rm["gone"] = True
+            elif rm["owner"] == self.id.pid:
+                rm["members"] = [m for m in rm["members"] if m != pid]
+                rm["rev"] += 1
+                rm["updated"] = now
+                self._send_room(rm)
         for it in list(self.items.values()):
             if it["gone"] or pid not in it["members"]:
                 continue
@@ -764,6 +900,155 @@ class Crew:
             if p != self.id.pid:
                 self._post(p, {"t": "list", "list": x}, slot=f"list-{x['id']}")
 
+    # ---------------------------------------------------------------- group channels & war rooms
+    def find_room(self, query: str) -> str | None:
+        q = str(query or "").strip().lstrip("#").lower()
+        if not q:
+            return None
+        for rm in self.rooms.values():
+            if rm.get("gone"):
+                continue
+            if rm["id"] == query or rm["name"].lstrip("#").lower() == q:
+                return rm["id"]
+        return None
+
+    def _send_room(self, rm: dict, also=()) -> None:
+        wire = {k: rm[k] for k in ("id", "name", "topic", "kind", "alarm", "owner", "members", "names", "rev", "gone", "created", "updated")}
+        for pid in set(rm["members"]) | set(also):
+            if pid != self.id.pid and (self.people.get(pid) or {}).get("state") == "friend":
+                self._post(pid, {"t": "room", "room": wire}, slot=f"room-{rm['id']}")
+
+    async def make_room(self, name: str, members: list[str], topic: str = "", kind: str = "channel", alarm: str = "") -> dict:
+        me = self._me().pid
+        kind = "warroom" if kind == "warroom" else "channel"
+        clean_name = line(name, 60, "room name")
+        if kind == "channel" and not clean_name.startswith("#"):
+            clean_name = "#" + clean_name
+        who = [me] + [p for p in dict.fromkeys(members) if p != me and (self.people.get(p) or {}).get("state") == "friend"]
+        if len(who) < 2 and kind != "warroom":
+            raise ValueError("Choose at least one teammate for the channel")
+        now = time.time()
+        rm = {"id": "rm_" + secrets.token_hex(6), "name": clean_name, "topic": line(topic, 200), "kind": kind,
+              "alarm": line(alarm, 40), "owner": me, "members": who, "names": {p: self.person(p) for p in who},
+              "rev": 1, "read": now, "gone": False, "created": now, "updated": now}
+        self.rooms[rm["id"]] = rm
+        self._send_room(rm)
+        await self._changed()
+        return rm
+
+    async def change_room(self, rid: str, name: str | None = None, members: list[str] | None = None,
+                          topic: str | None = None, delete: bool = False) -> dict:
+        rm = self.rooms[clean_id(rid)]
+        me = self._me().pid
+        if rm["owner"] != me or rm.get("gone"):
+            raise PermissionError("Only the person who created this room can change it")
+        old_members = list(rm["members"])
+        if delete:
+            rm["gone"], rm["rev"], rm["updated"] = True, rm["rev"] + 1, time.time()
+            self._send_room(rm, also=old_members)
+            await self._changed()
+            return rm
+        if name is not None:
+            n = line(name, 60, "room name")
+            rm["name"] = n if (rm["kind"] == "warroom" or n.startswith("#")) else "#" + n
+        if topic is not None:
+            rm["topic"] = line(topic, 200)
+        if members is not None:
+            rm["members"] = [me] + [p for p in dict.fromkeys(members) if p != me and (self.people.get(p) or {}).get("state") == "friend"]
+        rm["names"] = {p: self.person(p) for p in rm["members"]}
+        rm["rev"], rm["updated"] = rm["rev"] + 1, time.time()
+        self._send_room(rm, also=old_members)
+        await self._changed()
+        return rm
+
+    def room_messages(self, rid: str) -> list[dict]:
+        rm = self.rooms.get(clean_id(rid))
+        if not rm or rm.get("gone"):
+            raise KeyError(rid)
+        return self.room_thread(rid)
+
+    async def read_room(self, rid: str) -> None:
+        rm = self.rooms.get(clean_id(rid))
+        if not rm:
+            return
+        newest = max((m["at"] for m in self.room_thread(rid)), default=0)
+        if newest > rm.get("read", 0):
+            rm["read"] = newest
+            await self._changed()
+
+    async def room_say(self, rid: str, text: str, by_alfred: bool = False, system: bool = False) -> dict:
+        rm = self.rooms[clean_id(rid)]
+        me = self._me().pid
+        if rm.get("gone") or me not in rm["members"]:
+            raise PermissionError("Not in that room")
+        body = words(text, 8000, "a message")
+        m = {"id": "g" + secrets.token_hex(8), "by": me, "name": self.name, "at": time.time(), "text": body}
+        if by_alfred:
+            m["alfred"] = True
+        if system:
+            m["system"] = True
+        t = self.room_thread(rid)
+        t.append(m)
+        self._save_room_thread(rid)
+        rm["read"] = m["at"]
+        targets = [p for p in rm["members"] if p != me and (self.people.get(p) or {}).get("state") == "friend"]
+        if rm["owner"] != me and rm["owner"] not in targets and (self.people.get(rm["owner"]) or {}).get("state") == "friend":
+            targets.append(rm["owner"])
+        for pid in targets:
+            self._post(pid, {"t": "rmsg", "room": rid, "m": m})
+        await self._changed()
+        return m
+
+    # ---------------------------------------------------------------- shared crew skills / runbooks
+    async def share_skill(self, name: str, description: str, guide: str, members: list[str]) -> dict:
+        me = self._me().pid
+        slug = re.sub(r"[^\w-]+", "-", line(name, 60, "skill name").lower()).strip("-")
+        if not slug:
+            raise ValueError("Give the runbook a name")
+        desc = line(description, 200) or slug
+        body = words(guide, 16000, "the runbook steps")
+        who = [me] + [p for p in dict.fromkeys(members) if p != me and (self.people.get(p) or {}).get("state") == "friend"]
+        if len(who) < 2:
+            raise ValueError("Choose at least one teammate to share it with")
+        sid = f"sk_{slug}_{me[:8]}"
+        prev = self.shared_skills.get(sid)
+        rev = (prev["rev"] + 1) if prev else 1
+        sk = {"id": sid, "name": slug, "description": desc, "guide": body, "owner": me, "members": who,
+              "rev": rev, "updated": time.time(), "accepted": True, "gone": False}
+        self.shared_skills[sid] = sk
+        wire = {k: sk[k] for k in ("id", "name", "description", "guide", "owner", "members", "rev", "updated", "gone")}
+        for pid in who:
+            if pid != me:
+                self._post(pid, {"t": "skill", "skill": wire}, slot=f"skill-{sid}")
+        await self._changed()
+        return sk
+
+    async def accept_skill(self, sid: str) -> dict:
+        sk = self.shared_skills[clean_id(sid)]
+        if sk.get("gone"):
+            raise KeyError(sid)
+        skills_dir = self.dir.parent / "skills"
+        skills_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        slug = re.sub(r"[^\w-]+", "-", sk["name"].lower()).strip("-") or "runbook"
+        content = f"---\nname: {slug}\ndescription: {sk['description']}\n---\n{sk['guide']}\n"
+        (skills_dir / f"{slug}.md").write_text(content, encoding="utf-8")
+        sk["accepted"] = True
+        await self._changed()
+        return sk
+
+    async def remove_skill(self, sid: str) -> None:
+        sk = self.shared_skills[clean_id(sid)]
+        me = self._me().pid
+        if sk["owner"] == me:
+            sk["gone"], sk["rev"], sk["updated"] = True, sk["rev"] + 1, time.time()
+            wire = {k: sk[k] for k in ("id", "name", "description", "guide", "owner", "members", "rev", "updated", "gone")}
+            for pid in sk["members"]:
+                if pid != me and (self.people.get(pid) or {}).get("state") == "friend":
+                    self._post(pid, {"t": "skill", "skill": wire}, slot=f"skill-{sid}")
+        else:
+            self.shared_skills.pop(sid, None)
+        await self._changed()
+
     # ---- the bell: what's accepted and has a time rings on this person's devices only
     @staticmethod
     def bell_id(iid: str) -> str:
@@ -813,7 +1098,7 @@ class Crew:
         p = self.people.get(pid)
         ev = payload.get("ev") or {}
         if ev.get("t") == "hello":  # someone new: their own keys, and only with an invitation of ours
-            if check_keys(ev.get("keys") or {}) != pid or self.invites.get(str(ev.get("secret")), 0) < time.time():
+            if check_keys(ev.get("keys") or {}) != pid or self._invite_exp(self.invites.get(str(ev.get("secret")))) < time.time():
                 if not (p and p["state"] in ("friend", "asking")):
                     return None
                 return p["keys"]["sign"]
@@ -848,6 +1133,7 @@ class Crew:
                     moved = self._take_card(p, pay.get("card"))
                     handler = {"welcome": None, "ping": None, "bye": self._on_bye, "msg": self._on_msg, "got": self._on_got,
                                "item": self._on_item, "act": self._on_act, "add": self._on_add, "list": self._on_list, "job": self._on_job,
+                               "room": self._on_room, "rmsg": self._on_rmsg, "skill": self._on_skill,
                                **({k: self._on_job for k in KIT_KINDS} if self.kit else {})}.get(kind)
                     if handler:
                         await handler(p, ev)
@@ -865,13 +1151,27 @@ class Crew:
 
     async def _on_hello(self, pid: str, ev: dict, card) -> None:
         old = self.people.get(pid)
-        if self.invites.pop(str(ev.get("secret")), 0) < time.time():
+        sec = str(ev.get("secret"))
+        entry = self.invites.get(sec)
+        if not entry or self._invite_exp(entry) < time.time():
+            self.invites.pop(sec, None)
             return
+        squad_enroll = None
+        if isinstance(entry, dict):
+            entry["uses"] = int(entry.get("uses", 1)) - 1
+            squad_enroll = {"squad": entry.get("squad", ""), "rooms": list(entry.get("rooms") or []), "lists": list(entry.get("lists") or [])}
+            if entry["uses"] <= 0:
+                self.invites.pop(sec, None)
+        else:
+            self.invites.pop(sec, None)
         if old and old["state"] == "friend":
             self._post(pid, {"t": "welcome"})
             return
         p = self._add_person(pid, ev["keys"], card, "asking")
-        await self._tell("Crew", f"{p['name']} wants to join your crew.", "asking", pid=pid)
+        if squad_enroll:
+            p["squad_enroll"] = squad_enroll
+        who_tag = f" ({squad_enroll['squad']})" if squad_enroll and squad_enroll.get("squad") else ""
+        await self._tell("Crew", f"{p['name']}{who_tag} wants to join your crew.", "asking", pid=pid)
 
     async def _on_bye(self, p: dict, ev: dict) -> None:
         await self._part(p)
@@ -961,6 +1261,83 @@ class Crew:
                     it["gone"], it["updated"] = True, time.time()
                     self.pending.pop(it["id"], None)
                     await self._bell(it["id"])
+
+    async def _on_room(self, p: dict, ev: dict) -> None:
+        d = ev["room"]
+        rid = clean_id(d["id"])
+        owner = clean_pid(d["owner"])
+        cur = self.rooms.get(rid)
+        if owner != p["pid"] or (cur and cur["owner"] != p["pid"]):
+            raise PermissionError("not their room")
+        rev = int(d.get("rev") or 1)
+        if cur and rev <= cur.get("rev", 0):
+            return
+        members = [clean_pid(x) for x in d.get("members") or []][:40]
+        gone = bool(d.get("gone")) or (self.id.pid not in members)
+        rm = {
+            "id": rid, "name": line(d.get("name"), 60, "room"), "topic": line(d.get("topic"), 200),
+            "kind": "warroom" if d.get("kind") == "warroom" else "channel", "alarm": line(d.get("alarm"), 40),
+            "owner": owner, "members": members, "names": {clean_pid(k): line(v, 60) for k, v in (d.get("names") or {}).items()},
+            "rev": rev, "read": (cur or {}).get("read", 0), "gone": gone,
+            "created": min(float(d.get("created") or time.time()), time.time()),
+            "updated": min(float(d.get("updated") or time.time()), time.time()),
+        }
+        self.rooms[rid] = rm
+        if not cur and not gone:
+            what = "opened a War Room" if rm["kind"] == "warroom" else "added you to channel"
+            await self._tell(rm["name"], f"{p['name']} {what} {rm['name']}.", "room", room=rid, ring=(rm["kind"] == "warroom"))
+
+    async def _on_rmsg(self, p: dict, ev: dict) -> None:
+        rid = clean_id(ev["room"])
+        rm = self.rooms.get(rid)
+        if not rm or rm.get("gone") or p["pid"] not in rm["members"]:
+            raise PermissionError("not in room")
+        d = ev["m"]
+        mid = clean_id(d["id"])
+        sender = clean_pid(d.get("by") or p["pid"])
+        if sender != p["pid"] and p["pid"] != rm["owner"]:
+            raise PermissionError("cannot relay for someone else")
+        if sender not in rm["members"]:
+            raise PermissionError("sender not in room")
+        m = {"id": mid, "by": sender, "name": line(d.get("name"), 60) or self.person(sender),
+             "at": min(float(d.get("at") or time.time()), time.time()), "text": words(d.get("text"), 8000, "msg")}
+        if d.get("alfred"):
+            m["alfred"] = True
+        if d.get("system"):
+            m["system"] = True
+        t = self.room_thread(rid)
+        if any(x["id"] == mid for x in t):
+            return
+        if t and m["at"] <= t[-1]["at"]:
+            m["at"] = min(time.time(), t[-1]["at"] + 0.001)
+        t.append(m)
+        self._save_room_thread(rid)
+        if rm["owner"] == self.id.pid:
+            for other in rm["members"]:
+                if other not in (self.id.pid, p["pid"], sender) and (self.people.get(other) or {}).get("state") == "friend":
+                    self._post(other, {"t": "rmsg", "room": rid, "m": m})
+        if sender != self.id.pid:
+            await self._tell(f"{rm['name']} · {m['name']}", m["text"], "room", room=rid)
+
+    async def _on_skill(self, p: dict, ev: dict) -> None:
+        d = ev["skill"]
+        sid = clean_id(d["id"])
+        owner = clean_pid(d["owner"])
+        cur = self.shared_skills.get(sid)
+        if owner != p["pid"] or (cur and cur["owner"] != p["pid"]):
+            raise PermissionError("not their skill")
+        rev = int(d.get("rev") or 1)
+        if cur and rev <= cur.get("rev", 0):
+            return
+        gone = bool(d.get("gone"))
+        sk = {"id": sid, "name": re.sub(r"[^\w-]+", "-", line(d.get("name"), 60, "skill").lower()).strip("-") or "runbook",
+              "description": line(d.get("description"), 200), "guide": words(d.get("guide"), 16000),
+              "owner": owner, "members": [clean_pid(x) for x in d.get("members") or []][:40],
+              "rev": rev, "updated": min(float(d.get("updated") or time.time()), time.time()),
+              "accepted": False, "gone": gone}
+        self.shared_skills[sid] = sk
+        if not gone:
+            await self._tell("Crew runbook", f"{p['name']} shared the runbook \"{sk['name']}\". Open Crew → Runbooks to accept it.", "skill", skill=sid)
 
     async def _on_item(self, p: dict, ev: dict) -> None:
         it = clean_item(ev["item"])
@@ -1268,8 +1645,10 @@ class Crew:
         return sum(1 for p in self.people.values() if p["state"] != "gone")
 
     def _own_state(self) -> dict:
-        return {"name": self.name, "people": self.people, "lists": self.lists, "items": self.items, "pending": self.pending,
-                "invites": self.invites, "msgs": {p: self.thread(p) for p in self.people}}
+        return {"name": self.name, "people": self.people, "lists": self.lists, "rooms": self.rooms,
+                "shared_skills": self.shared_skills, "items": self.items, "pending": self.pending,
+                "invites": self.invites, "msgs": {p: self.thread(p) for p in self.people},
+                "room_msgs": {r: self.room_thread(r) for r in self.rooms}}
 
     async def own_sync(self, call) -> None:
         """Bring in what our other computers know. call(peer, path, body) reaches one."""
@@ -1324,6 +1703,14 @@ class Crew:
             cur = self.lists.get(lid)
             if not cur or (x["rev"], x["updated"]) > (cur["rev"], cur["updated"]):
                 self.lists[lid], changed = x, True
+        for rid, rm in (d.get("rooms") or {}).items():
+            cur = self.rooms.get(rid)
+            if not cur or (rm["rev"], rm["updated"]) > (cur["rev"], cur["updated"]):
+                self.rooms[rid], changed = rm | {"read": max(rm.get("read", 0), (cur or {}).get("read", 0))}, True
+        for sid, sk in (d.get("shared_skills") or {}).items():
+            cur = self.shared_skills.get(sid)
+            if not cur or (sk["rev"], sk["updated"]) > (cur["rev"], cur["updated"]):
+                self.shared_skills[sid], changed = sk, True
         for iid, acts in d["pending"].items():
             it = d["items"].get(iid) or self.items.get(iid)
             have = {a["id"] for a in self.pending.get(iid, [])}
@@ -1341,8 +1728,18 @@ class Crew:
             else:
                 self.pending.pop(iid, None)
         for s, e in d["invites"].items():
-            if s not in self.invites and e > time.time():
+            if s not in self.invites and self._invite_exp(e) > time.time():
                 self.invites[s] = e
+        for rid, theirs in (d.get("room_msgs") or {}).items():
+            mine = {m["id"] for m in self.room_thread(rid)}
+            added = False
+            for m in theirs:
+                if m["id"] not in mine:
+                    self.room_thread(rid).append(m)
+                    added = True
+            if added:
+                self._save_room_thread(rid)
+                changed = True
         for pid, theirs in d["msgs"].items():
             mine = {m["id"]: m for m in self.thread(pid)}
             order = ("sending", "hub", "delivered")

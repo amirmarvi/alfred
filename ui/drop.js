@@ -13,6 +13,10 @@ export class Drop {
     this.state = "idle";
     this.level = 0;          // 0..1 voice level, smoothed
     this.levelTarget = 0;
+    this.BANDS = 16;
+    this.bands = new Float32Array(this.BANDS);       // 0..1 live FFT frequency bands, smoothed
+    this.bandTarget = new Float32Array(this.BANDS);
+    this.hasSpectrum = false;
     this.t = 0;
     this.swirl = 0;
     this.amber = 0;          // 0..1, eased toward attention
@@ -29,11 +33,27 @@ export class Drop {
     requestAnimationFrame((ts) => this._frame(ts));
   }
 
-  setState(s) { this.state = s; if (s !== "listening") this.levelTarget = 0; }
+  setState(s) {
+    this.state = s;
+    if (s !== "listening" && s !== "speaking") {
+      this.levelTarget = 0;
+      this.hasSpectrum = false;
+      this.bandTarget.fill(0);
+    }
+  }
   // How the world is: "ok" keeps the cool silver film; "warn" warms it; "bad" bruises it red
   // and sends a slow shiver through the metal every few seconds.
   setHealth(h) { this.health = h || "ok"; }
   setLevel(v) { this.levelTarget = Math.max(0, Math.min(1, v)); }
+  setSpectrum(arr) {
+    if (!arr || !arr.length) { this.hasSpectrum = false; this.bandTarget.fill(0); return; }
+    this.hasSpectrum = true;
+    const n = arr.length;
+    for (let k = 0; k < this.BANDS; k++) {
+      const idx = Math.min(n - 1, Math.floor((k / this.BANDS) * n));
+      this.bandTarget[k] = Math.max(0, Math.min(1, arr[idx] || 0));
+    }
+  }
 
   // A jolt, for moments worth feeling: a message arriving, an approval granted.
   ripple(strength = 0.08) {
@@ -104,10 +124,12 @@ export class Drop {
     const { N, off, vel } = this;
     const calm = this.reduced ? 0.25 : 1;
     this.level += (this.levelTarget - this.level) * Math.min(1, dt * 12);
+    const bandRate = Math.min(1, dt * 16);
+    for (let k = 0; k < this.BANDS; k++) this.bands[k] += (this.bandTarget[k] - this.bands[k]) * bandRate;
     this.amber += ((this.state === "attention" ? 1 : 0) - this.amber) * Math.min(1, dt * 3);
     this.press += ((this.pressed ? 1 : 0) - this.press) * Math.min(1, dt * 14);
     if (this.health === "bad" && !this.reduced && (this._shiver += dt) > 4.5) { this._shiver = 0; this.ripple(0.05); }
-    const spin = this.state === "thinking" ? 2.4 : this.state === "speaking" ? 0.8 : 0.25;
+    const spin = this.state === "thinking" ? 2.4 : this.state === "speaking" ? 0.9 + this.level * 1.1 : 0.25;
     this.swirl += dt * spin * calm;
 
     for (let i = 0; i < N; i++) {
@@ -116,12 +138,26 @@ export class Drop {
       // breathing: two slow waves that never quite repeat
       target += 0.018 * Math.sin(this.t * 0.9 + a * 2) + 0.012 * Math.sin(this.t * 0.53 - a * 3);
       if (this.state === "listening") {
-        target += this.level * 0.16 * Math.sin(a * 5 + this.t * 9) + this.level * 0.06;
+        if (this.hasSpectrum) {
+          const sym = Math.abs((i / N) * 2 - 1);
+          const pos = sym * (this.BANDS - 1), lo = Math.floor(pos), hi = Math.min(this.BANDS - 1, lo + 1);
+          const e = this.bands[lo] * (1 - (pos - lo)) + this.bands[hi] * (pos - lo);
+          target += e * 0.19 + this.level * 0.05 * Math.sin(a * 4 + this.t * 8);
+        } else {
+          target += this.level * 0.16 * Math.sin(a * 5 + this.t * 9) + this.level * 0.06;
+        }
       } else if (this.state === "thinking") {
         target += 0.035 * Math.sin(a * 3 - this.t * 4);
       } else if (this.state === "speaking") {
-        const beat = Math.max(0, Math.sin(this.t * 7.5)) ** 3;
-        target += 0.05 * beat + 0.02 * Math.sin(a * 4 + this.t * 5);
+        if (this.hasSpectrum) {
+          const sym = Math.abs((i / N) * 2 - 1);
+          const pos = sym * (this.BANDS - 1), lo = Math.floor(pos), hi = Math.min(this.BANDS - 1, lo + 1);
+          const e = this.bands[lo] * (1 - (pos - lo)) + this.bands[hi] * (pos - lo);
+          target += e * 0.15 + this.level * 0.04 * Math.cos(a * 3 - this.t * 6);
+        } else {
+          const beat = Math.max(0, Math.sin(this.t * 7.5)) ** 3;
+          target += 0.05 * beat + 0.02 * Math.sin(a * 4 + this.t * 5);
+        }
       } else if (this.state === "attention") {
         target += 0.03 * Math.sin(this.t * 3);
       }
@@ -178,9 +214,9 @@ export class Drop {
     if (dark) {
       // obsidian: black glass with a gunmetal sheen, lit from above by the moon
       // an energy core: deep glass with cold blue light caught at top and bottom
-      g.addColorStop(0.00, "#C8F4FF"); g.addColorStop(0.24, "#2F7FA3");
-      g.addColorStop(0.46, "#071C2B"); g.addColorStop(0.56, "#02080E");
-      g.addColorStop(0.80, "#0F4561"); g.addColorStop(1.00, "#62D3F2");
+      g.addColorStop(0.00, "#E0E7FF"); g.addColorStop(0.24, "#4F5A8E");
+      g.addColorStop(0.46, "#161925"); g.addColorStop(0.56, "#0B0D14");
+      g.addColorStop(0.80, "#2C3354"); g.addColorStop(1.00, "#818CF8");
     } else {
       g.addColorStop(0.00, "#FFFFFF"); g.addColorStop(0.32, "#C4CAD6");
       g.addColorStop(0.48, "#4A5162"); g.addColorStop(0.54, "#262A36");
@@ -192,9 +228,9 @@ export class Drop {
     // thin-film iridescence near the rim: the only colour the metal has
     if (ctx.createConicGradient) {
       const cg = ctx.createConicGradient(this.swirl * 0.6, cx, cy);
-      const film = this.health === "bad" ? ["#FF8A7A", "#F5B8D9", "#FF6B5E", "#FF8A7A"]
-        : this.health === "warn" ? ["#F6D38B", "#B9B4FF", "#F5B8D9", "#F6D38B"]
-        : ["#4FD8FF", "#0B3D5C", "#9AEBFF", "#4FD8FF"]; // the HUD's own cyan
+      const film = this.health === "bad" ? ["#F87171", "#F5B8D9", "#EF4444", "#F87171"]
+        : this.health === "warn" ? ["#FBBF24", "#C4B5FD", "#F5B8D9", "#FBBF24"]
+        : ["#818CF8", "#1E2235", "#A5B4FC", "#818CF8"];
       film.forEach((col, k) => cg.addColorStop(k / (film.length - 1), col));
       ctx.globalCompositeOperation = "soft-light";
       ctx.globalAlpha = 0.45 + this.level * 0.35;
@@ -216,10 +252,44 @@ export class Drop {
     ctx.save();
     ctx.lineWidth = 1.25;
     const a = this.amber;
-    ctx.strokeStyle = a > 0.01 ? `rgba(244,196,48,${0.25 + 0.65 * a})` : (dark ? `rgba(79,216,255,${0.35 + this.level * 0.5})` : "rgba(28,31,43,.18)");
-    if (a > 0.01) { ctx.shadowColor = "rgba(244,196,48,.7)"; ctx.shadowBlur = 18 * a; ctx.lineWidth = 1.25 + 1.5 * a; }
-    else if (dark) { ctx.shadowColor = "rgba(79,216,255,.8)"; ctx.shadowBlur = 10 + this.level * 24; }
+    ctx.strokeStyle = a > 0.01 ? `rgba(245,158,11,${0.30 + 0.65 * a})` : (dark ? `rgba(129,140,248,${0.35 + this.level * 0.5})` : "rgba(28,31,43,.18)");
+    if (a > 0.01) { ctx.shadowColor = "rgba(245,158,11,.7)"; ctx.shadowBlur = 18 * a; ctx.lineWidth = 1.25 + 1.5 * a; }
+    else if (dark) { ctx.shadowColor = "rgba(129,140,248,.75)"; ctx.shadowBlur = 10 + this.level * 22; }
     ctx.stroke(path);
     ctx.restore();
+
+    // audio-reactive harmonic halo: blooms outside the liquid chrome during live voice in/out
+    const fallbackSpeak = (this.state === "speaking" && !this.hasSpectrum) ? (0.32 + 0.34 * (Math.max(0, Math.sin(this.t * 7.5)) ** 2)) : 0;
+    const energy = Math.min(1, Math.max(this.level * 1.45, fallbackSpeak));
+    if (!this.reduced && (this.state === "listening" || this.state === "speaking") && energy > 0.04) {
+      ctx.save();
+      const hpts = [];
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2;
+        const sym = Math.abs((i / N) * 2 - 1);
+        const pos = sym * (this.BANDS - 1), lo = Math.floor(pos), hi = Math.min(this.BANDS - 1, lo + 1);
+        const b = this.hasSpectrum
+          ? (this.bands[lo] * (1 - (pos - lo)) + this.bands[hi] * (pos - lo))
+          : energy * (0.55 + 0.45 * Math.sin(a * 6 + this.t * 7));
+        const hr = R * (1.16 + 0.24 * b + 0.05 * energy);
+        hpts.push([cx + Math.cos(a) * hr, cy + Math.sin(a) * hr]);
+      }
+      const halo = new Path2D();
+      for (let i = 0; i < N; i++) {
+        const p = hpts[i], q = hpts[(i + 1) % N];
+        const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+        if (i === 0) halo.moveTo(mx, my); else halo.quadraticCurveTo(p[0], p[1], mx, my);
+      }
+      const hp0 = hpts[0], hq0 = hpts[1];
+      halo.quadraticCurveTo(hp0[0], hp0[1], (hp0[0] + hq0[0]) / 2, (hp0[1] + hq0[1]) / 2);
+      ctx.lineWidth = 1.15;
+      ctx.strokeStyle = this.state === "speaking"
+        ? `rgba(165,180,252,${(0.20 + 0.48 * energy).toFixed(3)})`
+        : `rgba(129,140,248,${(0.20 + 0.52 * energy).toFixed(3)})`;
+      ctx.shadowColor = "rgba(129,140,248,.55)";
+      ctx.shadowBlur = 12 * energy;
+      ctx.stroke(halo);
+      ctx.restore();
+    }
   }
 }

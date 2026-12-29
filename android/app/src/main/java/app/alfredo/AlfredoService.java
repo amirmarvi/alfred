@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * "server"/"token" are always the computer in use; older single-computer configs have only those.
  */
 public class AlfredoService extends Service {
-    static final String CH_SERVICE = "service", CH_APPROVALS = "approvals", CH_REPLIES = "replies", CH_WATCH = "watch";
+    static final String CH_SERVICE = "service", CH_APPROVALS = "approvals", CH_REPLIES = "replies", CH_WATCH = "watch", CH_QUIET = "quiet";
     private static final int ONGOING_ID = 1;
     private final Map<String, Watcher> watchers = new ConcurrentHashMap<>();
 
@@ -128,6 +128,10 @@ public class AlfredoService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CH_APPROVALS, "Needs your go-ahead", NotificationManager.IMPORTANCE_HIGH));
         nm.createNotificationChannel(new NotificationChannel(CH_REPLIES, "Answers", NotificationManager.IMPORTANCE_DEFAULT));
         nm.createNotificationChannel(new NotificationChannel(CH_WATCH, "Things Alfred noticed", NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel quiet = new NotificationChannel(CH_QUIET, "Quiet during Focus", NotificationManager.IMPORTANCE_LOW);
+        quiet.setSound(null, null);
+        quiet.enableVibration(false);
+        nm.createNotificationChannel(quiet);
         Reminders.channel(ctx);
     }
 
@@ -248,11 +252,13 @@ public class AlfredoService extends Service {
                         } catch (SecurityException e) { throw e; } catch (Exception ignored) { }
                     }
                     if (seq < since) since = 0; // the core restarted
+                    JSONObject foc = r.optJSONObject("focus");
+                    boolean inFocus = foc != null && foc.optBoolean("active");
                     JSONArray evs = r.optJSONArray("events");
                     for (int i = 0; evs != null && i < evs.length(); i++) {
                         JSONObject ev = evs.getJSONObject(i);
                         since = Math.max(since, ev.optLong("seq"));
-                        if (running) handle(pc, ev);
+                        if (running) handle(pc, ev, inFocus);
                     }
                     since = Math.max(since, seq);
                     backoff = 2000;
@@ -266,7 +272,7 @@ public class AlfredoService extends Service {
         }
     }
 
-    private void handle(JSONObject pc, JSONObject ev) {
+    private void handle(JSONObject pc, JSONObject ev, boolean inFocus) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         String pcId = pc.optString("id");
         String type = ev.optString("type");
@@ -284,10 +290,13 @@ public class AlfredoService extends Service {
             case "approval": {
                 boolean high = "high".equals(ev.optString("risk"));
                 String ctx = ev.isNull("context") ? "" : ev.optString("context", "");
+                String diff = ev.optString("diff", "");
+                String body = !diff.isEmpty() ? diff : ev.optString("detail");
+                if (body.length() > 1400) body = body.substring(0, 1400) + "…";
                 b = new Notification.Builder(this, CH_APPROVALS)
                         .setContentTitle(ev.optString("title", "Alfred needs your go-ahead"))
                         .setContentText(ev.optString("detail"))
-                        .setStyle(new Notification.BigTextStyle().bigText((ctx.isEmpty() ? "" : "Changes " + ctx + "\n") + ev.optString("detail")))
+                        .setStyle(new Notification.BigTextStyle().bigText((ctx.isEmpty() ? "" : "Changes " + ctx + "\n") + body))
                         .setCategory(Notification.CATEGORY_REMINDER);
                 if (high) b.setSubText("Open Alfred and hold to run"); // risky ones need the press-and-hold
                 else {
@@ -299,7 +308,7 @@ public class AlfredoService extends Service {
             case "turn_end": {
                 String text = ev.optString("text", "").trim();
                 if (text.isEmpty()) return;
-                b = new Notification.Builder(this, CH_REPLIES)
+                b = new Notification.Builder(this, inFocus ? CH_QUIET : CH_REPLIES)
                         .setContentTitle(ev.optString("rule").isEmpty() ? "Alfred" : ev.optString("rule"))
                         .setContentText(text)
                         .setStyle(new Notification.BigTextStyle().bigText(text.length() > 1200 ? text.substring(0, 1200) + "…" : text));
@@ -307,7 +316,7 @@ public class AlfredoService extends Service {
                 break;
             }
             case "file": {
-                b = new Notification.Builder(this, CH_REPLIES)
+                b = new Notification.Builder(this, inFocus ? CH_QUIET : CH_REPLIES)
                         .setContentTitle("Alfred sent you a file")
                         .setContentText(ev.optString("name") + " · tap to open Alfred and save it");
                 id = "file-" + ev.optString("id");
@@ -316,8 +325,10 @@ public class AlfredoService extends Service {
             case "crew": { // a teammate's Alfred: a message, a task, an answer
                 String text = ev.optString("text");
                 boolean ring = ev.optBoolean("ring"); // an alarm: sounds like a reminder. A second key is given in the app, never here.
+                boolean isKey = "key".equals(ev.optString("kind"));
                 if (ring) Reminders.channel(this);
-                b = new Notification.Builder(this, ring ? Reminders.CH : "key".equals(ev.optString("kind")) ? CH_APPROVALS : CH_REPLIES)
+                String ch = ring ? Reminders.CH : isKey ? CH_APPROVALS : (inFocus ? CH_QUIET : CH_REPLIES);
+                b = new Notification.Builder(this, ch)
                         .setContentTitle(ev.optString("title", "Crew"))
                         .setContentText(text)
                         .setStyle(new Notification.BigTextStyle().bigText(text));
@@ -326,13 +337,14 @@ public class AlfredoService extends Service {
                     b.addAction(crewAction("Accept", pcId, item, "accept"));
                     b.addAction(crewAction("Decline", pcId, item, "decline"));
                     id = "crew-" + item;
-                } else id = "crew-" + ev.optString("item", ev.optString("alarm", ev.optString("key", ev.optString("ask", ev.optString("pid", "news")))));
+                } else id = "crew-" + ev.optString("item", ev.optString("room", ev.optString("skill", ev.optString("alarm", ev.optString("key", ev.optString("ask", ev.optString("pid", "news")))))));
                 break;
             }
             case "alert": {
                 String level = ev.optString("level");
                 boolean briefing = "briefing".equals(ev.optString("kind"));
-                b = new Notification.Builder(this, CH_WATCH)
+                String ch = (inFocus && !"bad".equals(level)) ? CH_QUIET : CH_WATCH;
+                b = new Notification.Builder(this, ch)
                         .setContentTitle(briefing ? "Your briefing" : level.equals("ok") ? "Sorted" : level.equals("bad") ? "Something's wrong" : "Worth a look")
                         .setContentText(ev.optString("text"))
                         .setStyle(new Notification.BigTextStyle().bigText(ev.optString("text")));

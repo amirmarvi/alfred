@@ -4,6 +4,7 @@
 // Build: macos/install.sh (swiftc, no Xcode project).
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import IOKit.pwr_mgt
 import Speech
 import WebKit
@@ -352,6 +353,140 @@ final class Listener: NSObject {
     }
 }
 
+// Bridge exposed inside pill.html so Esc hides the floating panel and Expand opens the full window.
+let pillBridge = """
+(() => {
+  window.AlfredPill = {
+    hide: () => webkit.messageHandlers.pill.postMessage({ cmd: "hide" }),
+    expand: () => webkit.messageHandlers.pill.postMessage({ cmd: "expand" }),
+  };
+})();
+"""
+
+/// Frameless NSPanel that still accepts keyboard focus cleanly when summoned via Option+Space.
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Spotlight-style floating quick command pill summoned from anywhere with Option+Space.
+final class QuickPanel: NSObject, NSWindowDelegate, WKScriptMessageHandler {
+    private var panel: KeyPanel?
+    private var web: WKWebView?
+    private let listener = Listener()
+    private let onExpand: () -> Void
+    private let isBlocked: () -> Bool
+
+    init(onExpand: @escaping () -> Void, isBlocked: @escaping () -> Bool) {
+        self.onExpand = onExpand
+        self.isBlocked = isBlocked
+    }
+
+    func toggle() {
+        if let p = panel, p.isVisible {
+            hide()
+        } else {
+            show()
+        }
+    }
+
+    func show() {
+        if isBlocked() { onExpand(); return }
+        if panel == nil { build() }
+        guard let p = panel else { return }
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        if let f = screen?.visibleFrame {
+            let w: CGFloat = 680, h: CGFloat = 440
+            let x = f.origin.x + (f.size.width - w) / 2
+            let y = f.origin.y + f.size.height * 0.62 - h / 2
+            p.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        }
+        p.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        web?.evaluateJavaScript("window.__pillFocus?.()")
+    }
+
+    func hide() {
+        listener.handle(["cmd": "abort"])
+        panel?.orderOut(nil)
+    }
+
+    func unload() {
+        hide()
+        web?.loadHTMLString("", baseURL: nil)
+        panel = nil
+        web = nil
+    }
+
+    private func build() {
+        guard let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return }
+        let conf = WKWebViewConfiguration()
+        conf.websiteDataStore = .default()
+        conf.mediaTypesRequiringUserActionForPlayback = []
+        conf.userContentController.addUserScript(WKUserScript(source: speechShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        conf.userContentController.addUserScript(WKUserScript(source: pillBridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        conf.userContentController.add(self, name: "speech")
+        conf.userContentController.add(self, name: "pill")
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 680, height: 440), configuration: conf)
+        wv.setValue(false, forKey: "drawsBackground")
+        wv.autoresizingMask = [.width, .height]
+        wv.load(URLRequest(url: URL(string: "\(base)/pill.html#t=\(token)")!))
+        listener.web = wv
+
+        let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 440),
+                         styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.isMovableByWindowBackground = true
+        p.delegate = self
+        p.contentView = wv
+        panel = p
+        web = wv
+    }
+
+    func windowDidResignKey(_ notification: Notification) { hide() }
+
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        if message.name == "speech" { listener.handle(body); return }
+        if message.name == "pill", let cmd = body["cmd"] as? String {
+            if cmd == "hide" { hide() }
+            else if cmd == "expand" { hide(); onExpand() }
+        }
+    }
+}
+
+/// Global Option+Space hotkey via Carbon RegisterEventHotKey (no Accessibility permission needed).
+final class GlobalHotkey {
+    private var ref: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private let onFire: () -> Void
+
+    init(onFire: @escaping () -> Void) {
+        self.onFire = onFire
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+            guard let userData else { return noErr }
+            let me = Unmanaged<GlobalHotkey>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async { me.onFire() }
+            return noErr
+        }, 1, &spec, selfPtr, &handler)
+        let id = EventHotKeyID(signature: OSType(0x414C4652), id: 1)  // 'ALFR'
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &ref)
+    }
+
+    deinit {
+        if let ref { UnregisterEventHotKey(ref) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     var window: NSWindow!
     var web: WKWebView!
@@ -361,6 +496,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var blocked: String? = "starting"
     var saver: Saver!
     var lockPanel: LockPanel!
+    var quick: QuickPanel!
+    var hotkey: GlobalHotkey?
+    var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
@@ -396,6 +534,78 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.gate() }
         saver = Saver(blocked: { [weak self] in self?.blocked != nil })
         lockPanel = LockPanel(onLock: { [weak self] in self?.saver.hide() })
+        quick = QuickPanel(onExpand: { [weak self] in self?.showMain() }, isBlocked: { [weak self] in self?.blocked != nil })
+        hotkey = GlobalHotkey { [weak self] in self?.quick.toggle() }
+        buildStatusBar()
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.pollTrayStatus() }
+    }
+
+    func showMain() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func buildStatusBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "A"
+        item.button?.font = .systemFont(ofSize: 13, weight: .bold)
+        let m = NSMenu()
+        let qItem = NSMenuItem(title: "Quick Command (⌥Space)", action: #selector(toggleQuick), keyEquivalent: "")
+        qItem.target = self; m.addItem(qItem)
+        let oItem = NSMenuItem(title: "Open Alfred", action: #selector(openMainMenu), keyEquivalent: "")
+        oItem.target = self; m.addItem(oItem)
+        m.addItem(.separator())
+        let fItem = NSMenuItem(title: "Focus mode (1 hour)", action: #selector(focusHour), keyEquivalent: "")
+        fItem.target = self; m.addItem(fItem)
+        let accItem = NSMenuItem(title: "Access", action: nil, keyEquivalent: "")
+        let accMenu = NSMenu()
+        for (lbl, mode) in [("Ask first", "ask"), ("Risky only", "risky"), ("Full", "full")] {
+            let sub = NSMenuItem(title: lbl, action: #selector(setAccessMode(_:)), keyEquivalent: "")
+            sub.representedObject = mode; sub.target = self; accMenu.addItem(sub)
+        }
+        accItem.submenu = accMenu; m.addItem(accItem)
+        m.addItem(.separator())
+        m.addItem(withTitle: "Quit Alfred", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = m
+        statusItem = item
+    }
+
+    @objc func toggleQuick() { quick.toggle() }
+    @objc func openMainMenu() { showMain() }
+    @objc func focusHour() { postCore("/api/calendar/focus", ["minutes": 60, "reason": "Focus mode"]) }
+    @objc func setAccessMode(_ sender: NSMenuItem) {
+        if let mode = sender.representedObject as? String { postCore("/api/access", ["access": mode], method: "PUT") }
+    }
+
+    private func postCore(_ path: String, _ payload: [String: Any], method: String = "POST") {
+        guard let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty, let url = URL(string: base + path),
+              let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.httpBody = data
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: req).resume()
+    }
+
+    private func pollTrayStatus() {
+        guard blocked == nil,
+              let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty, let url = URL(string: base + "/api/events?wait=0") else {
+            DispatchQueue.main.async { self.statusItem?.button?.title = "A" }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let data,
+                  let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pend = j["pending"] as? [Any] else { return }
+            DispatchQueue.main.async {
+                self?.statusItem?.button?.title = pend.isEmpty ? "A" : "A●"
+            }
+        }.resume()
     }
 
     // The VPN gate: without the tunnel to the live server, Alfred's page is unloaded and covered.
@@ -435,6 +645,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             shieldText.stringValue = why
             shield.isHidden = false
             listener.handle(["cmd": "abort"])
+            quick?.unload()
             web.loadHTMLString("", baseURL: nil)  // nothing of Alfred stays alive behind the cover
         } else {
             shield.isHidden = true
