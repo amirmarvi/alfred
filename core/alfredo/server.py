@@ -23,6 +23,7 @@ from .agents import Agents
 from .auth import Auth
 from .brain import Butler
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
+from .crewjobs import Jobs
 from .crewbox import BadEnvelope
 from .gate import vpn_state
 from . import skills
@@ -183,6 +184,7 @@ async def lifespan(_app: FastAPI):
     claude_login.cancel()
     codex_login.cancel()
     await agents.shutdown()
+    await crew_jobs.shutdown()
     await teams.shutdown()
     await butler.stop()
 
@@ -352,6 +354,8 @@ butler.agents = agents
 crew = Crew(HOME, peers, reminders, broadcast, USER, hub_key=lambda: updater.key, hub_url=hub_url, addresses=_addresses,
             allowed=lambda: vpn_state()["ok"])
 butler.crew = crew
+crew.jobs = crew_jobs = Jobs(HOME, crew, lambda task, state_file, emit: Butler(HOME, task["folder"], USER, emit, records, state_file=state_file, task=task),
+                             lambda: {n: WORKDIR / n for n in _project_names()})
 
 
 # ---- team tasks: one goal, planned by one model and done by several (team.py) ----
@@ -1143,8 +1147,10 @@ async def crew_own(body: dict, request: Request):
     """Another of this person's own linked computers copies the crew. Linked-computer keys only."""
     _device(request, peer=True)
     try:
-        return crew.own_answer(body or {})
-    except (ValueError, TypeError):
+        body = body or {}
+        took = {"took": await crew.own_job(body["job"])} if isinstance(body.get("job"), dict) and crew.id and body.get("pid") == crew.id.pid else {}
+        return crew.own_answer(body) | took
+    except (ValueError, TypeError, KeyError, PermissionError):
         raise HTTPException(400, "Not a crew request")
 
 
@@ -1220,7 +1226,7 @@ async def crew_send_file(pid: str, request: Request):
 async def crew_person(pid: str, what: str, body: dict, request: Request):
     _device(request)
     do = {"say": lambda: crew.say(pid, body.get("text")), "read": lambda: crew.read(pid), "accept": lambda: crew.accept(pid),
-          "trust": lambda: crew.trust(pid, bool(body.get("auto"))), "remove": lambda: crew.remove(pid)}.get(what)
+          "trust": lambda: crew.trust(pid, body.get("auto"), body.get("jobs")), "remove": lambda: crew.remove(pid)}.get(what)
     if not do:
         raise HTTPException(404, "No such thing")
     await _crew_do(do())
@@ -1231,7 +1237,32 @@ async def crew_person(pid: str, what: str, body: dict, request: Request):
 async def crew_add(body: dict, request: Request):
     _device(request)
     return await _crew_do(crew.add(body.get("title"), "reminder" if body.get("kind") == "reminder" else "task", body.get("who"), body.get("due"),
-                                   body.get("notes") or "", body.get("checklist"), body.get("list"), body.get("tz")))
+                                   body.get("notes") or "", body.get("checklist"), body.get("list"), body.get("tz"), bool(body.get("job"))))
+
+
+# ---- a task done by both Alfreds (crewjobs.py) ----
+@app.get("/api/crew/jobs")
+async def crew_job_choices(request: Request):
+    _device(request)
+    return {"projects": _project_names(), "brain": butler.engine_label, "asks_out": butler.engine not in ("claude", "api")}
+
+
+@app.get("/api/crew/jobs/{iid}")
+async def crew_job_view(iid: str, request: Request):
+    _device(request)
+    if iid not in crew_jobs.jobs:
+        raise HTTPException(404, "Alfred isn't on that one")
+    return crew_jobs.view(iid)
+
+
+@app.post("/api/crew/jobs/{iid}/{what}")
+async def crew_job_do(iid: str, what: str, body: dict, request: Request):
+    _device(request)
+    do = {"start": lambda: crew_jobs.start(iid, str(body.get("folder") or ""), body.get("text") or ""),
+          "say": lambda: crew_jobs.say(iid, body.get("text")), "stop": lambda: crew_jobs.stop(iid)}.get(what)
+    if not do:
+        raise HTTPException(404, "No such thing")
+    return await _crew_do(do())
 
 
 @app.post("/api/crew/items/{iid}/{act}")
@@ -1542,7 +1573,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
             await asyncio.wait_for(feed_changed.wait(), deadline - time.monotonic())
         except asyncio.TimeoutError:
             break
-    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending(),
+    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending() + crew_jobs.pending(),
             "reminders_rev": f"{reminders.me['id']}:{reminders_rev}"}
 
 
@@ -1550,7 +1581,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
 async def approve(body: dict, request: Request):
     dev = _device(request)
     aid, allow = str(body.get("id")), bool(body.get("allow"))
-    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"])
+    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"])
     return {"ok": True}
 
 
@@ -1574,7 +1605,7 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=4503)
         return
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}
-    hello["pending"] = hello["pending"] + agents.pending() + teams.pending()
+    hello["pending"] = hello["pending"] + agents.pending() + teams.pending() + crew_jobs.pending()
     q: asyncio.Queue = asyncio.Queue()
     q.put_nowait(json.dumps(hello, ensure_ascii=False))  # first in its queue, so nothing overtakes it
     outbox[ws] = q
@@ -1588,7 +1619,7 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.say(str(msg["text"])[:8000], msg.get("cid"))
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
-                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"])
+                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"])
             elif kind == "interrupt":
                 await butler.interrupt()
             elif kind == "reset":

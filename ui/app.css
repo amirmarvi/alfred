@@ -1323,6 +1323,18 @@ form.cr-form#cr-edit { margin-top: 16px; }
 .cr-say input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .team .cr-form .btn:not(.solid):not(.amber):not(.danger) { color: var(--ink); }
 #ci-make { width: auto; height: 42px; }
+.cr-joint { margin: 14px 0 20px; padding: 4px 16px 12px; border: 1px solid var(--hair); border-radius: 14px; background: var(--surface); }
+.cr-live, .cr-now.working, .cr-now.waiting { color: var(--lens); }
+.cr-now { margin: 0 0 8px; font-size: 14px; color: var(--mute); overflow-wrap: anywhere; }
+.cr-line label[hidden] { display: none; }
+.cr-now.asking, .cr-live.asking { color: var(--amber, #F4C430); }
+.cr-q { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-talk { list-style: none; margin: 8px 0; padding: 0; max-height: 380px; overflow-y: auto; scrollbar-width: thin; }
+.cr-talk li { padding: 7px 0; }
+.cr-talk p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cr-talk small, .cr-talk .step { color: var(--mute); font-size: 13px; overflow-wrap: anywhere; }
+.cr-talk .us b { color: var(--lens); }
+.cr-joint .cr-say { padding: 10px 0 4px; }
 .cr-qr svg { width: 260px; height: 260px; display: block; border-radius: 8px; }
 .team .hint.bad { color: var(--bad); }
 #crew button:focus-visible, #crew .icon-btn:focus-within { outline: 2px solid var(--lens); outline-offset: 2px; }

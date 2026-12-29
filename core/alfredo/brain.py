@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    HookMatcher,
     ClaudeSDKClient,
     PermissionResultAllow,
     PermissionResultDeny,
@@ -106,7 +107,8 @@ sends a task a follow-up; agent_stop stops one. Files it sends reach {user}'s ph
 
 The crew: {user}'s teammates, each with an Alfred of their own (menu: Crew). crew_list shows them, {user}'s tasks
 and shared lists, and with a name, the conversation with that person. crew_say sends someone a message or a file,
-crew_add makes a task or a reminder (for {user}, for a teammate, or in a shared list), crew_act changes one (done,
+crew_add makes a task or a reminder (for {user}, for a teammate, or in a shared list; with `alfreds` true when {user} wants
+the teammate's Alfred to do it, together with you), crew_job lets Alfred do a task a teammate gave {user}, crew_act changes one (done,
 accept, decline, propose another time, comment, ...). "Remind Sara at five" is crew_add with kind reminder; a reminder
 for {user} alone stays reminder_add. A teammate has to accept before it's on their list, so say you've asked them,
 not that it's set. Only send what {user} asked you to send, and never a file, log or detail they didn't mention.
@@ -164,7 +166,7 @@ AGENT_READ = {"mcp__alfred__agents_list", "mcp__alfred__agent_tasks"}
 AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop",
                             "mcp__alfred__team_plan"}
 CREW_READ = "mcp__alfred__crew_list"
-CREW_SEND = {"mcp__alfred__crew_say", "mcp__alfred__crew_add", "mcp__alfred__crew_act"}
+CREW_SEND = {"mcp__alfred__crew_say", "mcp__alfred__crew_add", "mcp__alfred__crew_act", "mcp__alfred__crew_job"}
 # Skills and the tools they use: reading a guide, kubectl get/top/logs, and a new file in Alfred's documents
 # folder (never overwriting). None changes anything, so none asks.
 SKILL_TOOLS = {"mcp__alfred__use_skill", "mcp__alfred__cluster_health", "mcp__alfred__find_logs", "mcp__alfred__make_document"}
@@ -240,6 +242,11 @@ def describe_tool(name: str, data: dict[str, Any]) -> tuple[str, str]:
         "mcp__alfred__crew_say": (f"Wrote to {g('to', 'a teammate')}", g("text", "") or g("file", "")),
         "mcp__alfred__crew_add": (f"Asked {g('who')} to" if g("who") else "Added a task", g("title", "")),
         "mcp__alfred__crew_act": ("Changed a task", f"{g('act', '')} {g('text', '') or g('id', '')}".strip()),
+        "mcp__alfred__crew_job": ("Told Alfred about a shared task", g("text", "") or g("do", "")),
+        "mcp__alfred__job_talk": ("Wrote to the other Alfred", g("text", "")),
+        "mcp__alfred__job_ask_person": ("Asked you", g("question", "")),
+        "mcp__alfred__job_finish": ("Reported", g("text", "")),
+        "mcp__alfred__job_send_file": ("Sent a file over", g("path", "")),
         "mcp__alfred__use_skill": ("Opened the guide", g("name", "")),
         "mcp__alfred__cluster_health": ("Checked the cluster", g("context", "") or g("namespace", "")),
         "mcp__alfred__find_logs": ("Searched the logs of", f"{g('namespace', '')}/{g('target', '')} {g('pattern', '')}".strip()),
@@ -257,6 +264,14 @@ def approval_text(name: str, data: dict[str, Any]) -> tuple[str, str]:
         return f"Change {Path(data.get('file_path', 'a file')).name}", data.get("file_path", "") + "\n\n" + str(data.get("new_string", ""))[:1500]
     if name == "Write":
         return f"Write {Path(data.get('file_path', 'a file')).name}", data.get("file_path", "") + "\n\n" + str(data.get("content", ""))[:1500]
+    if name in ("mcp__alfred__job_talk", "mcp__alfred__job_finish"):
+        return "Send this to your teammate's Alfred", str(data.get("text", ""))[:4000]
+    if name == "mcp__alfred__job_send_file":
+        return f"Send {Path(str(data.get('path', 'a file'))).name} to your teammate", str(data.get("path", ""))
+    if name in ("Read", "Grep", "Glob"):  # only asked beside a teammate's Alfred
+        return "Let Alfred look at this for a teammate's task", "\n".join(f"{k}: {v}" for k, v in data.items())[:2000]
+    if name == "mcp__alfred__crew_job":
+        return "Alfred and a shared task", "\n".join(f"{k}: {v}" for k, v in data.items() if v)[:2000]
     if name == "mcp__alfred__crew_say":
         return f"Send this to {data.get('to', 'a teammate')}", "\n\n".join(str(data[k]) for k in ("text", "file") if data.get(k))[:2000]
     if name == "mcp__alfred__crew_add":
@@ -284,12 +299,13 @@ class Butler:
         self.outbox = home / "outbox"  # files sent to the phone: outbox/<id>/<name>, served by /api/files/<id>
         self.outbox.mkdir(mode=0o700, exist_ok=True)
         self.reminders = None  # reminders.Reminders, set by the server
+        self.task = task      # set when this Butler is doing a task another computer's Alfred handed over
+        self.joint = bool(task and task.get("crew"))  # working with a teammate's Alfred (crewjobs.py): its own rules, tools and gate
         self._tools = self._make_tools()
         self._mem_seen = 0.0
         self.state_file = state_file or home / "state.json"
         # Where a chat-API brain keeps this conversation: a task has its own, never the person's.
         self.api_dir = (state_file.parent / (state_file.name.removesuffix(".state.json") + ".api-threads")) if state_file else home / "api-threads"
-        self.task = task      # set when this Butler is doing a task another computer's Alfred handed over
         self.agents = None    # agents.Agents, set by the server (the main Butler only)
         self.teams = None     # team.Teams, likewise
         self.crew = None      # crew.Crew, likewise
@@ -340,6 +356,9 @@ class Butler:
             system_prompt={"type": "preset", "preset": "claude_code",
                            "append": self._persona()},
             can_use_tool=self._can_use_tool,
+            # Claude Code lets some reads through without asking us; beside a teammate's Alfred every call is checked first.
+            **({"tools": ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "WebSearch", "WebFetch", "TodoWrite"], "strict_mcp_config": True,
+                "hooks": {"PreToolUse": [HookMatcher(hooks=[self._joint_hook], timeout=1000, on_failure="block")]}} if self.joint else {}),
             include_partial_messages=True,
             # The engine sends each message as one JSON line. Reading back a PDF or a photo puts the
             # whole file in one line, far past the SDK's 1 MB default ("JSON message exceeded maximum
@@ -356,6 +375,8 @@ class Butler:
 
     def _persona(self) -> str:
         self._mem_seen = self.records.memory_mtime()
+        if self.joint:
+            return self.task["persona"]()
         return PERSONA.format(user=self.user.title(), host=platform.node(),
                               machine={"darwin": "Mac", "win32": "Windows PC"}.get(sys.platform, "Linux PC"), workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
@@ -683,7 +704,7 @@ class Butler:
                 prompt = (f"(You've just taken over this conversation on {self.engine_label}; until now it ran on another "
                           f"account or engine. The latest part of it, for context only:\n\n{handoff}\n\n"
                           f"Carry on from there.)\n\n{prompt}")
-            if self.records.memory_mtime() != self._mem_seen:
+            if not self.joint and self.records.memory_mtime() != self._mem_seen:
                 self._mem_seen = self.records.memory_mtime()
                 prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{prompt}"
             try:
@@ -846,6 +867,9 @@ class Butler:
     # ---- files to the phone ----
     def _make_tools(self):
         butler = self
+        if self.joint:
+            self.tool_list = self.task["tools"]
+            return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
 
         @tool("send_to_phone",
               "Send a file from this computer to the user's phone and app window, where it shows as a card "
@@ -1129,6 +1153,9 @@ class Butler:
             when = time.strftime(" due %a %Y-%m-%d %H:%M", time.localtime(i["due"])) if i["due"] else ""
             who = "you" if i["mine"] else i["names"].get(i["who"], "nobody yet")
             more = f"; wants {time.strftime('%a %Y-%m-%d %H:%M', time.localtime(i['proposed']))} instead" if i["proposed"] else ""
+            w = i.get("work")
+            if w and w["state"] in ("working", "waiting", "asking"):
+                more += f"; Alfred is {'asking the person: ' + w['q'][:300] if w['state'] == 'asking' else 'on it'}"
             return f"- [{i['id']}] {i['kind']} \"{i['title']}\" for {who}, from {i['names'].get(i['by'], '')}: {i['state']}{when}{more}"
 
         @tool("crew_list", "The person's crew: teammates (online or not), tasks and reminders between them, shared lists. With "
@@ -1193,6 +1220,7 @@ class Butler:
                   "at": {"type": "string", "description": "When it's due (ISO local time or HH:MM); a reminder needs it"},
                   "in_minutes": {"type": "number"}, "notes": {"type": "string"},
                   "checklist": {"type": "array", "items": {"type": "string"}},
+                  "alfreds": {"type": "boolean", "description": "The teammate's Alfred may do it, asking you (Alfred) what's unclear"},
                   "list": {"type": "string", "description": "A shared list's id"}}, "required": ["title"]})
         async def crew_add(args: dict) -> dict:
             if (r := no_crew()):
@@ -1201,7 +1229,7 @@ class Butler:
                 who = butler.crew.find(args["who"]) if args.get("who") else None
                 due = {"in_minutes": args["in_minutes"]} if args.get("in_minutes") else args.get("at")
                 i = await butler.crew.add(args.get("title"), args.get("kind") or "task", who, due, args.get("notes") or "",
-                                          args.get("checklist"), args.get("list"))
+                                          args.get("checklist"), args.get("list"), job=bool(args.get("alfreds")))
             except KeyError:
                 return bad("No such list.")
             except (ValueError, TypeError) as e:
@@ -1236,7 +1264,29 @@ class Butler:
                 return bad(f"Not changed: {e}")
             return ok("Deleted." if i.get("gone") else "Changed. " + crew_line(i))
 
-        self.tool_list = [crew_list, crew_say, crew_add, crew_act, send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
+        @tool("crew_job", "A teammate's task done by Alfred himself, together with the teammate's Alfred. `start` a task they gave the "
+              "person (with `folder`, the name of the one project he may read, if it needs one), `say` the person's answer to what he "
+              "asked, or `stop` it.",
+              {"type": "object", "properties": {"id": {"type": "string"}, "do": {"type": "string", "enum": ["start", "say", "stop"]},
+                                                "folder": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "do"]})
+        async def crew_job(args: dict) -> dict:
+            if (r := no_crew()):
+                return r
+            jobs, iid, what = butler.crew.jobs, str(args.get("id", "")), args.get("do")
+            try:
+                if what == "start":
+                    await jobs.start(iid, str(args.get("folder") or ""), str(args.get("text") or ""))
+                elif what == "say":
+                    await jobs.say(iid, args.get("text"))
+                else:
+                    await jobs.stop(iid)
+            except KeyError:
+                return bad("No such task, or Alfred isn't on it.")
+            except (ValueError, PermissionError) as e:
+                return bad(str(e))
+            return ok({"start": "He's on it, in a conversation of its own.", "say": "Passed on."}.get(what, "Stopped."))
+
+        self.tool_list = [crew_list, crew_say, crew_add, crew_act, crew_job, send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
                           agents_list, agent_task, agent_tasks, agent_message, agent_stop, team_plan,
                           use_skill, make_document, cluster_health, find_logs]
         return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=self.tool_list)
@@ -1280,8 +1330,21 @@ class Butler:
             if i >= keep or d.stat().st_mtime < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
 
+    async def _joint_hook(self, call: dict, _id: str | None, _ctx: Any) -> dict:
+        res = await self._can_use_tool(call["tool_name"], call.get("tool_input") or {}, None)
+        ok = isinstance(res, PermissionResultAllow)
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" if ok else "deny",
+                                       "permissionDecisionReason": "" if ok else res.message}}
+
     async def _can_use_tool(self, name: str, data: dict[str, Any], _ctx: Any):
         _, summary = describe_tool(name, data)
+        if self.joint:  # a teammate's words steer this one: the access setting and the usual free passes don't count
+            need, who = self.task["gate"](name, data), f"with a teammate: {self.task['title']}"[:200]
+            if need == "ask":
+                risk, context = await asyncio.to_thread(assess, name, data)
+                return await self._ask_person(name, data, summary, risk, context)
+            self.records.audit(name, summary, "auto" if not need else "normal", "auto" if not need else "denied", who)
+            return PermissionResultAllow() if not need else PermissionResultDeny(message="That tool isn't available in this task.")
         if name in READ_ONLY_TOOLS or name in (SEND_TOOL, REMINDER_READ):  # sending only reaches this user's paired devices
             return PermissionResultAllow()
         if name in AGENT_READ or name == CREW_READ:
@@ -1318,6 +1381,9 @@ class Butler:
         if access == "full" or (access == "risky" and risk != "high"):
             self.records.audit(name, summary, risk, "auto", None, context)
             return PermissionResultAllow()
+        return await self._ask_person(name, data, summary, risk, context)
+
+    async def _ask_person(self, name: str, data: dict[str, Any], summary: str, risk: str, context):
         title, detail = approval_text(name, data)
         approval_id = uuid.uuid4().hex[:12]
         fut: asyncio.Future = asyncio.get_running_loop().create_future()

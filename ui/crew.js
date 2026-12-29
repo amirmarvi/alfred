@@ -5,7 +5,9 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const OVER = ["done", "cancelled"];
+const WORK = { working: "Alfred is on it", waiting: "The Alfreds are talking", asking: "Alfred needs your answer" };
 const STATE = { offered: "Waiting for a yes", open: "On the list", doing: "In progress", done: "Done", declined: "Said no", cancelled: "Cancelled" };
+const BUSY = ["working", "waiting", "asking"];
 const TICK = { sending: "Sending", hub: "Waiting for their computer", delivered: "Delivered" };
 const size = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 const clock = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -20,7 +22,7 @@ const epoch = (v) => (v ? new Date(v).getTime() / 1000 : null);
 
 export function makeCrew({ api, getFile, toast, copy, onCount }) {
   const root = $("crew"), rail = $("crew-rail"), main = $("crew-main");
-  let v = null, at = { page: "mine" }, msgs = [], msgsFor = "", timer = 0, loading = null, again = false, drawn = "";
+  let v = null, at = { page: "mine" }, msgs = [], msgsFor = "", job = null, jobFor = "", choices = null, timer = 0, loading = null, again = false, drawn = "";
 
   const json = async (path, opt) => {
     const r = await api(path, opt).catch(() => null);
@@ -36,6 +38,8 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
   const friends = () => v.people.filter((p) => p.state === "friend");
   const offers = () => v.items.filter((i) => i.mine && i.state === "offered");
   const answers = () => v.items.filter((i) => i.owned && !i.mine && (i.proposed || i.state === "declined"));
+  const asks = () => v.items.filter((i) => i.work?.state === "asking");
+  const startable = (i) => i.mine && i.by !== v.me.pid && i.kind === "task" && !OVER.includes(i.state) && !BUSY.includes(i.work?.state) && friends().some((p) => p.pid === i.by);
   const asking = () => v.people.filter((p) => p.state === "asking");
   const initial = (n) => esc([...String(n).trim()][0]?.toUpperCase() || "?");
   const face = (p) => `<i class="cr-face${p.online ? " on" : ""}" aria-hidden="true">${initial(p.name)}</i>`;
@@ -48,10 +52,15 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
         again = false;
         v = await json("/api/crew");
         if (at.page === "chat" && !root.hidden) { msgs = (await json(`/api/crew/people/${at.id}/messages`)).items; msgsFor = at.id; }
+        if (at.page === "item" && !root.hidden) {
+          const i = v.items.find((x) => x.id === at.id), id = at.id;
+          job = i?.work ? await json(`/api/crew/jobs/${id}`).catch(() => null) : null; jobFor = id;
+          if (i && startable(i) && !choices) choices = await json("/api/crew/jobs").catch(() => null);
+        }
       } while (again);
     })();
     try { await loading; } finally { loading = null; }
-    onCount(asking().length + offers().length + answers().length + friends().reduce((n, p) => n + p.unread, 0));
+    onCount(asking().length + offers().length + answers().length + asks().length + friends().reduce((n, p) => n + p.unread, 0));
     if (!root.hidden) draw();
   }
   const quietly = () => load().catch(() => {});
@@ -66,7 +75,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       ${asking().map((p) => `<section class="cr-ask"><p><b dir="auto">${esc(p.name)}</b> wants to join your crew.</p>
         <p class="cr-code">Safety code <span dir="ltr">${p.code}</span></p>
         <div class="cr-acts"><button class="btn amber" type="button" data-yes="${p.pid}">Let them in</button><button class="btn" type="button" data-no="${p.pid}">No</button></div></section>`).join("")}
-      <nav aria-label="Lists">${tab("mine", "", "My list", mine.length, offers().length)}${tab("asked", "", "Asked of others", asked.length, answers().length)}
+      <nav aria-label="Lists">${tab("mine", "", "My list", mine.length, offers().length + asks().filter((i) => i.mine).length)}${tab("asked", "", "Asked of others", asked.length, answers().length + asks().filter((i) => !i.mine).length)}
       ${v.lists.map((l) => tab("list", l.id, l.name, open.filter((i) => i.list === l.id).length)).join("")}</nav>
       ${friends().length ? `<button class="link cr-new" type="button" data-page="newlist">New shared list</button>` : ""}
       <h3>People</h3>
@@ -92,14 +101,15 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     let ask = "";
     if (i.mine && i.state === "offered") ask = i.proposed ? `<p class="cr-note">You suggested ${when(i.proposed)}. Waiting for ${esc(who(i.owner))}.</p>`
       : `<div class="cr-acts"><button class="btn amber" type="button" data-act="accept" data-id="${i.id}">Accept</button>
-        <button class="btn" type="button" data-other="${i.id}">Another time</button><button class="btn" type="button" data-act="decline" data-id="${i.id}">Decline</button></div>`;
+        ${i.job && startable(i) && at.page !== "item" ? `<button class="btn" type="button" data-page="item" data-id="${i.id}">Let Alfred do it</button>` : ""}<button class="btn" type="button" data-other="${i.id}">Another time</button><button class="btn" type="button" data-act="decline" data-id="${i.id}">Decline</button></div>`;
     else if (i.owned && i.proposed) ask = `<p class="cr-note">${esc(who(i.who))} suggests ${when(i.proposed)}.</p><div class="cr-acts"><button class="btn amber" type="button" data-act="agree" data-id="${i.id}">Agree</button><button class="btn" type="button" data-page="item" data-id="${i.id}">Change it</button></div>`;
     else if (can("take") && !over) ask = `<div class="cr-acts"><button class="btn" type="button" data-act="take" data-id="${i.id}">I'll do it</button></div>`;
+    if (i.work?.state === "asking" && at.page !== "item") ask += `<div class="cr-acts"><button class="btn amber" type="button" data-page="item" data-id="${i.id}">Answer Alfred</button></div>`;
     return `<li class="cr-row${over ? " over" : ""}">${box}<button class="cr-what" type="button" data-page="item" data-id="${i.id}">
       <span class="cr-title" dir="auto">${esc(i.title)}</span>
       <span class="cr-meta">${[i.kind === "reminder" ? "Reminder" : "", i.due ? `<span class="${late ? "late" : ""}">${when(i.due)}</span>` : "", people,
         !i.mine && i.who && !over ? STATE[i.state] : i.state === "doing" ? "In progress" : "", i.checklist.length ? `${i.checklist.filter((c) => c.done).length}/${i.checklist.length}` : "",
-        i.comments.length ? `${i.comments.length} comment${i.comments.length > 1 ? "s" : ""}` : "", i.waiting ? "Not sent yet" : ""].filter(Boolean).join(" · ")}</span></button>${ask}</li>`;
+        i.comments.length ? `${i.comments.length} comment${i.comments.length > 1 ? "s" : ""}` : "", BUSY.includes(i.work?.state) ? `<span class="cr-live ${i.work.state}">${WORK[i.work.state]}</span>` : "", i.waiting ? "Not sent yet" : ""].filter(Boolean).join(" · ")}</span></button>${ask}</li>`;
   }
   function items() {
     if (at.page === "mine") return v.items.filter((i) => i.mine);
@@ -108,7 +118,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     return v.items.filter((i) => i.list === at.id);
   }
   function rows(all) {
-    const need = (i) => (i.mine && i.state === "offered") || (i.owned && !i.mine && (i.proposed || i.state === "declined"));
+    const need = (i) => i.work?.state === "asking" || (i.mine && i.state === "offered") || (i.owned && !i.mine && (i.proposed || i.state === "declined"));
     const first = all.filter(need), open = all.filter((i) => !need(i) && !OVER.includes(i.state));
     const over = all.filter((i) => OVER.includes(i.state)).sort((a, b) => b.updated - a.updated).slice(0, 30);
     return `${first.length ? `<h3>Needs your answer</h3><ul class="cr-rows ask">${first.map(row).join("")}</ul>` : ""}
@@ -122,7 +132,8 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     return `<form class="cr-add" id="cr-add"><input id="cr-title" dir="auto" maxlength="300" autocomplete="off" aria-label="What needs doing" placeholder="${at.page === "asked" ? "Ask someone to…" : "Add something to do…"}" required>
       <div class="cr-line"><label>For <select id="cr-who">${l ? `<option value="">Anyone</option>` : ""}${people.map(([p, n]) => `<option value="${esc(p)}" ${p === pick ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
       <label>By <input id="cr-due" type="datetime-local"></label>
-      <label class="cr-kind"><input id="cr-rem" type="checkbox"> Just a reminder</label><button class="btn" type="submit">Add</button></div></form>`;
+      <label class="cr-kind"><input id="cr-rem" type="checkbox"> Just a reminder</label>
+      <label class="cr-kind" id="cr-joint" hidden><input id="cr-job" type="checkbox" checked> Our Alfreds can work on it</label><button class="btn" type="submit">Add</button></div></form>`;
   }
   function drawItems() {
     const l = at.page === "list" ? v.lists.find((x) => x.id === at.id) : null;
@@ -131,13 +142,17 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       l ? `${esc(l.members.map(who).join(", "))}${l.owned ? ` <button class="link" type="button" data-page="editlist" data-id="${l.id}">Change</button>` : ""}` : "")}
       <div class="cr-scroll">${at.page === "asked" && !friends().length ? `<p class="hint cr-empty">Add a teammate first, then ask them for something here.</p>` : addForm()}<div id="cr-items">${rows(items())}</div></div>`;
     const f = $("cr-add");
+    if (f) {
+      const joint = () => { const p = v.people.find((x) => x.pid === $("cr-who").value); $("cr-joint").hidden = !p?.can.includes("job") || $("cr-rem").checked; };
+      $("cr-who").onchange = $("cr-rem").onchange = joint; joint();
+    }
     if (f) f.onsubmit = async (e) => {
       e.preventDefault();
       const b = f.querySelector("[type=submit]"); b.disabled = true;
       const ok = await run(() => post("/api/crew/items", { title: $("cr-title").value, who: $("cr-who").value || null, due: epoch($("cr-due").value), list: l?.id,
-        kind: $("cr-rem").checked ? "reminder" : "task", tz: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+        kind: $("cr-rem").checked ? "reminder" : "task", job: !$("cr-joint").hidden && $("cr-job").checked, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }));
       b.disabled = false;
-      if (ok) { f.reset(); $("cr-title").focus(); }
+      if (ok) { f.reset(); $("cr-who").onchange(); $("cr-title").focus(); }
     };
     wire(main);
   }
@@ -154,6 +169,35 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
   const top = (title, sub = "", back = "") => `<header class="cr-top"><button class="icon-btn cr-back" type="button" data-page="${back || "rail"}" aria-label="Back"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
     <div><h2 dir="auto">${esc(title)}</h2>${sub ? `<p>${sub}</p>` : ""}</div></header>`;
 
+  // ---------------- a task the two Alfreds do together
+  function jobBox(i) {
+    const w = i.work, other = esc(who(w?.role === "ask" ? i.who : i.by));
+    if (startable(i)) return `<section class="cr-joint"><h3>${w ? "Alfred stopped" : "Let Alfred do it"}</h3>${w?.q ? `<p class="hint" dir="auto">${esc(w.q)}</p>` : ""}
+      <p class="hint">${choices ? `${esc(choices.brain)} works on it here. ` : ""}${i.job ? `He asks ${other}'s Alfred what's unclear, and you when it's yours to decide.` : `${other} answers his questions themselves.`} ${choices?.asks_out ? `${esc(choices.brain)} can read files on this computer without asking, so every message he sends waits for your yes, and so does every change.` : "He can only read the folder you pick, and every command or change waits for your yes."}</p>
+      <form id="cj-start" class="cr-form"><label>Folder he may read<select id="cj-folder"><option value="">None</option>${(choices?.projects || []).map((n) => `<option>${esc(n)}</option>`).join("")}</select></label>
+      <label>Anything he should know (optional)<textarea id="cj-text" dir="auto" rows="2" maxlength="4000"></textarea></label>
+      <div class="cr-acts"><button class="btn ${i.state === "offered" ? "amber" : "solid"}" type="submit">${i.state === "offered" ? "Accept and let Alfred do it" : w ? "Start again" : "Let Alfred do it"}</button></div></form>${jobLog(i, other)}</section>`;
+    if (!w) return i.job && !i.mine && !OVER.includes(i.state) ? `<p class="hint">Your Alfred answers ${esc(who(i.who))}'s Alfred about this one, and asks you when he can't.</p>` : "";
+    const line = w.state === "working" ? esc(w.doing || "Thinking") : { waiting: `Waiting for ${other}${w.ai ? "'s Alfred" : ""}`, asking: "Needs your answer", done: "Finished", stopped: esc(w.q || "Stopped") }[w.state];
+    return `<section class="cr-joint"><h3>${w.role === "do" ? `Alfred, with ${other}'s Alfred` : `Your Alfred and ${other}'s`}</h3><p class="cr-now ${w.state}" role="status" dir="auto">${line}</p>${jobLog(i, other)}
+      ${w.state === "asking" ? `<p class="cr-q" dir="auto">${esc(w.q)}</p>` : ""}
+      ${w.state !== "done" ? `<form id="cj-say" class="cr-say"><textarea id="cj-word" dir="auto" rows="1" maxlength="4000" aria-label="${w.state === "asking" ? "Your answer" : "Tell Alfred something"}" placeholder="${w.state === "asking" ? "Your answer" : "Tell Alfred something"}" required></textarea><button class="btn ${w.state === "asking" ? "amber" : ""}" type="submit">Send</button></form>` : ""}
+      ${BUSY.includes(w.state) ? `<div class="cr-acts"><button class="btn" type="button" id="cj-stop">Stop Alfred</button></div>` : ""}</section>`;
+  }
+  function jobLog(i, other) {
+    const log = jobFor === i.id && job ? job.log : [];
+    const by = { us: "Your Alfred", them: `${other}'s Alfred`, me: "You" };
+    return log.length ? `<ol class="cr-talk" id="cj-log">${log.map((l) => (l.by === "step" ? `<li class="step" dir="auto">${esc(l.text)}</li>` : `<li class="${l.by}"><b>${by[l.by]}</b> <small>${clock(l.at)}</small><p dir="auto">${esc(l.text)}</p></li>`)).join("")}</ol>` : "";
+  }
+  function wireJob(i) {
+    const send = (what, data) => run(() => post(`/api/crew/jobs/${encodeURIComponent(i.id)}/${what}`, data));
+    const s = $("cj-start"), t = $("cj-say"), x = $("cj-stop"), l = $("cj-log");
+    if (l) l.scrollTop = l.scrollHeight;
+    if (s) s.onsubmit = async (e) => { e.preventDefault(); const b = s.querySelector("[type=submit]"); b.disabled = true; if (!await send("start", { folder: $("cj-folder").value, text: $("cj-text").value })) b.disabled = false; };
+    if (t) t.onsubmit = async (e) => { e.preventDefault(); const text = $("cj-word").value.trim(); if (!text) return; $("cj-word").value = ""; if (!await send("say", { text }) && $("cj-word")) $("cj-word").value = text; };
+    if (x) x.onclick = () => { x.disabled = true; send("stop", {}); };
+  }
+
   function drawItem() {
     const i = v.items.find((x) => x.id === at.id);
     if (!i) return go("mine", "", false);
@@ -161,7 +205,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     const l = v.lists.find((x) => x.id === i.list);
     const people = l ? l.members.map((p) => [p, who(p)]) : [[v.me.pid, "You"], ...friends().map((p) => [p.pid, p.name])];
     main.innerHTML = `${top(i.title, `${STATE[i.state]}${i.why ? `: ${esc(i.why)}` : ""} · ${i.who ? `${esc(who(i.who))}${i.by !== i.who ? `, asked by ${esc(who(i.by))}` : ""}` : "nobody has it yet"}${l ? ` · ${esc(l.name)}` : ""}`)}
-      <div class="cr-scroll"><ul class="cr-rows">${row(i)}</ul>
+      <div class="cr-scroll"><ul class="cr-rows">${row(i)}</ul>${jobBox(i)}
       ${i.checklist.length ? `<ul class="cr-check">${i.checklist.map((c) => `<li><button class="cr-box${c.done ? " on" : ""}" type="button" role="checkbox" aria-checked="${c.done}" aria-label="${esc(c.text)}" data-act="check" data-id="${i.id}" data-item="${c.id}" ${can("check") ? "" : "disabled"}></button><span dir="auto">${esc(c.text)}</span></li>`).join("")}</ul>` : ""}
       ${edit ? `<form id="cr-edit" class="cr-form"><label>What<input id="ce-title" dir="auto" maxlength="300" value="${esc(i.title)}" required></label>
         <div class="cr-two"><label>For<select id="ce-who">${l ? `<option value="">Anyone</option>` : ""}${people.map(([p, n]) => `<option value="${esc(p)}" ${p === i.who ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
@@ -174,7 +218,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
         ${can("delete") ? `<button class="btn danger" type="button" data-act="delete" data-id="${i.id}">Delete</button>` : ""}</div>
       <h3>Comments</h3><ul class="cr-comments">${i.comments.map((c) => `<li><b dir="auto">${esc(who(c.by))}</b> <small>${when(c.at)}</small><p dir="auto">${esc(c.text)}</p></li>`).join("")}</ul>
       <form id="cr-comment" class="cr-say"><input id="cc-text" dir="auto" maxlength="1000" autocomplete="off" aria-label="Comment" placeholder="Add a comment" required><button class="btn" type="submit">Send</button></form></div>`;
-    wire(main);
+    wire(main); wireJob(i);
     $("cr-comment").onsubmit = async (e) => { e.preventDefault(); const t = $("cc-text").value; $("cc-text").value = ""; if (!await act(i.id, "comment", { text: t })) $("cc-text").value = t; };
     if (edit) $("cr-edit").onsubmit = (e) => {
       e.preventDefault();
@@ -225,11 +269,14 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     const p = v.people.find((x) => x.pid === at.id); if (!p) return go("mine", "", false);
     main.innerHTML = `${top(p.name, "", "chat")}<div class="cr-scroll">
       <label class="cr-opt"><input type="checkbox" id="cp-auto" ${p.auto ? "checked" : ""}><span><b>Accept what they ask without asking me</b><br>Their tasks and reminders go straight onto your list and ring.</span></label>
+      <label class="cr-opt"><input type="checkbox" id="cp-jobs" ${p.jobs ? "checked" : ""}><span><b>Let Alfred start on their tasks by himself</b><br>When they offer a task to both Alfreds, yours accepts it and begins, without a project folder. Commands and changes still wait for your yes.</span></label>
+      ${p.can.includes("job") ? "" : `<p class="hint">${esc(p.name)}'s Alfred needs an update before the two Alfreds can work together.</p>`}
       <h3>Safety code</h3><p class="cr-bigcode" dir="ltr">${p.code}</p><p class="hint">Read it to each other once. If ${esc(p.name)} sees the same numbers, nobody is in between.</p>
-      <p class="hint">${esc(p.name)} can send you messages, files, tasks and reminders. They can't open your computer, talk to your Alfred or see anything you haven't shared.</p>
+      <p class="hint">${esc(p.name)} can send you messages, files, tasks and reminders. They can't open your computer or see anything you haven't shared. Their Alfred reaches yours only about a task you offered to both, or one you let Alfred do.</p>
       <div class="cr-acts"><button class="btn danger" type="button" id="cp-out">Remove from the crew</button></div></div>`;
     main.querySelector("[data-page]").dataset.id = p.pid; wire(main);
     $("cp-auto").onchange = (e) => run(() => post(`/api/crew/people/${p.pid}/trust`, { auto: e.target.checked }));
+    $("cp-jobs").onchange = (e) => run(() => post(`/api/crew/people/${p.pid}/trust`, { jobs: e.target.checked }));
     const b = $("cp-out"); b.onclick = async () => {
       if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = `Really remove ${p.name}?`; return; }
       if (await run(() => post(`/api/crew/people/${p.pid}/remove`))) go("mine");
@@ -289,7 +336,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
   const PAGES = { mine: drawItems, asked: drawItems, list: drawItems, item: drawItem, chat: drawChat, person: drawPerson, newlist: drawListForm, editlist: drawListForm, invite: drawInvite };
   function draw(fresh = false) {
     root.classList.toggle("at-rail", at.page === "rail");
-    const { now, ...rest } = v, sig = JSON.stringify([rest, at.page, at.id, at.page === "chat" ? msgs : 0, Math.floor(now / 60)]);
+    const { now, ...rest } = v, sig = JSON.stringify([rest, at.page, at.id, at.page === "chat" ? msgs : at.page === "item" ? [job, choices] : 0, Math.floor(now / 60)]);
     if (!fresh && sig === drawn) return;
     drawn = sig;
     drawRail();
@@ -317,7 +364,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     at = { page, id };
     if (page === "chat" && msgsFor !== id) msgs = [];
     draw(true);
-    if (page === "chat" && fetch) await quietly();
+    if (["chat", "item"].includes(page) && fetch) await quietly();
   }
 
   function close() { root.hidden = true; clearInterval(timer); }

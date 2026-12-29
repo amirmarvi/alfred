@@ -390,6 +390,7 @@ function showSheet() {
     ? (p.context ? `This changes the cluster ${p.context}. Hold to confirm.` : "This one is hard to undo. Hold to confirm.")
     : "Alfred needs your go-ahead";
   if (p.task?.team) $("sheet-kicker").textContent += ` (Team task, ${p.task.from})`;
+  if (p.task?.crew) $("sheet-kicker").textContent += ` (${p.task.from}'s task: ${p.task.title})`;
   $("sheet-title").textContent = p.title;
   $("sheet-detail").textContent = p.detail;
   $("allow").hidden = high; $("hold").hidden = !high;
