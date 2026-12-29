@@ -6,7 +6,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const MOBILE = () => matchMedia("(max-width: 899px)").matches;
-const STORAGE_KEY = "alfred-canvas-v1";
+const STORAGE_KEY = "alfred-canvas-v2";
 
 function ago(ts) {
   if (!ts) return "";
@@ -59,17 +59,20 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
   }
 
   function defaultPos() {
-    const W = Math.max(960, vp.clientWidth || innerWidth);
-    const H = Math.max(620, vp.clientHeight || innerHeight);
-    const leftX = Math.max(32, Math.round(W * 0.055));
-    const rightX = Math.max(leftX + 510, Math.round(W * 0.56));
-    const threadX = Math.max(leftX + 120, Math.round(W * 0.21));
-    const threadY = Math.max(195, Math.round(H * 0.27));
+    const W = Math.max(920, vp.clientWidth || innerWidth);
+    const H = Math.max(560, vp.clientHeight || innerHeight);
+    const padX = Math.max(24, Math.round(W * 0.04));
+    const threadW = Math.max(360, Math.min(480, Math.round(W * 0.37)));
+    const crewW = Math.max(300, Math.min(395, Math.round(W * 0.30)));
+    const dagW = Math.max(310, Math.min(415, Math.round(W * 0.31)));
+    const threadX = Math.max(padX + 70, Math.round(W * 0.16));
+    const rightX = Math.max(threadX + threadW + 44, W - Math.max(crewW, dagW) - padX);
+    const threadY = Math.max(158, Math.round(H * 0.25));
     return {
-      vitals: { x: leftX, y: 24 },
+      vitals: { x: padX, y: 18 },
       thread: { x: threadX, y: threadY },
-      crew:   { x: rightX, y: 54 },
-      dag:    { x: rightX + 18, y: Math.max(320, Math.round(H * 0.53)) },
+      crew:   { x: Math.min(rightX, W - crewW - 18), y: 34 },
+      dag:    { x: Math.min(rightX + 10, W - dagW - 18), y: Math.max(268, Math.round(H * 0.54)) },
     };
   }
 
