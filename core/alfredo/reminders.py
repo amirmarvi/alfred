@@ -512,6 +512,19 @@ class Reminders:
         await self._touched()
         return r
 
+    async def put(self, rid: str, text: str, at: float, tz: str) -> dict:
+        """A reminder with an id of the caller's choosing (crew.py: one bell per task, the same id on every computer)."""
+        if not _ID.match(rid):
+            raise ValueError("not a reminder id")
+        now = time.time()
+        r = {"id": rid, "text": clean_text(text), "at": float(at), "tz": tz, "repeat": None, "where": None, "snooze": None,
+             "done": False, "paused": False, "deleted": False, "acked": None, "fired": None,
+             "origin": {"id": self.me["id"], "name": self.me["name"]}, "created": now}
+        self._stamp(r)
+        self.items[rid] = r
+        await self._touched()
+        return r
+
     async def update(self, rid: str, fields: dict) -> dict:
         r = dict(self.get(rid))
         if "text" in fields:

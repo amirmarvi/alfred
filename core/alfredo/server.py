@@ -22,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 from .agents import Agents
 from .auth import Auth
 from .brain import Butler
+from .crew import MAX_ENVELOPE, MAX_FILE, Crew
+from .crewbox import BadEnvelope
 from .gate import vpn_state
 from . import skills
 from .login import Login
@@ -60,7 +62,7 @@ push = Push(HOME)  # Web Push for the iPhone's Home Screen app (webpush.py)
 HTTPS_PORT = int(os.environ.get("ALFREDO_HTTPS_PORT", "47943"))
 
 # Events worth a push notification, numbered, for phones that aren't looking (long-poll /api/events).
-NOTABLE = {"approval", "approval_closed", "turn_end", "alert", "file", "reminder"}
+NOTABLE = {"approval", "approval_closed", "turn_end", "alert", "file", "reminder", "crew"}
 feed: deque[dict] = deque(maxlen=200)
 seq = 0
 feed_changed = asyncio.Event()
@@ -171,6 +173,9 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(agents.tidy()),
         asyncio.create_task(updater.loop()),
         asyncio.create_task(relay.loop()),
+        asyncio.create_task(crew.send_loop()),
+        asyncio.create_task(crew.hub_loop()),
+        asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
     for task in tasks:
@@ -343,6 +348,10 @@ def _agent_info() -> dict:
 
 agents = Agents(HOME, peers, broadcast, _make_task_butler, butler, _agent_info)
 butler.agents = agents
+# Teammates' Alfreds (crew.py): sealed envelopes only, over the VPN or through the hub. No teammate gets a key to this computer.
+crew = Crew(HOME, peers, reminders, broadcast, USER, hub_key=lambda: updater.key, hub_url=hub_url, addresses=_addresses,
+            allowed=lambda: vpn_state()["ok"])
+butler.crew = crew
 
 
 # ---- team tasks: one goal, planned by one model and done by several (team.py) ----
@@ -1011,7 +1020,9 @@ async def edit_reminder(rid: str, body: dict, request: Request):
 async def reminder_done(rid: str, request: Request, body: dict | None = None):
     _device(request)
     occ = (body or {}).get("occurrence")
-    return reminders.public(await _rem_call(reminders.done)(rid, float(occ) if occ else None))
+    r = reminders.public(await _rem_call(reminders.done)(rid, float(occ) if occ else None))
+    await crew.rang_done(rid)
+    return r
 
 
 @app.post("/api/reminders/{rid}/snooze")
@@ -1094,6 +1105,158 @@ async def peer_forget(body: dict, request: Request):
     """A linked computer unlinked us: drop it too."""
     dev = _device(request, peer=True)
     await peers.forget(dev.get("peer", ""), tell=False)
+    return {"ok": True}
+
+
+# ---- the crew: teammates' Alfreds (crew.py) ----
+async def _body(request: Request, most: int) -> bytes:
+    """The request's body, never more than `most` bytes of it in memory."""
+    got = bytearray()
+    async for part in request.stream():
+        got += part
+        if len(got) > most:
+            raise HTTPException(413, "Too large")
+    return bytes(got)
+
+
+@app.post("/api/crew/inbox")
+async def crew_inbox(request: Request):
+    """A teammate's sealed envelope. No key: only someone in the crew (or holding our invitation) can write one that opens."""
+    raw = await _body(request, MAX_ENVELOPE)
+    try:
+        return {"ack": await crew.receive(json.loads(raw), "direct")}
+    except (BadEnvelope, ValueError):
+        raise HTTPException(400, "Not for this Alfred")
+
+
+@app.get("/api/crew/blob/{fid}")
+async def crew_blob(fid: str):
+    """A sealed file for a teammate, by its unguessable id; the key to open it travelled in the message."""
+    path = crew.blob(fid)
+    if not path:
+        raise HTTPException(404, "No such file")
+    return FileResponse(path, media_type="application/octet-stream")
+
+
+@app.post("/api/crew/own")
+async def crew_own(body: dict, request: Request):
+    """Another of this person's own linked computers copies the crew. Linked-computer keys only."""
+    _device(request, peer=True)
+    try:
+        return crew.own_answer(body or {})
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Not a crew request")
+
+
+async def _crew_do(coro):
+    try:
+        return await coro
+    except KeyError:
+        raise HTTPException(404, "That's not there any more")
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/crew")
+async def crew_view(request: Request):
+    _device(request)
+    return crew.view()
+
+
+@app.post("/api/crew/name")
+async def crew_name(body: dict, request: Request):
+    _device(request)
+    await _crew_do(crew.rename(body.get("name")))
+    return crew.view()
+
+
+@app.post("/api/crew/invite")
+async def crew_invite(request: Request):
+    _device(request)
+    inv = await _crew_do(crew.invite())
+    return inv | {"qr": _qr(inv["link"])}
+
+
+@app.post("/api/crew/look")
+async def crew_look(body: dict, request: Request):
+    _device(request)
+    try:
+        return {k: v for k, v in crew.look(body.get("link")).items() if not k.startswith("_")}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/crew/join")
+async def crew_join(body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.join(body.get("link")))
+
+
+@app.get("/api/crew/people/{pid}/messages")
+async def crew_messages(pid: str, request: Request):
+    _device(request)
+    try:
+        return {"items": [{k: v for k, v in m.items() if k != "file"} | ({"file": {k: v for k, v in m["file"].items() if k != "key"}} if m.get("file") else {})
+                          for m in crew.messages(pid)[-300:]]}
+    except KeyError:
+        raise HTTPException(404, "They aren't in your crew")
+
+
+@app.post("/api/crew/people/{pid}/file")
+async def crew_send_file(pid: str, request: Request):
+    from urllib.parse import unquote
+    _device(request)
+    data = await _body(request, MAX_FILE)
+    name = unquote(request.headers.get("x-filename", "file"))
+    m = await _crew_do(crew.send_file(pid, data, name, mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    return {"id": m["id"]}
+
+
+@app.get("/api/crew/people/{pid}/file/{mid}")
+async def crew_get_file(pid: str, mid: str, request: Request):
+    _device(request)
+    path, f = await _crew_do(crew.fetch(pid, mid))
+    return FileResponse(path, media_type="application/octet-stream", filename=f["name"], headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/api/crew/people/{pid}/{what}")
+async def crew_person(pid: str, what: str, body: dict, request: Request):
+    _device(request)
+    do = {"say": lambda: crew.say(pid, body.get("text")), "read": lambda: crew.read(pid), "accept": lambda: crew.accept(pid),
+          "trust": lambda: crew.trust(pid, bool(body.get("auto"))), "remove": lambda: crew.remove(pid)}.get(what)
+    if not do:
+        raise HTTPException(404, "No such thing")
+    await _crew_do(do())
+    return {"ok": True}
+
+
+@app.post("/api/crew/items")
+async def crew_add(body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.add(body.get("title"), "reminder" if body.get("kind") == "reminder" else "task", body.get("who"), body.get("due"),
+                                   body.get("notes") or "", body.get("checklist"), body.get("list"), body.get("tz")))
+
+
+@app.post("/api/crew/items/{iid}/{act}")
+async def crew_act(iid: str, act: str, body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.act(iid, act, **{k: body[k] for k in ("why", "due", "text", "item", "done", "fields") if k in body}))
+
+
+@app.post("/api/crew/lists")
+async def crew_list_new(body: dict, request: Request):
+    _device(request)
+    return await _crew_do(crew.make_list(body.get("name"), body.get("members") or []))
+
+
+@app.post("/api/crew/lists/{lid}")
+async def crew_list_change(lid: str, body: dict, request: Request):
+    _device(request)
+    await _crew_do(crew.change_list(lid, body.get("name"), body.get("members"), bool(body.get("delete"))))
     return {"ok": True}
 
 

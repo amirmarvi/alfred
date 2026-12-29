@@ -78,6 +78,7 @@ USER_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,32}$")
 import billing  # noqa: E402
 import i18n  # noqa: E402
 import relay  # noqa: E402
+import crew  # noqa: E402
 from i18n import t  # noqa: E402
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -1603,10 +1604,22 @@ async def errors(request: Request, exc: HTTPException):
     return r
 
 
+# ---------- the crew: teammates' Alfreds (crew.py) ----------
+def crew_landing(request: Request):
+    """Where an invitation link lands. The invitation is after the #, which browsers never send: the page reads it itself."""
+    body = f"""<div class="card" style="max-width:34em;margin:8vh auto"><h1>{t("Join a crew on Alfred")}</h1>
+<p>{t("A teammate invited your Alfred to work with theirs. Copy the invitation, then in Alfred open the menu, Crew, and paste it.")}</p>
+<p><button class="btn" id="copy" type="button" data-done="{html.escape(t("Copied"))}">{t("Copy the invitation")}</button></p>
+<p class="meta">{t("No Alfred yet?")} <a href="/">{t("Get it here")}</a></p></div>
+<script>document.getElementById("copy").onclick=async(e)=>{{const b=e.target;try{{await navigator.clipboard.writeText(location.href)}}catch{{prompt("",location.href);return}}b.textContent=b.dataset.done}}</script>"""
+    return page(t("Join a crew on Alfred"), body, None)
+
+
 # Outermost: requests for <rid>.<relay domain> go to that computer and never reach the hub's pages.
 app.add_middleware(relay.RelayMiddleware)
 
 init()
+crew.setup(app, db, key_user, DATA, crew_landing)
 
 
 if __name__ == "__main__":  # python hub.py adduser <name> [--admin]   (password on stdin)
