@@ -313,6 +313,20 @@ public class AlfredoService extends Service {
                 id = "file-" + ev.optString("id");
                 break;
             }
+            case "crew": { // a teammate's Alfred: a message, a task, an answer
+                String text = ev.optString("text");
+                b = new Notification.Builder(this, CH_REPLIES)
+                        .setContentTitle(ev.optString("title", "Crew"))
+                        .setContentText(text)
+                        .setStyle(new Notification.BigTextStyle().bigText(text));
+                if ("offer".equals(ev.optString("kind"))) {
+                    String item = ev.optString("item");
+                    b.addAction(crewAction("Accept", pcId, item, "accept"));
+                    b.addAction(crewAction("Decline", pcId, item, "decline"));
+                    id = "crew-" + item;
+                } else id = "crew-" + ev.optString("item", ev.optString("pid", "news"));
+                break;
+            }
             case "alert": {
                 String level = ev.optString("level");
                 boolean briefing = "briefing".equals(ev.optString("kind"));
@@ -340,6 +354,14 @@ public class AlfredoService extends Service {
         return a.build();
     }
 
+    private Notification.Action crewAction(String label, String pcId, String item, String act) {
+        Intent i = new Intent(this, ActionReceiver.class).putExtra("computer", pcId).putExtra("item", item).putExtra("act", act);
+        PendingIntent pi = PendingIntent.getBroadcast(this, (pcId + item + act).hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Action.Builder a = new Notification.Action.Builder(null, label, pi);
+        if (Build.VERSION.SDK_INT >= 31) a.setAuthenticationRequired(true); // never from a locked phone
+        return a.build();
+    }
+
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override
@@ -357,14 +379,20 @@ public class AlfredoService extends Service {
         @Override
         public void onReceive(Context ctx, Intent intent) {
             String pcId = intent.getStringExtra("computer");
-            String id = intent.getStringExtra("id");
+            String item = intent.getStringExtra("item"), act = intent.getStringExtra("act");
+            String id = item != null ? "crew-" + item : intent.getStringExtra("id");
             boolean allow = intent.getBooleanExtra("allow", false);
             PendingResult pending = goAsync();
             new Thread(() -> {
                 try {
                     JSONObject pc = pcId == null ? null : computer(ctx, pcId);
+                    if (item != null) {
+                        if (pc != null && item.matches("[A-Za-z0-9_-]{6,40}") && ("accept".equals(act) || "decline".equals(act)))
+                            http(pc, "POST", "/api/crew/items/" + item + "/" + act, "{}", 15000);
+                    } else {
                     String body = new JSONObject().put("id", id).put("allow", allow).toString();
                     if (pc != null) http(pc, "POST", "/api/approve", body, 15000);
+                    }
                 }
                 catch (Exception ignored) { }
                 ctx.getSystemService(NotificationManager.class).cancel(((pcId == null ? "" : pcId) + id).hashCode());

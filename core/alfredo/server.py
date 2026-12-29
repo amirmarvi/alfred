@@ -1216,13 +1216,6 @@ async def crew_send_file(pid: str, request: Request):
     return {"id": m["id"]}
 
 
-@app.get("/api/crew/people/{pid}/file/{mid}")
-async def crew_get_file(pid: str, mid: str, request: Request):
-    _device(request)
-    path, f = await _crew_do(crew.fetch(pid, mid))
-    return FileResponse(path, media_type="application/octet-stream", filename=f["name"], headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
-
-
 @app.post("/api/crew/people/{pid}/{what}")
 async def crew_person(pid: str, what: str, body: dict, request: Request):
     _device(request)
@@ -1527,6 +1520,9 @@ async def sent_file(fid: str, request: Request):
             raise HTTPException(404, "That file is no longer available")
         return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, no-store"})
     path = butler.outbox_file(fid)
+    if not path and (pid := crew.file_from(fid)):  # a teammate's file, by its message: opened here, fetched if need be
+        path, f = await _crew_do(crew.fetch(pid, fid))
+        return FileResponse(path, media_type="application/octet-stream", filename=f["name"], headers={"Cache-Control": "private, no-store"})
     if not path:
         raise HTTPException(404, "That file is no longer available")
     return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",

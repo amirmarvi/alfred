@@ -1,6 +1,7 @@
 import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
 import { makeTeam } from "./team.js";
+import { makeCrew } from "./crew.js";
 import { makeComputers } from "./computers.js";
 import { startSky } from "./sky.js";
 import { startDeck } from "./deck.js";
@@ -288,7 +289,7 @@ function handle(ev, replay = false) {
       (ev.pending || []).forEach((p) => handle(p, true));
       showProgress(ev.busy ? (ev.progress || { phase: "thinking", text: "Working on it" }) : null);
       toBottom();
-      teamCards.clear(); team.refresh();
+      teamCards.clear(); team.refresh(); crew.changed();
       break;
     case "user":
       current = null;
@@ -367,6 +368,8 @@ function handle(ev, replay = false) {
     case "team_step": team.onStep(ev.team, ev.step); break;
     case "team_event": team.onEvent(ev.team, ev.step, ev.entry); break;
     case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); break;
+    case "crew": if (!replay) { crew.changed(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } } break;
+    case "crew_changed": crew.changed(); break;
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
@@ -496,7 +499,7 @@ const FA = {
   "Working on it.": "دارم انجامش می‌دهم.",
   "Working on it": "دارم انجامش می‌دهم",
   "Downloads": "دانلودها",
-  "Reminders": "یادآورها",
+  "Reminders": "یادآورها", "Crew": "هم‌تیمی‌ها",
   "Agents": "دستیارها", "Team task": "کار گروهی",
   "Saved to Downloads/Alfred": "در Downloads/Alfred ذخیره شد",
   "Sending to Claude": "در حال فرستادن به Claude",
@@ -927,6 +930,9 @@ function voiceLabel() {
 }
 speakLabel();
 const team = makeTeam({ api, md, getFile: taskFile });
+const crew = makeCrew({ api, getFile: taskFile, toast, copy: copyText, onCount: (n) => {
+  $("crew-count").hidden = !n; $("crew-count").textContent = n; menuBtn.classList.toggle("has-news", n > 0);
+} });
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile });
 document.body.append(menu); // outside the bar: its glass blur would trap a fixed menu inside it
 const menuItems = () => [...menu.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
@@ -973,6 +979,7 @@ menu.onclick = async (e) => {
   if (a === "reminders") panels.reminders();
   if (a === "agents") panels.agents();
   if (a === "team") team.open();
+  if (a === "crew") crew.open();
   if (a === "devices") panels.devices();
   if (a === "account") panels.accounts();
   if (a === "brain") panels.brain();
@@ -1162,7 +1169,7 @@ function switchTo(c) {
   clearTimeout(reconnectTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   pendingApprovals.length = 0; showSheet();
-  panels.close(); panels.reset(); team.reset(); teamCards.clear();
+  panels.close(); panels.reset(); team.reset(); crew.reset(); teamCards.clear();
   lastUsage = {};
   setTimeout(() => {
     log.replaceChildren(); acts.clear(); current = null; document.body.classList.add("is-empty");

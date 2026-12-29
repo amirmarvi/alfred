@@ -559,6 +559,10 @@ class Crew:
         p = self.dir / "blobs" / fid
         return p if re.fullmatch(r"f[0-9a-f]{32}", fid or "") and p.is_file() else None
 
+    def file_from(self, mid: str) -> str | None:
+        """Whose conversation holds the message with this file."""
+        return next((p for p in self.people for m in self.thread(p) if m["id"] == mid and m.get("file")), None)
+
     async def fetch(self, pid: str, mid: str) -> tuple[Path, dict]:
         """A message's file, opened; brought from the teammate's computer or the hub the first time."""
         m = next((m for m in self.messages(pid) if m["id"] == mid and m.get("file")), None)
