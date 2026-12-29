@@ -101,7 +101,7 @@ def payload_for(ev: dict) -> dict | None:
             return None
         return {"title": "Reminder", "body": (ev.get("text") or "")[:400], "tag": f"reminder-{ev.get('id')}"}
     if kind == "crew":
-        return {"title": ev.get("title") or "Crew", "body": (ev.get("text") or "")[:400], "tag": f"crew-{ev.get('item') or ev.get('pid') or 'news'}"}
+        return {"title": ev.get("title") or "Crew", "body": (ev.get("text") or "")[:400], "tag": f"crew-{ev.get('item') or ev.get('alarm') or ev.get('key') or ev.get('ask') or ev.get('pid') or 'news'}"}
     return None
 
 

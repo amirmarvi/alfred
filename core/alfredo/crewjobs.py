@@ -80,6 +80,21 @@ def has_secrets(root: Path, limit: int = 20000) -> bool:
     return False
 
 
+def may_read(roots: list[Path], name: str, data: dict) -> bool:
+    """A look inside one of these folders (the first is where relative paths start) that shows nothing secret-looking."""
+    if name not in ("Read", "NotebookRead", "LS", "Glob", "Grep"):
+        return False
+    raw = str(data.get("file_path") or data.get("notebook_path") or data.get("path") or roots[0])
+    pattern = str(data.get("pattern") or "") if name == "Glob" else ""
+    if pattern.startswith(("/", "~")) or ".." in pattern:
+        return False
+    path = (roots[0] / os.path.expanduser(raw)).resolve()
+    root = next((r for r in roots if path.is_relative_to(r)), None)
+    if not root or looks_secret(path, root):
+        return False
+    return not (name == "Grep" and path.is_dir() and has_secrets(path))
+
+
 class Jobs:
     def __init__(self, home: Path, crew, make_butler, projects=lambda: {}):
         self.dir = home / "crew" / "jobs"
@@ -375,19 +390,7 @@ class Jobs:
             return "ask" if what == "job_send_file" else "no"
         if name in ("TodoWrite", "WebSearch"):
             return ""
-        if name in ("Read", "NotebookRead", "LS", "Glob", "Grep"):
-            root = self._root(j)
-            raw = str(data.get("file_path") or data.get("notebook_path") or data.get("path") or root)
-            pattern = str(data.get("pattern") or "") if name == "Glob" else ""
-            if pattern.startswith(("/", "~")) or ".." in pattern:
-                return "ask"
-            path = (root / os.path.expanduser(raw)).resolve()
-            if not path.is_relative_to(root) or looks_secret(path, root):
-                return "ask"
-            if name == "Grep" and path.is_dir() and has_secrets(path):
-                return "ask"
-            return ""
-        return "ask"
+        return "" if may_read([self._root(j)], name, data) else "ask"
 
     # ---- its tools
     def _tools(self, j: dict) -> list:

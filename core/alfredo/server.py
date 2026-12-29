@@ -24,6 +24,7 @@ from .auth import Auth
 from .brain import Butler
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
 from .crewjobs import Jobs
+from .crewkit import Kit
 from .crewbox import BadEnvelope
 from .gate import vpn_state
 from . import skills
@@ -176,6 +177,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(relay.loop()),
         asyncio.create_task(crew.send_loop()),
         asyncio.create_task(crew.hub_loop()),
+        asyncio.create_task(kit.loop()),
         asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
@@ -185,6 +187,7 @@ async def lifespan(_app: FastAPI):
     codex_login.cancel()
     await agents.shutdown()
     await crew_jobs.shutdown()
+    await kit.shutdown()
     await teams.shutdown()
     await butler.stop()
 
@@ -356,6 +359,9 @@ crew = Crew(HOME, peers, reminders, broadcast, USER, hub_key=lambda: updater.key
 butler.crew = crew
 crew.jobs = crew_jobs = Jobs(HOME, crew, lambda task, state_file, emit: Butler(HOME, task["folder"], USER, emit, records, state_file=state_file, task=task),
                              lambda: {n: WORKDIR / n for n in _project_names()})
+crew.kit = kit = Kit(HOME, crew, crew_jobs.make_butler, crew_jobs.projects, lambda: butler.engine, lambda text: butler.say(text, None), butler.documents)
+Butler.keys = kit
+watchdog.on_issues, watchdog.more_brief = kit.issues, lambda: kit.brief(mark=True)
 
 
 # ---- team tasks: one goal, planned by one model and done by several (team.py) ----
@@ -1240,6 +1246,13 @@ async def crew_add(body: dict, request: Request):
                                    body.get("notes") or "", body.get("checklist"), body.get("list"), body.get("tz"), bool(body.get("job"))))
 
 
+# ---- follow-ups, questions, second keys, on call, missions (crewkit.py) ----
+@app.post("/api/crew/kit/{what}")
+async def crew_kit(what: str, body: dict, request: Request):
+    _device(request)
+    return {"ok": True, "got": await _crew_do(kit.do(what, body or {}))}
+
+
 # ---- a task done by both Alfreds (crewjobs.py) ----
 @app.get("/api/crew/jobs")
 async def crew_job_choices(request: Request):
@@ -1573,7 +1586,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
             await asyncio.wait_for(feed_changed.wait(), deadline - time.monotonic())
         except asyncio.TimeoutError:
             break
-    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending() + crew_jobs.pending(),
+    return {"seq": seq, "events": [e for e in feed if e["seq"] > since], "pending": [ev for _, ev in butler.pending.values()] + agents.pending() + teams.pending() + crew_jobs.pending() + kit.pending(),
             "reminders_rev": f"{reminders.me['id']}:{reminders_rev}"}
 
 
@@ -1581,7 +1594,7 @@ async def events(request: Request, since: int = 0, wait: int = 25):
 async def approve(body: dict, request: Request):
     dev = _device(request)
     aid, allow = str(body.get("id")), bool(body.get("allow"))
-    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"])
+    butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"]) or kit.answer(aid, allow, dev["name"])
     return {"ok": True}
 
 
@@ -1605,7 +1618,7 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=4503)
         return
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}
-    hello["pending"] = hello["pending"] + agents.pending() + teams.pending() + crew_jobs.pending()
+    hello["pending"] = hello["pending"] + agents.pending() + teams.pending() + crew_jobs.pending() + kit.pending()
     q: asyncio.Queue = asyncio.Queue()
     q.put_nowait(json.dumps(hello, ensure_ascii=False))  # first in its queue, so nothing overtakes it
     outbox[ws] = q
@@ -1619,7 +1632,7 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.say(str(msg["text"])[:8000], msg.get("cid"))
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
-                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"])
+                butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"]) or kit.answer(aid, allow, dev["name"])
             elif kind == "interrupt":
                 await butler.interrupt()
             elif kind == "reset":

@@ -368,7 +368,7 @@ function handle(ev, replay = false) {
     case "team_step": team.onStep(ev.team, ev.step); break;
     case "team_event": team.onEvent(ev.team, ev.step, ev.entry); break;
     case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); break;
-    case "crew": if (!replay) { crew.changed(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } } break;
+    case "crew": if (!replay) { crew.changed(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } if (ev.ring) { chime(); haptic(400); if (cfg.speak && (deskOn || document.visibilityState === "visible")) say(`${ev.title}. ${ev.text}`); } } break;
     case "crew_changed": crew.changed(); break;
     case "access": setAccess(ev.access); break;
     case "account": setAccount(ev); break;

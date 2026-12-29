@@ -1335,6 +1335,32 @@ form.cr-form#cr-edit { margin-top: 16px; }
 .cr-talk small, .cr-talk .step { color: var(--mute); font-size: 13px; overflow-wrap: anywhere; }
 .cr-talk .us b { color: var(--lens); }
 .cr-joint .cr-say { padding: 10px 0 4px; }
+.cr-ask.alarm { border-width: 2px; }
+.cr-ask small, .cr-form .cr-opt small { color: var(--mute); font-weight: 400; }
+.cr-say .btn { flex: none; white-space: nowrap; }
+.cr-how { border: 1px solid var(--hair); border-radius: 10px; padding: 12px 14px; margin: 14px 0; }
+.cr-how p { margin: 0 0 8px; }
+.cr-cmd { margin: 10px 0; padding: 12px 14px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(0, 0, 0, .28); border: 1px solid var(--hair); border-radius: 10px; font: 13.5px/1.6 ui-monospace, monospace; }
+.cr-turn { margin-top: 20px; }
+.cr-comments details, .cr-part details { margin: 6px 0; }
+.cr-comments summary, .cr-part summary { cursor: pointer; color: var(--mute); font-size: 14px; padding: 6px 0; }
+.cr-line-up, .cr-rota { list-style: none; margin: 0; padding: 0; }
+.cr-line-up small { font-variant-numeric: tabular-nums; margin-inline-end: 8px; }
+.cr-rota li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--hair); }
+.team .cr-rota .btn { height: 40px; padding: 0 14px; font-size: 14px; width: auto; }
+.cr-rota li:first-child .btn { visibility: hidden; }
+.cr-mrow { grid-template-columns: minmax(0, 1fr); }
+.cr-scroll > .cr-board { max-width: none; }
+.cr-board { display: flex; gap: 14px; overflow-x: auto; padding: 4px 0 12px; scrollbar-width: thin; }
+.cr-board > section { flex: 1 0 230px; max-width: 340px; }
+.cr-part { border: 1px solid var(--hair); border-radius: 12px; background: var(--surface); padding: 10px 14px; margin-bottom: 10px; }
+.cr-part p { margin: 2px 0 6px; overflow-wrap: anywhere; }
+.cr-part label:not(.cr-opt) { display: flex; align-items: center; gap: 8px; color: var(--mute); font-size: 14px; }
+.team .cr-part select { width: auto; flex: 1; min-width: 0; }
+.cr-part.doing { border-color: var(--lens); }
+.cr-part.offered, .cr-part.declined { border-color: var(--amber); }
+.cr-part.done .cr-meta { color: var(--ok); }
+.cr-part.later { opacity: .65; }
 .cr-qr svg { width: 260px; height: 260px; display: block; border-radius: 8px; }
 .team .hint.bad { color: var(--bad); }
 #crew button:focus-visible, #crew .icon-btn:focus-within { outline: 2px solid var(--lens); outline-offset: 2px; }
@@ -1348,5 +1374,7 @@ form.cr-form#cr-edit { margin-top: 16px; }
   .cr-back { display: grid; flex: none; }
   .cr-top, .cr-say { padding-inline: 14px; }
   .cr-scroll, .cr-msgs { padding-inline: 16px; }
+  .cr-board { flex-direction: column; }
+  .cr-board > section { flex: none; max-width: none; }
   .cr-between { margin-inline: 16px; }
 }

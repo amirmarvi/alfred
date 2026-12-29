@@ -2,6 +2,8 @@
 // One full-screen board, #crew: a rail (your list, asked of others, shared lists, people) and the chosen one beside it.
 // On a narrow screen the rail is the first page and the rest opens over it.
 
+import { makeKit } from "./crewkit.js";
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const OVER = ["done", "cancelled"];
@@ -37,7 +39,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
   const who = (pid) => (pid === v.me.pid ? "You" : v.people.find((p) => p.pid === pid)?.name || v.lists.find((l) => l.names[pid])?.names[pid] || "Someone");
   const friends = () => v.people.filter((p) => p.state === "friend");
   const offers = () => v.items.filter((i) => i.mine && i.state === "offered");
-  const answers = () => v.items.filter((i) => i.owned && !i.mine && (i.proposed || i.state === "declined"));
+  const answers = () => v.items.filter((i) => i.owned && !i.mine && (i.proposed || i.passto || i.state === "declined"));
   const asks = () => v.items.filter((i) => i.work?.state === "asking");
   const startable = (i) => i.mine && i.by !== v.me.pid && i.kind === "task" && !OVER.includes(i.state) && !BUSY.includes(i.work?.state) && friends().some((p) => p.pid === i.by);
   const asking = () => v.people.filter((p) => p.state === "asking");
@@ -60,7 +62,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       } while (again);
     })();
     try { await loading; } finally { loading = null; }
-    onCount(asking().length + offers().length + answers().length + asks().length + friends().reduce((n, p) => n + p.unread, 0));
+    onCount(kit.count() + asking().length + offers().length + answers().length + asks().length + friends().reduce((n, p) => n + p.unread, 0));
     if (!root.hidden) draw();
   }
   const quietly = () => load().catch(() => {});
@@ -71,13 +73,14 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     const mine = open.filter((i) => i.mine), asked = open.filter((i) => i.owned && !i.mine && i.who);
     const tab = (page, id, words, n, hot = 0) => `<button type="button" class="cr-tab" data-page="${page}" data-id="${esc(id)}" ${at.page === page && (at.id || "") === id ? 'aria-current="page"' : ""}>
       <span dir="auto">${esc(words)}</span>${hot ? `<b class="cr-hot">${hot}</b>` : n ? `<small>${n}</small>` : ""}</button>`;
-    rail.innerHTML = `
+    rail.innerHTML = `${kit.urgent()}
       ${asking().map((p) => `<section class="cr-ask"><p><b dir="auto">${esc(p.name)}</b> wants to join your crew.</p>
         <p class="cr-code">Safety code <span dir="ltr">${p.code}</span></p>
         <div class="cr-acts"><button class="btn amber" type="button" data-yes="${p.pid}">Let them in</button><button class="btn" type="button" data-no="${p.pid}">No</button></div></section>`).join("")}
       <nav aria-label="Lists">${tab("mine", "", "My list", mine.length, offers().length + asks().filter((i) => i.mine).length)}${tab("asked", "", "Asked of others", asked.length, answers().length + asks().filter((i) => !i.mine).length)}
       ${v.lists.map((l) => tab("list", l.id, l.name, open.filter((i) => i.list === l.id).length)).join("")}</nav>
       ${friends().length ? `<button class="link cr-new" type="button" data-page="newlist">New shared list</button>` : ""}
+      ${kit.tabs(tab)}
       <h3>People</h3>
       <div class="cr-people">${v.people.filter((p) => ["friend", "asked"].includes(p.state)).map((p) => `<button type="button" class="cr-person" data-page="chat" data-id="${p.pid}" ${at.page === "chat" && at.id === p.pid ? 'aria-current="page"' : ""}>
         ${face(p)}<span class="cr-pname" dir="auto">${esc(p.name)}</span>${p.unread ? `<b class="cr-hot msg">${p.unread}</b>` : ""}
@@ -86,6 +89,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       ${v.split ? `<p class="hint">Alfred on ${esc(v.split)} has a crew of its own, so the two aren't joined. Remove the teammates on one of them to share a crew.</p>` : ""}
       ${v.hub.state === "needs_key" ? `<p class="hint">Without your Alfred key, teammates are only reachable on the same network or VPN. Add it under Accounts and usage.</p>`
         : v.hub.state === "error" ? `<p class="hint">Can't reach the hub now. Teammates on your network or VPN still work.</p>` : ""}`;
+    kit.wireAll(rail);
     rail.querySelectorAll("[data-page]").forEach((b) => (b.onclick = () => go(b.dataset.page, b.dataset.id || "")));
     rail.querySelectorAll("[data-yes]").forEach((b) => (b.onclick = () => { b.disabled = true; run(() => post(`/api/crew/people/${b.dataset.yes}/accept`)); }));
     rail.querySelectorAll("[data-no]").forEach((b) => (b.onclick = () => { b.disabled = true; run(() => post(`/api/crew/people/${b.dataset.no}/remove`)); }));
@@ -102,6 +106,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     if (i.mine && i.state === "offered") ask = i.proposed ? `<p class="cr-note">You suggested ${when(i.proposed)}. Waiting for ${esc(who(i.owner))}.</p>`
       : `<div class="cr-acts"><button class="btn amber" type="button" data-act="accept" data-id="${i.id}">Accept</button>
         ${i.job && startable(i) && at.page !== "item" ? `<button class="btn" type="button" data-page="item" data-id="${i.id}">Let Alfred do it</button>` : ""}<button class="btn" type="button" data-other="${i.id}">Another time</button><button class="btn" type="button" data-act="decline" data-id="${i.id}">Decline</button></div>`;
+    else if (i.owned && !i.mine && i.passto && !over) ask = `<div class="cr-acts"><button class="btn amber" type="button" data-page="item" data-id="${i.id}">Would like to hand it over</button></div>`;
     else if (i.owned && i.proposed) ask = `<p class="cr-note">${esc(who(i.who))} suggests ${when(i.proposed)}.</p><div class="cr-acts"><button class="btn amber" type="button" data-act="agree" data-id="${i.id}">Agree</button><button class="btn" type="button" data-page="item" data-id="${i.id}">Change it</button></div>`;
     else if (can("take") && !over) ask = `<div class="cr-acts"><button class="btn" type="button" data-act="take" data-id="${i.id}">I'll do it</button></div>`;
     if (i.work?.state === "asking" && at.page !== "item") ask += `<div class="cr-acts"><button class="btn amber" type="button" data-page="item" data-id="${i.id}">Answer Alfred</button></div>`;
@@ -109,7 +114,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       <span class="cr-title" dir="auto">${esc(i.title)}</span>
       <span class="cr-meta">${[i.kind === "reminder" ? "Reminder" : "", i.due ? `<span class="${late ? "late" : ""}">${when(i.due)}</span>` : "", people,
         !i.mine && i.who && !over ? STATE[i.state] : i.state === "doing" ? "In progress" : "", i.checklist.length ? `${i.checklist.filter((c) => c.done).length}/${i.checklist.length}` : "",
-        i.comments.length ? `${i.comments.length} comment${i.comments.length > 1 ? "s" : ""}` : "", BUSY.includes(i.work?.state) ? `<span class="cr-live ${i.work.state}">${WORK[i.work.state]}</span>` : "", i.waiting ? "Not sent yet" : ""].filter(Boolean).join(" · ")}</span></button>${ask}</li>`;
+        kit.nudged(i), i.comments.length ? `${i.comments.length} comment${i.comments.length > 1 ? "s" : ""}` : "", BUSY.includes(i.work?.state) ? `<span class="cr-live ${i.work.state}">${WORK[i.work.state]}</span>` : "", i.waiting ? "Not sent yet" : ""].filter(Boolean).join(" · ")}</span></button>${ask}</li>`;
   }
   function items() {
     if (at.page === "mine") return v.items.filter((i) => i.mine);
@@ -118,7 +123,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     return v.items.filter((i) => i.list === at.id);
   }
   function rows(all) {
-    const need = (i) => i.work?.state === "asking" || (i.mine && i.state === "offered") || (i.owned && !i.mine && (i.proposed || i.state === "declined"));
+    const need = (i) => i.work?.state === "asking" || (i.mine && i.state === "offered") || kit.nudged(i) || (i.owned && !i.mine && (i.proposed || i.passto || i.state === "declined"));
     const first = all.filter(need), open = all.filter((i) => !need(i) && !OVER.includes(i.state));
     const over = all.filter((i) => OVER.includes(i.state)).sort((a, b) => b.updated - a.updated).slice(0, 30);
     return `${first.length ? `<h3>Needs your answer</h3><ul class="cr-rows ask">${first.map(row).join("")}</ul>` : ""}
@@ -139,7 +144,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     const l = at.page === "list" ? v.lists.find((x) => x.id === at.id) : null;
     if (at.page === "list" && !l) return go("mine", "", false);
     main.innerHTML = `${top(at.page === "mine" ? "My list" : at.page === "asked" ? "Asked of others" : l.name,
-      l ? `${esc(l.members.map(who).join(", "))}${l.owned ? ` <button class="link" type="button" data-page="editlist" data-id="${l.id}">Change</button>` : ""}` : "")}
+      l ? `${esc(l.members.map(who).join(", "))}${l.owned ? ` <button class="link" type="button" data-page="editlist" data-id="${l.id}">Change</button>` : ""}` : at.page === "mine" && friends().length && items().some((i) => ["open", "doing"].includes(i.state)) ? `<button class="link" type="button" data-page="handoff">Hand work over</button>` : "")}
       <div class="cr-scroll">${at.page === "asked" && !friends().length ? `<p class="hint cr-empty">Add a teammate first, then ask them for something here.</p>` : addForm()}<div id="cr-items">${rows(items())}</div></div>`;
     const f = $("cr-add");
     if (f) {
@@ -205,7 +210,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     const l = v.lists.find((x) => x.id === i.list);
     const people = l ? l.members.map((p) => [p, who(p)]) : [[v.me.pid, "You"], ...friends().map((p) => [p.pid, p.name])];
     main.innerHTML = `${top(i.title, `${STATE[i.state]}${i.why ? `: ${esc(i.why)}` : ""} · ${i.who ? `${esc(who(i.who))}${i.by !== i.who ? `, asked by ${esc(who(i.by))}` : ""}` : "nobody has it yet"}${l ? ` · ${esc(l.name)}` : ""}`)}
-      <div class="cr-scroll"><ul class="cr-rows">${row(i)}</ul>${jobBox(i)}
+      <div class="cr-scroll"><ul class="cr-rows">${row(i)}</ul>${kit.onItem(i)}${jobBox(i)}
       ${i.checklist.length ? `<ul class="cr-check">${i.checklist.map((c) => `<li><button class="cr-box${c.done ? " on" : ""}" type="button" role="checkbox" aria-checked="${c.done}" aria-label="${esc(c.text)}" data-act="check" data-id="${i.id}" data-item="${c.id}" ${can("check") ? "" : "disabled"}></button><span dir="auto">${esc(c.text)}</span></li>`).join("")}</ul>` : ""}
       ${edit ? `<form id="cr-edit" class="cr-form"><label>What<input id="ce-title" dir="auto" maxlength="300" value="${esc(i.title)}" required></label>
         <div class="cr-two"><label>For<select id="ce-who">${l ? `<option value="">Anyone</option>` : ""}${people.map(([p, n]) => `<option value="${esc(p)}" ${p === i.who ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
@@ -218,7 +223,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
         ${can("delete") ? `<button class="btn danger" type="button" data-act="delete" data-id="${i.id}">Delete</button>` : ""}</div>
       <h3>Comments</h3><ul class="cr-comments">${i.comments.map((c) => `<li><b dir="auto">${esc(who(c.by))}</b> <small>${when(c.at)}</small><p dir="auto">${esc(c.text)}</p></li>`).join("")}</ul>
       <form id="cr-comment" class="cr-say"><input id="cc-text" dir="auto" maxlength="1000" autocomplete="off" aria-label="Comment" placeholder="Add a comment" required><button class="btn" type="submit">Send</button></form></div>`;
-    wire(main); wireJob(i);
+    wire(main); wireJob(i); kit.wireItem(i);
     $("cr-comment").onsubmit = async (e) => { e.preventDefault(); const t = $("cc-text").value; $("cc-text").value = ""; if (!await act(i.id, "comment", { text: t })) $("cc-text").value = t; };
     if (edit) $("cr-edit").onsubmit = (e) => {
       e.preventDefault();
@@ -332,22 +337,25 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
     };
   }
 
+  const kit = makeKit({ view: () => v, post, run, esc, who, friends, when, clock, top, go, wire, toast, main });
+
   // ---------------- drawing without losing what's being typed
-  const PAGES = { mine: drawItems, asked: drawItems, list: drawItems, item: drawItem, chat: drawChat, person: drawPerson, newlist: drawListForm, editlist: drawListForm, invite: drawInvite };
+  const PAGES = { mine: drawItems, asked: drawItems, list: drawItems, item: drawItem, chat: drawChat, person: drawPerson, newlist: drawListForm, editlist: drawListForm, invite: drawInvite,
+    handoff: () => kit.drawHandoff(), ask: () => kit.drawAsk(), keys: () => kit.drawKeys(), key: () => kit.drawKey(at.id), duty: () => kit.drawDuty(), missions: () => kit.drawMissions(), mission: () => kit.drawMission(at.id) };
   function draw(fresh = false) {
     root.classList.toggle("at-rail", at.page === "rail");
     const { now, ...rest } = v, sig = JSON.stringify([rest, at.page, at.id, at.page === "chat" ? msgs : at.page === "item" ? [job, choices] : 0, Math.floor(now / 60)]);
-    if (!fresh && sig === drawn) return;
+    if (!fresh && (sig === drawn || root.querySelector(".holding"))) return;   // a finger is on a button: later
     drawn = sig;
     drawRail();
     if (at.page === "rail") { main.innerHTML = ""; return; }
     const page = PAGES[at.page];
     if (fresh) { page(); return; }
-    if (["invite", "newlist", "editlist", "person"].includes(at.page)) return;   // forms: nothing in them changes by itself
+    if (["invite", "newlist", "editlist", "person", "handoff"].includes(at.page)) return;   // forms: nothing in them changes by itself
     const active = main.contains(document.activeElement) ? document.activeElement.id : "";
     const kept = [...main.querySelectorAll("input[id], textarea[id], select[id]")].filter((e) => e.type !== "file")
       .map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value, e.defaultValue, e.selectionStart]);
-    const opened = main.querySelector(".cr-over")?.open;
+    const opened = main.querySelector(".cr-over")?.open, rota = [...main.querySelectorAll(".cr-rota li")].map((x) => x.dataset.pid);
     const scroll = main.querySelector(".cr-scroll")?.scrollTop, old = $("cr-msgs"), up = old && old.scrollHeight - old.scrollTop - old.clientHeight > 80 ? old.scrollTop : null;
     page();
     for (const [id, val, was, caret] of kept) {
@@ -355,6 +363,7 @@ export function makeCrew({ api, getFile, toast, copy, onCount }) {
       if (e.type === "checkbox") e.checked = val; else if (e.tagName === "SELECT" || val !== was) e.value = val;
       if (id === active) { e.focus({ preventScroll: true }); try { e.setSelectionRange(caret, caret); } catch {} }
     }
+    for (const pid of rota) { const li = main.querySelector(`.cr-rota li[data-pid="${pid}"]`); if (li) li.parentElement.append(li); }
     if (opened) { const d = main.querySelector(".cr-over"); if (d) d.open = true; }
     if (scroll) { const s = main.querySelector(".cr-scroll"); if (s) s.scrollTop = scroll; }
     if (up !== null && $("cr-msgs")) $("cr-msgs").scrollTop = up;

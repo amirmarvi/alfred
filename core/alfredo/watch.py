@@ -125,6 +125,8 @@ class Watchdog:
         # started after briefing time: today's briefing counts as given (no briefing on every restart)
         self._last_brief: str | None = datetime.now().strftime("%Y-%m-%d") if datetime.now().strftime("%H:%M") >= BRIEF_AT else None
         self._first = True
+        self.on_issues = None  # async: every look's open issues (the crew's on-call, crewkit.py)
+        self.more_brief = None  # what somebody else adds to the briefing
 
     @property
     def health(self) -> str:
@@ -145,6 +147,8 @@ class Watchdog:
         gone = {k: v for k, v in self.issues.items() if k not in issues}
         self.issues, self.summary = issues, summary
         self.checked_at = datetime.now().strftime("%H:%M")
+        if self.on_issues:
+            await self.on_issues(issues)
         if self._first:  # on start, report what's already wrong once, as one line
             self._first = False
             if issues:
@@ -170,6 +174,8 @@ class Watchdog:
         dirty = [p for p in await projects(self.workdir) if p["changed"] or p["ahead"]]
         if dirty:
             parts.append("Unsaved work in " + ", ".join(f"{p['name']} ({p['changed']} changed{', ' + str(p['ahead']) + ' unpushed' if p['ahead'] else ''})" for p in dirty[:5]) + ".")
+        if self.more_brief and (more := self.more_brief()):
+            parts.append(more)
         return " ".join(parts)
 
     async def run(self) -> None:

@@ -59,6 +59,7 @@ RETRY = (3, 8, 20, 45, 90)
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")
 STATES = ("offered", "open", "doing", "done", "declined", "cancelled")
 LINK = "/crew#"
+KIT_KINDS = ("nudge", "status", "ask", "answer", "key", "keyed", "keydone", "duty", "dutyok", "alarm", "alarmed", "mission")  # crewkit.py
 
 
 class Http(RuntimeError):
@@ -175,6 +176,7 @@ def clean_item(d: dict) -> dict:
             "by": clean_pid(d.get("by") or owner), "members": members, "state": d["state"], "proposed": stamp(d.get("proposed")),
             # which of the asker's computers offers its Alfred to work on it with the doer's (crewjobs.py); "" = not offered
             "job": str(d["job"]) if d["kind"] == "task" and ID_RE.match(str(d.get("job") or "")) else "",
+            "passto": clean_pid(d["passto"]) if d.get("passto") else None,  # the doer would hand it to this person, if the owner agrees
             "why": line(d.get("why"), 300), "comments": [{"id": clean_id(c["id"]), "by": clean_pid(c["by"]), "at": float(c["at"]),
             "text": words(c.get("text"), 1000)} for c in (d.get("comments") or [])[-60:]],
             "rev": int(d.get("rev") or 0), "gone": bool(d.get("gone")), "acts": [clean_id(a) for a in (d.get("acts") or [])[-100:]],
@@ -192,9 +194,9 @@ def clean_list(d: dict) -> dict:
 
 
 # ---------------------------------------------------------------- what an act does to an item
-ACTS = ("accept", "decline", "propose", "agree", "take", "start", "done", "reopen", "comment", "check", "edit", "cancel", "delete")
+ACTS = ("accept", "decline", "propose", "agree", "take", "start", "done", "reopen", "comment", "check", "edit", "cancel", "delete", "pass")
 OWNER_ONLY = ("agree", "edit", "cancel", "delete")
-WORKER_ONLY = ("accept", "decline", "propose", "start")
+WORKER_ONLY = ("accept", "decline", "propose", "start", "pass")
 
 
 def may(it: dict, act: dict, by: str) -> bool:
@@ -229,9 +231,18 @@ def apply(it: dict, act: dict, by: str) -> dict:
             raise ValueError("suggest a time")
         it["why"] = line(act.get("why"), 300)
     elif k == "agree":  # the owner takes the suggested time: both have said yes to it
-        if it["proposed"]:
+        if it.get("passto"):
+            if it["list"] and it["passto"] not in it["members"]:
+                raise ValueError("They aren't in this list")
+            it["who"], it["passto"], it["why"] = it["passto"], None, ""
+            it["state"] = "offered" if it["who"] != by else "open"
+            if not it["list"]:
+                it["members"] = list(dict.fromkeys([it["owner"], it["who"]]))
+        elif it["proposed"]:
             it["due"], it["proposed"], it["why"] = it["proposed"], None, ""
             it["state"] = "open" if it["state"] == "offered" else it["state"]
+    elif k == "pass":
+        it["passto"], it["why"] = clean_pid(act.get("who")), line(act.get("why"), 300)
     elif k == "take":
         it["who"], it["state"] = by, "open"
     elif k == "start":
@@ -265,7 +276,7 @@ def apply(it: dict, act: dict, by: str) -> dict:
                     raise ValueError("They aren't in this list")
             else:  # between two people: whoever had it before is out of it
                 it["members"] = list(dict.fromkeys([it["owner"], *([who] if who else [])]))
-            it["who"], it["proposed"], it["why"] = who, None, ""
+            it["who"], it["proposed"], it["passto"], it["why"] = who, None, None, ""
             it["state"] = "offered" if who and who != by else "open"
         if it["kind"] == "reminder" and not it["due"]:
             raise ValueError("a reminder needs a time")
@@ -310,6 +321,7 @@ class Crew:
         self.msgs: dict[str, list] = {}
         self.hub = {"state": "off", "error": ""}
         self.jobs = None       # crewjobs.Jobs, set by the server
+        self.kit = None        # crewkit.Kit, likewise
         self._call = None      # reaches our own other computers, once own_loop runs
         self.split = ""        # another own computer that has a crew of its own
         self.version = secrets.token_hex(4) + ":0"  # moves with every change; own computers compare it
@@ -388,7 +400,7 @@ class Crew:
         me = self.id.pid
         it = self._mine(it)
         return {k: v for k, v in it.items() if k not in ("acts", "gone", "rev")} | {
-            "names": {p: self.person(p) for p in it["members"]}, "mine": it["who"] == me, "owned": it["owner"] == me,
+            "names": {p: self.person(p) for p in [*it["members"], *([it["passto"]] if it.get("passto") else [])]}, "mine": it["who"] == me, "owned": it["owner"] == me,
             "waiting": bool(self.pending.get(it["id"])), "job": bool(it.get("job")), "work": self.jobs.summary(it["id"]) if self.jobs else None,
             "can": [k for k in ACTS if may(it, {"act": k}, me)]}
 
@@ -404,7 +416,7 @@ class Crew:
                            "route": p.get("route", ""), "code": safety_code(me, p["pid"]),
                            "unread": sum(1 for m in t if m["by"] != me and m["at"] > p.get("read", 0)),
                            "last": {"text": last["text"] or (last.get("file") or {}).get("name", ""), "at": last["at"], "mine": last["by"] == me} if last else None})
-        return {"me": {"pid": me, "name": self.name}, "hub": self.hub, "split": self.split, "now": now,
+        return {"kit": self.kit.view() if self.kit else None, "me": {"pid": me, "name": self.name}, "hub": self.hub, "split": self.split, "now": now,
                 "people": sorted(people, key=lambda p: (p["state"] != "asking", p["name"].lower())),
                 "lists": [{k: x[k] for k in ("id", "name", "owner", "members", "names")} | {"owned": x["owner"] == me}
                           for x in self.lists.values() if not x["gone"]],
@@ -427,7 +439,7 @@ class Crew:
     # ---------------------------------------------------------------- meeting someone
     def _card(self) -> dict:
         urls = [u for u in self.addresses() if private_url(u)]
-        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job"]}
+        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job", "kit"]}
 
     async def rename(self, name: str) -> None:
         self.name = line(name, 60, "your name")
@@ -482,7 +494,7 @@ class Crew:
         if not isinstance(card, dict):
             return False
         before = (p.get("name"), json.dumps(p.get("urls")), p.get("can"))
-        p["can"] = [c for c in ("job",) if isinstance(card.get("can"), list) and c in card["can"]]
+        p["can"] = [c for c in ("job", "kit") if isinstance(card.get("can"), list) and c in card["can"]]
         p["name"] = line(card.get("name"), 60) or p.get("name") or "Teammate"
         pc = str(card.get("pc") or "")
         if ID_RE.match(pc):
@@ -727,6 +739,8 @@ class Crew:
             more["due"] = parse_when(more["due"], it["tz"])
         if act == "edit" and (more.get("fields") or {}).get("who") not in (None, "", me) and not it["list"]:
             self._friend(more["fields"]["who"])
+        if act == "agree" and it.get("passto") and not it["list"] and it["passto"] != me:
+            self._friend(it["passto"])
         a = {k: v for k, v in more.items() if v is not None} | {"id": "a" + secrets.token_hex(8), "act": act, "at": time.time()}
         new = apply(it, a, me)  # raises when it isn't allowed
         if it["owner"] == me:
@@ -833,7 +847,8 @@ class Crew:
                     p["heard"], p["route"] = time.time(), route
                     moved = self._take_card(p, pay.get("card"))
                     handler = {"welcome": None, "ping": None, "bye": self._on_bye, "msg": self._on_msg, "got": self._on_got,
-                               "item": self._on_item, "act": self._on_act, "add": self._on_add, "list": self._on_list, "job": self._on_job}.get(kind)
+                               "item": self._on_item, "act": self._on_act, "add": self._on_add, "list": self._on_list, "job": self._on_job,
+                               **({k: self._on_job for k in KIT_KINDS} if self.kit else {})}.get(kind)
                     if handler:
                         await handler(p, ev)
                     if kind == "ping":
@@ -890,8 +905,14 @@ class Crew:
             t = asyncio.create_task(self._pass_on(to, p["pid"], ev))
             self._passing.add(t)
             t.add_done_callback(self._passing.discard)
-        elif self.jobs:
-            await self.jobs.receive(p["pid"], ev)
+        else:
+            await self._hear(p["pid"], ev)
+
+    async def _hear(self, pid: str, ev: dict) -> None:
+        if ev["t"] == "job" and self.jobs:
+            await self.jobs.receive(pid, ev)
+        elif ev["t"] in KIT_KINDS and self.kit:
+            await self.kit.receive(pid, ev)
 
     async def _pass_on(self, to: str, pid: str, ev: dict) -> None:
         for wait in (2, 10, 60, 300, 0):
@@ -902,13 +923,13 @@ class Crew:
             except (RuntimeError, KeyError):
                 pass
             await asyncio.sleep(wait)
-        await self._tell(self.people[pid]["name"], f"Their Alfred wrote about a task your other computer is working on, and it can't be reached: "
-                         f"{words(ev.get('text'), 300)}", "item", item=str(ev.get("item")))
+        await self._tell(self.people[pid]["name"], f"Their Alfred answered your other computer, and it can't be reached: {words(ev.get('text'), 300)}", "item",
+                         item=str(ev.get("item") or ""))
 
     async def own_job(self, d: dict) -> bool:
         """The same, brought by another of our own computers."""
-        if self.jobs and (self.people.get(d["from"]) or {}).get("state") == "friend":
-            await self.jobs.receive(d["from"], d["ev"])
+        if (self.people.get(d["from"]) or {}).get("state") == "friend":
+            await self._hear(d["from"], d["ev"])
         return True
 
     async def _on_got(self, p: dict, ev: dict) -> None:
@@ -1004,7 +1025,7 @@ class Crew:
         aid = clean_id(a["id"])
         if aid in it["acts"] or p["pid"] not in it["members"]:
             return
-        a = {k: a.get(k) for k in ("act", "why", "due", "text", "item", "done")} | {"id": aid, "at": min(float(a.get("at") or 0), time.time())}
+        a = {k: a.get(k) for k in ("act", "why", "due", "text", "item", "done", "who")} | {"id": aid, "at": min(float(a.get("at") or 0), time.time())}
         try:
             new = apply(it, a, p["pid"])
         except (ValueError, PermissionError):
@@ -1051,6 +1072,8 @@ class Crew:
         if me not in (new["by"], new["owner"], new["who"]):
             return
         who = self.person(new["who"]) if new["who"] else by
+        if new.get("passto") and new["passto"] != old.get("passto") and new["who"] != me:
+            return await self._tell(f"{who} would like to hand this over", f"{t}, to {self.person(new['passto'])}. Do you agree?", "item", item=new["id"])
         if new["proposed"] and new["proposed"] != old["proposed"] and new["who"] != me:
             return await self._tell(f"{who} suggests another time", t + self._when({"due": new["proposed"]}), "item", item=new["id"])
         if new["state"] != old["state"] or new["who"] != old["who"]:

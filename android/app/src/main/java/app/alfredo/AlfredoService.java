@@ -315,7 +315,9 @@ public class AlfredoService extends Service {
             }
             case "crew": { // a teammate's Alfred: a message, a task, an answer
                 String text = ev.optString("text");
-                b = new Notification.Builder(this, CH_REPLIES)
+                boolean ring = ev.optBoolean("ring"); // an alarm: sounds like a reminder. A second key is given in the app, never here.
+                if (ring) Reminders.channel(this);
+                b = new Notification.Builder(this, ring ? Reminders.CH : "key".equals(ev.optString("kind")) ? CH_APPROVALS : CH_REPLIES)
                         .setContentTitle(ev.optString("title", "Crew"))
                         .setContentText(text)
                         .setStyle(new Notification.BigTextStyle().bigText(text));
@@ -324,7 +326,7 @@ public class AlfredoService extends Service {
                     b.addAction(crewAction("Accept", pcId, item, "accept"));
                     b.addAction(crewAction("Decline", pcId, item, "decline"));
                     id = "crew-" + item;
-                } else id = "crew-" + ev.optString("item", ev.optString("pid", "news"));
+                } else id = "crew-" + ev.optString("item", ev.optString("alarm", ev.optString("key", ev.optString("ask", ev.optString("pid", "news")))));
                 break;
             }
             case "alert": {
