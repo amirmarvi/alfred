@@ -1726,7 +1726,7 @@ body.ptt .mic-btn { transform: scale(1.18); transition: transform .12s ease-out;
 .hands-bar { flex: 1 0 100%; order: -2; display: flex; align-items: center; gap: 10px; padding: 6px 6px 8px; border-bottom: 1px solid #2A2F3D; margin-bottom: 4px; }
 .hands-bar[hidden] { display: none; }
 .hands-bar i { width: 9px; height: 9px; border-radius: 50%; background: var(--lens, #818CF8); flex: none; animation: hands 1.4s ease-in-out infinite; }
-.hands-bar[data-state="paused"] i { background: var(--amber, #F59E0B); animation: none; }
+.hands-bar[data-state="paused"] i, .hands-bar[data-state="waiting"] i { background: var(--amber, #F59E0B); animation: none; }
 .hands-bar span { flex: 1; min-width: 0; display: grid; }
 .hands-bar b { font-size: 13px; font-weight: 600; }
 .hands-bar em { font-style: normal; font-size: 12px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -280,7 +280,8 @@ class Hands:
             self.back.key(KEYS["shift"], down)
             time.sleep(0.08)
         self.ours, self.taken, self.live = time.monotonic() + 0.5, False, True
-        return {"token": token, "guarded": front_app() is not None, "screens": len(self.screens), **self.look(req)}
+        return {"token": token, "guarded": front_app() is not None, "screens": len(self.screens), **self.look(req),
+                "more": [self.look({"screen": n}) for n in range(2, min(len(self.screens), 4) + 1)]}  # every screen at once: saves him looking around
 
     def closed(self):
         self.live = False
@@ -297,6 +298,23 @@ class Hands:
         w, h, jpg = s.frame()
         s.shown = (w, h)
         return {"width": w, "height": h, "image": base64.b64encode(jpg).decode()}
+
+    def quiet(self, req):
+        """How long the person has left the computer alone (None: can't tell here), and how much of the screen is
+        different since the first time this was asked (`mark`). No picture leaves this program."""
+        s = self.screen(req)
+        s.frame()
+        smp = s.sample
+        st, buf = smp.get_caps().get_structure(0), smp.get_buffer()
+        w, h = st.get_value("width"), st.get_value("height")
+        now = Image.frombuffer("RGB", (w, h), buf.extract_dup(0, w * h * 4), "raw", "BGRX", w * 4, 1).convert("L").resize((64, 36), Image.Resampling.BOX).tobytes()
+        if req.get("mark") or getattr(s, "mark", None) is None:
+            s.mark = now
+        try:
+            idle = self._idle()
+        except GLib.Error:
+            idle = None
+        return {"idle": idle, "still": time.monotonic() - s.at, "changed": sum(abs(a - b) > 20 for a, b in zip(now, s.mark)) / len(now)}
 
     def point(self, s, x, y):
         w, h = getattr(s, "shown", None) or s.frame()[:2]
@@ -482,7 +500,7 @@ def main():
             try:
                 req = json.loads(ln)
                 fn = {"start": hands.start, "look": hands.look, "act": hands.act,
-                      "resume": hands.resume, "stop": hands.stop}[req["cmd"]]
+                      "resume": hands.resume, "quiet": hands.quiet, "stop": hands.stop}[req["cmd"]]
                 put({"id": req.get("id"), "ok": True, **fn(req)})
             except Exception as e:
                 put({"id": req.get("id"), "ok": False, "error": getattr(e, "message", "") or str(e) or type(e).__name__})

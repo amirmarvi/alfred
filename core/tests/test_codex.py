@@ -240,3 +240,27 @@ def test_model_and_effort_reach_codex(butler, fake):
     turn = next(m for m in fake() if m.get("got") == "turn/start")["params"]
     assert start["model"] == "gpt-6.2-sol"
     assert turn["model"] == "gpt-6.2-sol" and turn["effort"] == "high"
+
+
+def test_finding_codex_asks_a_program_only_when_it_must(tmp_path, monkeypatch):
+    from alfredo import codex as C
+    monkeypatch.delenv("ALFREDO_CODEX", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(C.glob, "glob", lambda *_: [])
+    asked, real = [], C.os.path.isfile
+    monkeypatch.setattr(C.os.path, "isfile", lambda p: str(p).startswith(str(tmp_path)) and real(p))
+    monkeypatch.setattr(C, "_version", lambda p: asked.append(p) or ((2, 0, 0) if "/b/" in p else (1, 0, 0)))
+    monkeypatch.setattr(C, "_found", {})
+    for d in "ab":
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "codex").write_text("x")
+        (tmp_path / d / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "a"))
+    assert C.find_codex() == str(tmp_path / "a" / "codex") and not asked   # only one: nothing to compare
+    monkeypatch.setenv("PATH", f"{tmp_path / 'a'}:{tmp_path / 'b'}")
+    assert C.find_codex(fresh=True) == str(tmp_path / "b" / "codex") and len(asked) == 2
+    assert C.find_codex(fresh=True) == str(tmp_path / "b" / "codex") and len(asked) == 2   # remembered
+    (tmp_path / "a" / "codex").write_text("changed")
+    C.find_codex(fresh=True)
+    assert len(asked) == 3

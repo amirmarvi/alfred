@@ -60,17 +60,38 @@ def find_codex(fresh: bool = False) -> str | None:
                "/Applications/Codex.app/Contents/Resources/codex", f"{home}/Applications/Codex.app/Contents/Resources/codex"]
     for ext in (".vscode", ".vscode-server", ".cursor", ".windsurf"):
         places += glob.glob(f"{home}/{ext}/extensions/openai.chatgpt-*/bin/*/codex")
-    best, seen = (None, ()), set()
-    for p in places:
-        real = os.path.realpath(p)
-        if real in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
-            continue
-        seen.add(real)
-        v = _version(real)
-        if v and v > best[1]:
-            best = (real, v)
-    _found["path"] = best[0]
-    return best[0]
+    real = [r for r in dict.fromkeys(map(os.path.realpath, places)) if os.path.isfile(r) and os.access(r, os.X_OK)]
+    if len(real) > 1:  # asking one takes many seconds where a virus scanner reads the whole program first
+        known = _versions(real)
+        real = sorted((r for r in real if known[r]), key=lambda r: known[r], reverse=True)
+    _found["path"] = real[0] if real else None
+    return _found["path"]
+
+
+def _versions(paths: list[str]) -> dict[str, tuple]:
+    """Each program's version, remembered on disk for as long as the file stays the same."""
+    keep = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "alfredo" / "codex-versions.json"
+    try:
+        old = json.loads(keep.read_text())
+        old = old if isinstance(old, dict) else {}
+    except (OSError, ValueError):
+        old = {}
+    new, out = {}, {}
+    for p in paths:
+        st = os.stat(p)
+        key = f"{p}|{st.st_size}|{st.st_mtime_ns}"
+        out[p] = tuple(old[key]) if isinstance(old.get(key), list) and old[key] else _version(p)
+        if out[p]:
+            new[key] = list(out[p])
+    if new != old:
+        try:
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            tmp = keep.with_suffix(".tmp")
+            tmp.write_text(json.dumps(new))
+            tmp.replace(keep)
+        except OSError:
+            pass  # asked again next time
+    return out
 
 
 def default_home() -> Path:

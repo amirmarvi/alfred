@@ -8,7 +8,7 @@ import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from alfredo import hands as H
-from alfredo.brain import HANDS_ACT, HANDS_START, Butler, approval_text, describe_tool
+from alfredo.brain import HANDS_ACT, HANDS_START, HANDS_WAIT, Butler, approval_text, describe_tool
 from alfredo.records import Records
 
 FAKE = Path(__file__).with_name("fake_hands.py")
@@ -18,6 +18,7 @@ TYPE = [{"do": "click", "x": 1, "y": 2}, {"do": "type", "text": "hello"}]
 @pytest.fixture
 def made(tmp_path, monkeypatch):
     monkeypatch.setattr(H, "PATIENCE", 0.5)
+    monkeypatch.setattr(H, "TICK", 0.05)
     monkeypatch.setattr(H.Hands, "missing", lambda self: "")
     seen = []
 
@@ -49,15 +50,66 @@ def test_a_session_from_start_to_end(made, tmp_path):
     assert stat.S_IMODE(b.hands.file.stat().st_mode) == 0o600
 
 
-def test_the_person_takes_over_and_says_nothing(made):
+def test_the_person_uses_the_mouse_and_lets_go(made):
     b, seen = made
 
     async def go():
         await b.hands.start("x")
-        pic, text = await b.hands.act([TYPE[0], {"do": "type", "text": "person"}])
-        assert pic is None and "after 1 of 2" in text and not b.hands.live
+        for n in (1, 2):
+            pic, text = await b.hands.act([TYPE[0], {"do": "type", "text": "person"}])
+            assert pic and "after 1 of 2" in text and "go on from there" in text and b.hands.state == "on"
+        pic, text = await b.hands.act([{"do": "type", "text": "person"}])   # the third time within a minute: they want it back
+        assert pic is None and "took the computer back" in text and not b.hands.live
     asyncio.run(go())
     assert "paused" in [e.get("state") for e in seen]
+
+
+def test_he_waits_for_what_only_the_person_can_do(made, monkeypatch):
+    b, seen = made
+    monkeypatch.setattr(H, "DONE", 0.1)
+
+    async def go():
+        with pytest.raises(H.HandsError):
+            await b.hands.wait_for_person("x")
+        await b.hands.start("Sign in")
+        pic, text = await b.hands.wait_for_person("Type your password")
+        assert pic and "go straight on" in text and b.hands.state == "on" and not b.hands.need
+        monkeypatch.setattr(H, "WAIT", 0.0)   # nobody came
+        pic, text = await b.hands.wait_for_person("Type your password")
+        assert pic and "Nothing has happened yet" in text and b.hands.live
+        monkeypatch.setattr(H, "WAIT", 60.0)
+        monkeypatch.setattr(H, "DONE", 1e9)
+        monkeypatch.setattr(H, "UNSURE", 1e9)
+        t = asyncio.create_task(b.hands.wait_for_person("Type your password"))
+        await asyncio.sleep(0.2)
+        assert (await b._can_use_tool(HANDS_WAIT, {"need": "x"}, None)).behavior == "allow" and not t.done()
+        await b.hands.stop("The person pressed Stop.")   # Stop works while he waits
+        pic, text = await asyncio.wait_for(t, 3)
+        assert pic is None and not b.hands.live
+    asyncio.run(go())
+    assert ("waiting", "Type your password") in [(e.get("state"), e.get("need")) for e in seen]
+
+
+def test_all_screens_at_once_and_the_tools_at_hand(made):
+    b, _ = made
+    tools = {t.name: t for t in b.tool_list}
+
+    async def go():
+        got = await tools["use_computer"].handler({"goal": "x"})
+        await b.hands.stop()
+        return got
+    assert [c["type"] for c in asyncio.run(go())["content"]] == ["text", "image", "text", "image"]
+    from alfredo import brain
+    from claude_agent_sdk import SdkMcpTool  # noqa: F401
+    import claude_agent_sdk as sdk
+    real, seen = sdk._build_meta, {}
+    make = brain.create_sdk_mcp_server
+    brain.create_sdk_mcp_server = lambda **k: seen.update({t.name: sdk._build_meta(t) for t in k["tools"]})
+    try:
+        brain._tool_server(b.tool_list)
+    finally:
+        brain.create_sdk_mcp_server = make
+    assert seen["computer"]["anthropic/alwaysLoad"] and not (seen["crew_list"] or {}).get("anthropic/alwaysLoad") and sdk._build_meta is real
 
 
 def test_the_person_takes_over_and_speaks(made):

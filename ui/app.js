@@ -538,8 +538,8 @@ function showHands(ev) {
   document.body.classList.toggle("hands-on", !!on);
   bar.hidden = !on; if (!on) return;
   bar.dataset.state = ev.state;
-  $("hands-what").textContent = { starting: "Asking this computer for the screen", paused: "You have the mouse. Say something and he goes on" }[ev.state] || "Alfred is using the computer";
-  $("hands-goal").textContent = ev.goal || "";
+  $("hands-what").textContent = { starting: "Asking this computer for the screen", paused: "You have the mouse. He goes on when you let go", waiting: "Your turn. He goes on by himself afterwards" }[ev.state] || "Alfred is using the computer";
+  $("hands-goal").textContent = (ev.state === "waiting" && ev.need) || ev.goal || "";
 }
 $("hands-stop").onclick = () => send({ type: "interrupt" });
 const MAX_ATTACH = 6;
