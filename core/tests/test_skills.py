@@ -69,7 +69,7 @@ def test_persian_pdf_is_right_to_left_with_the_apps_font(tmp_path):
     import re
     import zlib
     raw = p.read_bytes()
-    text = raw + b"".join(zlib.decompress(m) for m in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S)
+    text = raw + b"".join(zlib.decompressobj().decompress(m) for m in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S)
                           if m[:1] == b"x")
     assert b"VazirArabic" in text
 

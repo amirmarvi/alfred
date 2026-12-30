@@ -18,6 +18,7 @@ TYPE = [{"do": "click", "x": 1, "y": 2}, {"do": "type", "text": "hello"}]
 @pytest.fixture
 def made(tmp_path, monkeypatch):
     monkeypatch.setattr(H, "PATIENCE", 0.5)
+    monkeypatch.setattr(H, "BUMP", 0.5)
     monkeypatch.setattr(H, "TICK", 0.05)
     monkeypatch.setattr(H.Hands, "missing", lambda self: "")
     seen = []
@@ -55,13 +56,20 @@ def test_the_person_uses_the_mouse_and_lets_go(made):
 
     async def go():
         await b.hands.start("x")
-        for n in (1, 2):
+        for n in range(5):   # however often
             pic, text = await b.hands.act([TYPE[0], {"do": "type", "text": "person"}])
             assert pic and "after 1 of 2" in text and "go on from there" in text and b.hands.state == "on"
-        pic, text = await b.hands.act([{"do": "type", "text": "person"}])   # the third time within a minute: they want it back
-        assert pic is None and "took the computer back" in text and not b.hands.live
+        await b.hands.stop()
     asyncio.run(go())
     assert "paused" in [e.get("state") for e in seen]
+
+
+def test_how_soon_he_goes_on_depends_on_what_they_did():
+    ok = H._let_go
+    assert not ok({"idle": 1.0, "changed": 0}, 1.2) and ok({"idle": 1.6, "changed": 0}, 2.0)        # a bump
+    assert not ok({"idle": 1.0, "changed": 0.5}, 9) and ok({"idle": 2.1, "changed": 0.5}, 9)        # picked something
+    assert not ok({"idle": 3.0, "changed": 0.01}, 9) and ok({"idle": 4.1, "changed": 0.01}, 9)      # maybe still at it
+    assert not ok({"idle": None, "changed": 0}, 1.0) and ok({"idle": None, "changed": 0}, 4.1)
 
 
 def test_he_waits_for_what_only_the_person_can_do(made, monkeypatch):

@@ -438,6 +438,8 @@ class Hands:
             time.sleep(0.05)
             if time.monotonic() - max(s.at, t1) > 0.3:
                 break
+        if self.taken and not err:  # during the last one, or just after it
+            err = "taken"
         return {"done": done, "error": err, "ms": round((time.monotonic() - t0) * 1000), **self.look(req)}
 
     def resume(self, _req):

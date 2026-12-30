@@ -3,8 +3,8 @@
 The work on the desktop is done by a helper of its own (`linux/alfred-hands`, system Python), which goes through the
 desktop's permission system. This side keeps the rules:
 - only the person's own conversation can start it, never a daily rule, an automation or a teammate's task;
-- the person comes first: a real mouse move or key press pauses it. Once they've let go for `PATIENCE` seconds, or said
-  something, it looks again and goes on; taking it back `GRABS` times within a minute ends it;
+- the person comes first: a real mouse move or key press pauses it. Once they've let go, or said
+  something, it looks again and goes on, however often that happens; how soon depends on what they did (`_let_go`);
 - what only they can do (a password, a code, a captcha) it waits for (`wait_for_person`), then goes on by itself;
 - it ends with the turn, with Stop, or when the desktop's own sharing sign is clicked;
 - while it's on, this computer's own screens can't loosen Alfred's access, and can't answer an approval while his
@@ -23,7 +23,9 @@ from typing import Any, Awaitable, Callable
 
 HELPER = Path(__file__).resolve().parents[2] / "linux" / "alfred-hands"
 PATIENCE = 4.0        # the person let go of the mouse and keyboard this long ago: he goes on
-GRABS = 3             # taken back this often within a minute, without a word: they want it back
+BUMP = 1.5            # the same after a mere touch (all of it within a second)
+PICKED = 2.0          # and after something that made the screen a different one (a profile chosen, a page opened)
+HOLD = 3600.0         # the longest he waits for the person to let go
 WAIT = 540.0          # the longest single wait for the person
 DONE = 2.5            # they've done something and the screen is a different one: this quiet is enough
 UNSURE = 12.0         # they've done something but the screen is much the same: they may still be reading
@@ -45,6 +47,14 @@ MISSING = "A part for seeing the screen isn't on this computer yet ({what}). Alf
 
 TOOK = "The person took the computer back, so you've stopped using it. Don't start again by yourself: say in a sentence how far you got."
 LET_GO = "They've let go again: look at what they changed, keep it, and go on from there."
+
+
+def _let_go(seen: dict, gone: float) -> bool:
+    """Has the person finished with the mouse and keyboard, `gone` seconds after taking them?"""
+    idle = gone if seen.get("idle") is None else seen["idle"]
+    if seen.get("changed", 0) >= CHANGED:
+        return idle >= PICKED
+    return idle >= (BUMP if gone - idle < 1 else PATIENCE)
 
 
 async def _silent(_ev: dict) -> None:
@@ -74,7 +84,6 @@ class Hands:
         self._word = asyncio.Event()
         self._talk = 0.0        # the person has been holding the talk button since
         self._taken = False
-        self._grabs: list[float] = []
         self.need = ""          # what he's waiting for the person to do
         self._waits: dict[int, asyncio.Future] = {}
         self._n = 0
@@ -145,16 +154,10 @@ class Hands:
     async def _pause(self) -> str | None:
         """The person took the mouse or keyboard. Their words ("" for none) once they've let go; None when it's over."""
         await self._set("paused")
-        now = time.monotonic()
-        self._grabs = [t for t in self._grabs if now - t < 60] + [now]
-        if len(self._grabs) >= GRABS and not self.said:
-            return None
-        ok = await self._until(WAIT, lambda s, gone: (gone if s.get("idle") is None else s["idle"]) >= PATIENCE)
+        ok = await self._until(HOLD, _let_go)
         if not ok or not self.live or not self.proc:
             return None
         said = self._heard()
-        if said:
-            self._grabs = []
         await self.resume()
         return said
 
@@ -269,7 +272,7 @@ class Hands:
                 self.goal = goal
                 return await self._ask("look")
             self.goal, self.steps, self.ended, self._taken = goal, 0, "", False
-            self._grabs, self.need = [], ""
+            self.need = ""
             env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
             self.proc = await asyncio.create_subprocess_exec(
                 self.python, str(self.helper), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
