@@ -264,3 +264,15 @@ def test_finding_codex_asks_a_program_only_when_it_must(tmp_path, monkeypatch):
     (tmp_path / "a" / "codex").write_text("changed")
     C.find_codex(fresh=True)
     assert len(asked) == 3
+
+
+def test_starting_a_program_keeps_its_words_and_process():
+    """codex.launch: the shell in between becomes the program, so stopping it stops the program, and nothing in the words is read as shell."""
+    async def go():
+        words = ["a b", "$HOME; echo no", "*", "", "'q\""]
+        p = await asyncio.create_subprocess_exec(*codex.launch(sys.executable, "-c", "import os,sys,json; print(json.dumps([os.getpid(), sys.argv[1:]]))", *words), stdout=asyncio.subprocess.PIPE)
+        pid, got = json.loads((await p.communicate())[0])
+        assert got == words and pid == p.pid and p.returncode == 0
+        p = await asyncio.create_subprocess_exec(*codex.launch("/no/such/program"), stderr=asyncio.subprocess.DEVNULL)
+        assert await p.wait() != 0
+    asyncio.run(go())

@@ -35,7 +35,7 @@ from typing import Any
 
 from claude_agent_sdk import PermissionResultAllow
 
-from .codex import AppServer, AppServerError
+from .codex import AppServer, AppServerError, launch
 
 CLIENT = {"name": "alfred", "title": "Alfred", "version": "1.0"}
 TOOL_PREFIX = "mcp__alfred__"
@@ -64,7 +64,7 @@ async def _run(*args: str, timeout: float = 60) -> str:
     exe = find_agy()
     if not exe:
         raise AppServerError("Antigravity isn't installed on this computer.")
-    p = await asyncio.create_subprocess_exec(*_cmd(exe, *args), stdout=asyncio.subprocess.PIPE,
+    p = await asyncio.create_subprocess_exec(*launch(*_cmd(exe, *args)), stdout=asyncio.subprocess.PIPE,
                                              stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
@@ -157,7 +157,7 @@ class AcpServer(AppServer):
         env = dict(os.environ)
         env.update(self.env)
         self.proc = await asyncio.create_subprocess_exec(
-            *_cmd(exe, "acp"), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            *launch(*_cmd(exe, "acp")), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, env=env, limit=64 * 1024 * 1024, start_new_session=True)
         self._reader = asyncio.create_task(self._read())
         self._keep(self._drain_stderr())

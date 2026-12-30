@@ -36,6 +36,13 @@ TOOL_PREFIX = "mcp__alfred__"  # Alfred's tools keep the names the gate and the 
 WINDOW = {300: ("five_hour", "5-hour"), 10080: ("seven_day", "Weekly")}
 
 
+def launch(*cmd: str) -> list[str]:
+    """The same command, started without holding Alfred up. Starting a program waits until the system has let it run, and a virus
+    scanner may read all of its 300 MB first: seconds in which nothing else in the core moves. So a tiny shell starts, at once, and
+    becomes the program (same process, same pipes); the wait is its own."""
+    return list(cmd) if sys.platform == "win32" else ["/bin/sh", "-c", 'exec "$@"', "sh", *cmd]
+
+
 def _version(path: str) -> tuple:
     try:
         out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20).stdout
@@ -174,7 +181,7 @@ class AppServer:
         env.update(self.env)
         cmd = [exe, "app-server"] if not exe.endswith(".py") else [sys.executable, exe, "app-server"]
         self.proc = await asyncio.create_subprocess_exec(
-            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            *launch(*cmd), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=env, limit=64 * 1024 * 1024, start_new_session=True)
         self._reader = asyncio.create_task(self._read())
         self._keep(self._drain_stderr())
