@@ -212,6 +212,7 @@
         <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
         <button type="button" data-act="team" data-i18n="Team task">Team task</button>
         <button type="button" data-act="board"><span data-i18n="Tasks">Tasks</span><b class="menu-count" id="board-count" hidden></b></button>
+        <button type="button" data-act="mattermost"><span>Mattermost</span><b class="menu-count" id="mm-count" hidden></b></button>
         <button type="button" data-act="vault"><span data-i18n="Vault">Vault</span><b class="menu-count" id="vault-count" hidden></b></button>
         <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
         <button type="button" data-act="integrations" data-i18n="Integrations">Integrations</button>
@@ -421,6 +422,10 @@
     <div class="bd-body"><div class="bd-main" id="board-main"></div><aside class="bd-side" id="board-side"></aside></div>
   </section>
 
+  <section class="team" id="mm" role="dialog" aria-label="Mattermost" hidden>
+    <header class="tm-bar"><div class="tm-head"><h2>Mattermost</h2></div><button class="link" id="mm-close" type="button">Close</button></header>
+    <div class="mm-body" id="mm-body"></div>
+  </section>
   <section class="team" id="vault" role="dialog" aria-label="Vault" hidden>
     <header class="tm-bar"><div class="tm-head"><h2>Vault</h2></div><button class="link" id="vault-close" type="button">Close</button></header>
     <div class="crew-body"><aside class="crew-rail" id="vault-rail"></aside><div class="crew-main" id="vault-main"></div></div>

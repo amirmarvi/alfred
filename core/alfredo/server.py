@@ -10,6 +10,7 @@ import secrets
 import shutil
 import socket
 import time
+import urllib.parse
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,6 +25,7 @@ from .agents import Agents
 from .auth import Auth
 from .brain import Butler, is_read_only_command
 from .board import Board, BoardError, Choose
+from .mattermost import ChatError, Mattermost
 from .calendar_sync import CalendarHub
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
 from .crewjobs import Jobs
@@ -231,6 +233,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(crew.hub_loop()),
         asyncio.create_task(kit.loop()),
         asyncio.create_task(board.loop()),
+        asyncio.create_task(mattermost.loop()),
         asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
@@ -430,6 +433,8 @@ crew.status_fn = _crew_presence_status
 butler.crew = crew
 board = Board(HOME, broadcast, records.audit, crew)  # tasks: own, the crew's, Jira's (board.py)
 butler.board = board
+mattermost = Mattermost(HOME, broadcast, records.audit)  # the team chat (mattermost.py)
+butler.chat = mattermost
 crew.vault = vault
 def _make_crew_butler(task: dict, state_file: Path, emit) -> Butler:
     w = task.get("worker")
@@ -444,7 +449,7 @@ Butler.keys = kit
 
 
 def _more_brief() -> str:
-    return " ".join(p for p in (calendar_hub.brief(), board.brief(), kit.brief(mark=True)) if p)
+    return " ".join(p for p in (calendar_hub.brief(), board.brief(), mattermost.brief(), kit.brief(mark=True)) if p)
 
 
 watchdog.on_issues, watchdog.more_brief = kit.issues, _more_brief
@@ -1376,6 +1381,55 @@ async def take_desktop_screenshot(request: Request):
         raise HTTPException(400, str(e))
     records.audit("screen_capture", got["path"], "auto", "auto")
     return {k: got[k] for k in ("path", "name", "size", "app", "title")}
+
+
+# ---- Mattermost (mattermost.py) ----
+async def _chat_do(coro):
+    try:
+        return await coro
+    except (ChatError, ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e) if isinstance(e, ChatError) else "That didn't work.")
+
+
+@app.get("/api/mattermost")
+async def get_mattermost(request: Request):
+    _device(request)
+    return mattermost.view()
+
+
+@app.post("/api/mattermost/upload")
+async def mattermost_upload(request: Request, chat: str, name: str):
+    _device(request)
+    if int(request.headers.get("content-length") or 0) > 50 * 2**20:
+        raise HTTPException(413, "Files up to 50 MB.")
+    return {"id": await _chat_do(mattermost.upload(chat, name, await request.body()))}
+
+
+@app.post("/api/mattermost/{what}")
+async def do_mattermost(what: str, body: dict, request: Request):
+    _device(request)
+    text = lambda k: str(body.get(k) or "")  # noqa: E731
+    if what == "connect":
+        _vault_device(request)  # a password or token: this computer, or HTTPS
+        return await _chat_do(mattermost.connect(text("url"), text("token"), text("login"), text("password"), text("code")))
+    if what == "posts":
+        return await _chat_do(mattermost.posts(text("id"), text("before")))
+    if what == "send":
+        return await _chat_do(mattermost.send(text("id"), text("text"), text("thread"), [str(f) for f in body.get("files") or []][:10]))
+    if what == "seen":
+        await _chat_do(mattermost.read(text("id")))
+        return mattermost.view()
+    if what == "people":
+        return {"people": await _chat_do(mattermost.find_people(text("words")))}
+    if what == "direct":
+        return await _chat_do(mattermost.direct(text("id")))
+    if what == "search":
+        return {"posts": await _chat_do(mattermost.search(text("words")))}
+    if what == "notify":
+        return await _chat_do(asyncio.to_thread(mattermost.set_notify, text("notify")))
+    if what == "disconnect":
+        return await _chat_do(mattermost.disconnect())
+    raise HTTPException(404, "Unknown action")
 
 
 # ---- the task board, with Jira (board.py) ----
@@ -2347,6 +2401,9 @@ async def sent_file(fid: str, request: Request):
         if not got:
             raise HTTPException(404, "That file is no longer available")
         return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, no-store"})
+    if fid.startswith("mm-"):  # a file in a Mattermost message
+        data, name = await _chat_do(mattermost.file(fid[3:]))
+        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "private, no-store", "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(name)}"})
     path = butler.outbox_file(fid)
     if not path and (pid := crew.file_from(fid)):  # a teammate's file, by its message: opened here, fetched if need be
         path, f = await _crew_do(crew.fetch(pid, fid))
