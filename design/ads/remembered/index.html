@@ -1,0 +1,112 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Alfred: You remembered</title>
+<style>
+@font-face{font-family:Vazirmatn;src:url(/ui/fonts/vazirmatn-arabic.woff2);font-weight:100 900;unicode-range:U+0600-06FF,U+200C-200E,U+FB50-FDFF,U+FE70-FEFC}
+@font-face{font-family:Unbounded;src:url(/ui/fonts/unbounded-latin.woff2);font-weight:200 900}
+@font-face{font-family:Vazirmatn;src:url(/ui/fonts/vazirmatn-latin.woff2);font-weight:100 900;unicode-range:U+0000-00FF,U+2000-200B,U+2010-206F}
+*{box-sizing:border-box;margin:0}
+body{background:#03070C;overflow:hidden}
+#stage{position:relative;width:1080px;height:1920px;overflow:hidden;background:#0D1726;color:#EAF3FC;font-family:Vazirmatn}
+#stage>*{position:absolute}
+#film{inset:0;overflow:hidden}
+#film img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform-origin:50% 50%}
+#shade{inset:0}
+.d{font-family:Unbounded;font-weight:600;letter-spacing:-.03em;line-height:1.08}
+.box{left:84px;width:860px}
+.h{top:380px;font-size:92px;text-shadow:0 4px 40px rgba(3,7,12,.55)}
+#clock{top:384px;font-size:170px;letter-spacing:0;white-space:nowrap;display:flex;align-items:baseline;text-shadow:0 6px 50px rgba(3,7,12,.5)}
+#clock i{font-style:normal;display:inline-block;text-align:center;width:.9em}#clock i.c{width:.36em}#clock i.n{width:0}#clock small{font-size:70px;margin-left:22px;color:#CFE4F5}
+#up{top:602px;font-size:60px;font-weight:600;text-shadow:0 2px 24px rgba(3,7,12,.7)}
+.glass{background:linear-gradient(135deg,rgba(79,216,255,.13),rgba(79,216,255,.03)),rgba(9,20,34,.86);box-shadow:inset 0 0 0 2px rgba(79,216,255,.24)}
+.pc{left:84px;width:860px;height:150px;padding:0 40px;display:flex;align-items:center;gap:28px;font-size:48px;font-weight:600;clip-path:polygon(0 0,calc(100% - 24px) 0,100% 24px,100% 100%,24px 100%,0 calc(100% - 24px))}
+.pc u{width:22px;height:22px;border-radius:50%;background:#7FB89A;flex:none}.pc em{margin-left:auto;font-style:normal;font-size:38px;font-weight:500;color:#9FD3B6}
+.pc.cy u{background:#4FD8FF}.pc.cy em{color:#8FE3FF}
+.talk{padding:28px 38px;clip-path:polygon(0 0,calc(100% - 24px) 0,100% 24px,100% 100%,0 100%)}
+.talk p{font-size:50px;white-space:nowrap;font-weight:600;line-height:1.5}.talk q{display:block;text-align:right;quotes:none;font-size:35px;color:#A9C6DA;margin-top:4px;line-height:1.35}
+#ask{left:164px;width:780px;top:985px}#ans{left:84px;width:850px;top:1155px;border-left:6px solid #4FD8FF}
+#rem{top:660px;padding:40px 44px;border-left:7px solid #4FD8FF;display:flex;gap:28px;clip-path:polygon(0 0,calc(100% - 28px) 0,100% 28px,100% 100%,28px 100%,0 calc(100% - 28px))}
+#rem u{width:24px;height:24px;border-radius:50%;background:#4FD8FF;margin-top:14px;flex:none}
+#rem h4{font-size:34px;letter-spacing:.06em;font-weight:500;color:#A9C6DA;text-transform:uppercase}#rem h2{font-size:84px;font-weight:700;color:#fff;line-height:1.3}#rem div p{display:flex;gap:44px;font-size:40px;font-weight:500;color:#4FD8FF;margin-top:12px}
+#off{top:1040px;font-size:50px;font-weight:600;text-shadow:0 2px 24px rgba(3,7,12,.85)}
+#end{inset:0;background:radial-gradient(900px 700px at 50% 40%,#1B3556,#0D1726 60%,#060C17)}
+#end>*{position:absolute;width:100%;text-align:center}
+#mark{left:310px;top:390px;width:460px!important}
+#word{top:830px;font-size:128px}#word i{display:inline-block;font-style:normal}
+#line{top:1008px;font-size:52px;font-weight:500}
+#url{top:1130px;font-size:54px;font-weight:700;color:#4FD8FF}
+#fine{top:1238px;font-size:40px;font-weight:500;color:#9FBACD}
+#line{font-size:60px;font-weight:600}
+#sky{inset:0;pointer-events:none}#cross{inset:0;background:#fff;pointer-events:none}
+</style>
+<div id="stage">
+ <div id="film"><img id="im"></div><div id="shade"></div><canvas id="sky" width="1080" height="1920"></canvas>
+ <div id="clock" class="box d"></div><div id="up" class="box">Alfred is already up.</div>
+ <div id="h2" class="box d h">Everything,<br>checked.</div><div id="h3" class="box d h" style="font-size:80px;white-space:nowrap">Just tell Alfred.</div><div id="h4" class="box d h" style="top:1230px;font-size:76px;white-space:nowrap">“You remembered.”</div>
+ <div id="pcs"></div>
+ <div id="ask" class="glass talk"><p></p></div>
+ <div id="ans" class="glass talk"><p>Of course. I'll remind you at six.</p></div>
+ <canvas class="drop" id="d0"></canvas>
+ <div id="rem" class="box glass"><u></u><div><h4>Reminder, 18:00</h4><h2>Call Mom</h2><p><span>Done</span><span>Snooze 10 min</span><span>1 hour</span></p></div></div>
+ <div id="off" class="box">Rings on your phone,<br>even with your computer off.</div>
+ <div id="end"><div id="mark"></div><div id="word" class="d"></div><div id="line">It remembers. You live.</div><div id="url">alfred.vayudev.ir</div><div id="fine">A butler that lives on your computer. Free to start.</div></div>
+ <div id="cross"></div>
+</div>
+<script type="module">
+import {Drop} from "/ui/drop.js";
+const $=i=>document.getElementById(i),cl=x=>Math.max(0,Math.min(1,x)),mix=(a,b,k)=>a+(b-a)*k;
+const out=x=>1-(1-cl(x))**4, io=x=>{x=cl(x);return x*x*(3-2*x)}, spring=x=>x<=0?0:1-Math.exp(-7*x)*Math.cos(11*x);
+const cfg=await (await fetch("shots.json")).json();
+const BRIEF=2.6, ASK=5.2, DAY=8.4, OFFICE=9.45, RAIN=10.5, SIX=11.15, RING=11.5, MOM=14.4, END=17.2;
+const shots=[{n:"k",a:0,b:DAY},{n:"t",a:DAY,b:OFFICE},{n:"o",a:OFFICE,b:RAIN},{n:"r",a:RAIN,b:MOM},{n:"w",a:MOM,b:END}];
+function show(el,t,a,b,dy=46){const p=out((t-a)/.45),q=b?io((t-b+.18)/.18):0;el.style.opacity=t<a?0:p*(1-q);el.style.transform=`translateY(${(1-p)*dy-q*20}px)`}
+const fa="Remind me at six to call Mom.".split(" ");$("ask").querySelector("p").innerHTML=fa.map(w=>`<span>${w}</span>`).join(" ");
+const pcs=[["Home computer","Healthy",3.0],["Office computer","Healthy",3.3],["Mac","Healthy",3.6],["Today","1 reminder",3.95]];
+$("pcs").innerHTML=pcs.map(([a,b],i)=>`<div class="pc glass${i==3?" cy":""}" style="position:absolute;top:${640+i*168}px"><u></u>${a}<em>${b}</em></div>`).join("");
+$("word").innerHTML=[..."Alfred"].map(c=>`<i>${c}</i>`).join("");
+$("mark").innerHTML=await (await fetch("/ui/mark.svg")).text();const g=$("mark").querySelector("svg>g").children;$("mark").querySelector("svg").style.overflow="visible";
+// the app's own drop, stepped from its first moment, so a frame depends on time alone
+function drop(el,size,x,y,alpha,t0,t,state,level=()=>0,hits=[]){
+ el.style.display=alpha>.003&&t>=t0?"":"none";if(el.style.display)return;
+ const d=Object.create(Drop.prototype);Object.assign(d,{c:el,ctx:el.getContext("2d"),N:72,off:new Float32Array(72),vel:new Float32Array(72),state:"idle",level:0,levelTarget:0,t:t0*3+x*0,swirl:0,amber:0,press:0,pressed:false,drag:null,health:"ok",_shiver:0,reduced:false});
+ const n=Math.round((t-t0)*60);let k=0;for(let i=0;i<n;i++){const s=t0+i/60;d.state=state(s);d.levelTarget=level(s);if(k<hits.length&&s>=hits[k][0]){d.ripple(hits[k][1]);k++}d._step(1/60)}
+ d.w=d.h=460;d.dpr=1;el.width=el.height=460;d._draw();
+ el.style.cssText+=`;left:${x-size/2}px;top:${y-size/2}px;width:${size}px;height:${size}px;opacity:${alpha}`}
+const rnd=i=>{const x=Math.sin(i*127.1+3.7)*43758.5453;return x-Math.floor(x)};
+const S=$("sky").getContext("2d");
+function glow(x,y,r,a,c="79,216,255"){if(a<=0)return;const q=S.createRadialGradient(x,y,0,x,y,r);q.addColorStop(0,`rgba(${c},${a})`);q.addColorStop(.35,`rgba(${c},${a*.3})`);q.addColorStop(1,`rgba(${c},0)`);S.fillStyle=q;S.fillRect(x-r,y-r,2*r,2*r)}
+
+const clock=m=>{m=Math.round(m);const h=Math.floor(m/60),H=(h+11)%12+1,M=String(m%60).padStart(2,"0");$("clock").innerHTML=[...`${H}:${M}`].map(c=>`<i class="${c==":"?"c":""}">${c}</i>`).join("")+`<small>${h<12?"AM":"PM"}</small>`};
+window.seek=async t=>{
+ const s=shots.find(s=>t>=s.a&&t<s.b);$("film").style.display=s?"":"none";S.clearRect(0,0,1080,1920);
+ if(s){const f=Math.min(cfg[s.n].frames-1,Math.floor((t-s.a)*30+1e-6)),src=`footage/${s.n}/${String(f+1).padStart(4,"0")}.jpg`;
+  if($("im").getAttribute("src")!==src){$("im").src=src;await $("im").decode()}
+  const k=s.n=="k"?io((t-BRIEF+.1)/.5):0,z=1+.05*k;$("im").style.filter=k?`blur(${11*k}px) brightness(${1-.32*k})`:s.n=="k"?"brightness(1.06) saturate(1.1)":"";$("im").style.transform=`scale(${z})`}
+ const top={k:.42,t:.5,o:.52,r:.42,w:.5}[s?s.n:"k"];$("shade").style.background=s&&s.n=="k"?"radial-gradient(760px 330px at 400px 530px,rgba(24,11,3,.66),rgba(24,11,3,.4) 50%,rgba(24,11,3,0)),radial-gradient(900px 900px at 860px 420px,rgba(255,176,84,.2),rgba(255,176,84,0))":s&&s.n=="w"?"linear-gradient(180deg,rgba(20,12,6,.12),rgba(20,12,6,0) 40%,rgba(14,9,6,.62) 68%,rgba(14,9,6,.5))":`linear-gradient(180deg,rgba(8,14,26,${top}),rgba(8,14,26,${top*.75}) 38%,rgba(8,14,26,.04) 66%,rgba(8,14,26,.3))`;
+ const warm=s&&(s.n=="k"||s.n=="w"),day=s&&(s.n=="t"||s.n=="o");
+ if(!day)for(let i=0;i<54;i++){const y=((rnd(i+99)*1920-t*(16+26*rnd(i+7)))%1920+1920)%1920;let x=rnd(i)*1080+16*Math.sin(t*.8+i),yy=y,a=.1+.3*rnd(i+50);
+  if(t>=END&&i<32){const k=io((t-END)/.6);x=mix(x,310+460*rnd(i+20),k);yy=mix(y,682,k);a*=t>END+.75?1-io((t-END-.75)/.4):1.6}
+  S.fillStyle=`rgba(${warm?"255,232,190":"79,216,255"},${cl(a)})`;S.beginPath();S.arc(x,yy,1.5+2.6*rnd(i+30),0,7);S.fill()}
+ if(s&&s.n=="r"){S.lineCap="round";for(let i=0;i<120;i++){const d=.35+.65*rnd(i+300),v=1500+1500*d,y=((rnd(i+400)*2300+t*v)%2300)-200,x=(rnd(i+500)*1300-60-y*.07);S.strokeStyle=`rgba(200,225,255,${.05+.17*d*rnd(i+600)})`;S.lineWidth=1+1.6*d;S.beginPath();S.moveTo(x,y);S.lineTo(x-(30+60*d)*.07,y+30+60*d);S.stroke()}}
+ // the clock: still at seven, races through the day, lands on six
+ const ck=t<BRIEF||(t>=DAY&&t<MOM);$("clock").style.display=ck?"":"none";
+ if(ck){const k=cl((t-DAY)/(SIX-DAY));clock(t<BRIEF?420:mix(420,1080,1-(1-k)**2.1));if(t<BRIEF)show($("clock"),t,-1,BRIEF);else show($("clock"),t,DAY-.4,MOM);
+  const p=t>=SIX?1+.05*Math.exp(-(t-SIX)*7)*Math.cos((t-SIX)*16):1;$("clock").style.scale=p;$("clock").style.transformOrigin="0 60%"}
+ show($("up"),t,.45,BRIEF);show($("h2"),t,BRIEF+.05,ASK);show($("h3"),t,ASK+.05,DAY);show($("h4"),t,MOM+.45,END);
+ $("pcs").style.display=t>=BRIEF&&t<ASK?"":"none";[...$("pcs").children].forEach((e,i)=>{show(e,t,pcs[i][2]-.25,ASK,40);const d=out((t-pcs[i][2]-.2)/.35);e.querySelector("u").style.transform=`scale(${.4+.6*d})`;e.querySelector("em").style.opacity=d});
+ drop($("d0"),430,540,730,out((t-ASK-.05)/.35)*(1-io((t-DAY+.18)/.18)),ASK,t,s=>s<7?"listening":"speaking",s=>s>5.5&&s<6.9?.3+.32*Math.abs(Math.sin(s*9))*Math.abs(Math.sin(s*3.7+1)):0);
+ show($("ask"),t,5.4,DAY,30);[...$("ask").querySelectorAll("span")].forEach((e,i)=>e.style.opacity=io((t-5.5-i*.18)/.12));
+ show($("ans"),t,7.0,DAY,30);
+ show($("rem"),t,RING,MOM,90);if(t>=RING&&t<MOM){const b=t-RING;$("rem").style.transform+=` translateX(${b<.75?9*Math.sin(b*62)*Math.exp(-b*3.2):0}px)`;const p=(b%1.4)/1.4;$("rem").querySelector("u").style.boxShadow=`0 0 0 ${22*p}px rgba(79,216,255,${.4*(1-p)})`;}
+ show($("off"),t,12.75,MOM);
+ // each cut in the day is a blink of light
+ let c=0;for(const x of[DAY,OFFICE,RAIN])c=Math.max(c,t>=x?.55*Math.exp(-(t-x)*13):.0);c=Math.max(c,t>=MOM?.7*Math.exp(-(t-MOM)*4.5):0);$("cross").style.opacity=c;$("cross").style.background=t>=MOM?"#FFE9C8":"#DFF3FF";
+ $("end").style.display=t>=END?"":"none";$("sky").style.zIndex=t>=END?5:"";
+ if(t>=END){for(const e of $("end").children){e.style.scale=1+.012*(t-END)}const u=t-END,b=io((u-.05)/.45),dm=out((u-.25)/.5),lift=io((u-.7)/.25);g[0].style.opacity=io((u-.35)/.3);
+  for(const i of[1,2]){g[i].style.opacity=b;g[i].style.transformOrigin="256px 324px";g[i].style.transform=`scaleX(${b})`}
+  for(const i of[3,4]){g[i].style.opacity=io((u-.25)/.2);g[i].style.transform=`translateY(${-130*(1-dm)+14*(1-lift)}px)`}
+  g[5].style.opacity=io((u-.7)/.15);const kn=spring((u-.75)/.8);for(const i of[6,7]){g[i].style.transformOrigin="256px 148px";g[i].style.transform=`scale(${Math.max(0,kn)})`}
+  [...$("word").children].forEach((e,i)=>show(e,u,.55+i*.05,0,60));show($("line"),u,.85,0,30);show($("url"),u,1.0,0,30);show($("fine"),u,1.15,0,30)}
+};
+for(const f of["600 40px Unbounded","500 40px Vazirmatn","600 40px Vazirmatn","700 40px Vazirmatn"])await document.fonts.load(f);await document.fonts.load("600 40px Vazirmatn","سلام");
+await seek(0);window.ready=true;
+if(!location.search.includes("render")){const s=performance.now();(async function f(){await seek((performance.now()-s)/1000%20);requestAnimationFrame(f)})()}
+</script></html>

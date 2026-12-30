@@ -1,0 +1,112 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Alfred: 3:07 AM</title>
+<style>
+@font-face{font-family:Unbounded;src:url(/ui/fonts/unbounded-latin.woff2);font-weight:200 900}
+@font-face{font-family:Vazirmatn;src:url(/ui/fonts/vazirmatn-latin.woff2);font-weight:100 900}
+*{box-sizing:border-box;margin:0}
+body{background:#03070C;overflow:hidden}
+#stage{position:relative;width:1080px;height:1920px;overflow:hidden;background:#0D1726;color:#EAF3FC;font-family:Vazirmatn}
+#stage>*{position:absolute}
+#film{inset:0;overflow:hidden}
+#film img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform-origin:50% 50%}
+#shade{inset:0}
+.d{font-family:Unbounded;font-weight:600;letter-spacing:-.03em;line-height:1.08}
+.box{left:84px;width:860px}
+#time{top:400px;font-size:176px;white-space:nowrap}
+#time small{font-size:70px;letter-spacing:-.01em;margin-left:14px;color:#9CC2E2}
+#down{top:612px;font-size:58px;font-weight:500;line-height:1.25}
+#found{top:380px;font-size:78px}
+#steps{top:960px}
+.st{display:flex;align-items:center;gap:26px;font-size:46px;font-weight:500;padding:25px 34px;margin-bottom:18px;background:rgba(11,22,38,.82);border:2px solid rgba(79,216,255,.2);clip-path:polygon(20px 0,100% 0,100% calc(100% - 20px),calc(100% - 20px) 100%,0 100%,0 20px)}
+.st svg{width:42px;height:42px;flex:none}
+#drop{left:314px;width:400px;height:400px}
+#sheet{top:850px;background:#0B1626;border-top:10px solid #F4C430;padding:44px 46px 48px;clip-path:polygon(0 0,100% 0,100% calc(100% - 40px),calc(100% - 40px) 100%,0 100%)}
+#sheet .k{color:#F4C430;font-size:34px;font-weight:500;line-height:1.35}
+#sheet h2{font-size:54px;font-weight:600;line-height:1.25;margin:12px 0 24px}
+#sheet pre{font:31px/1.5 ui-monospace,"DejaVu Sans Mono",monospace;background:rgba(79,216,255,.05);border:2px solid rgba(79,216,255,.16);border-radius:20px;padding:20px 26px;color:#C6DEEF}
+.act{display:flex;gap:22px;margin-top:32px}
+.b{height:122px;display:grid;place-items:center;font-size:42px;font-weight:600;position:relative;overflow:hidden;clip-path:polygon(22px 0,100% 0,100% calc(100% - 22px),calc(100% - 22px) 100%,0 100%,0 22px)}
+.no{width:270px;background:rgba(79,216,255,.09);color:#C6DEEF;font-weight:500}.yes{flex:1;background:#F4C430;color:#201A03}
+.fill{position:absolute;inset:0;background:#201A03;opacity:.26;transform-origin:left}
+.yes span{position:relative}
+#touch{width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.34);border:4px solid rgba(255,255,255,.8);left:640px;top:1262px}
+#sleep{top:400px;font-size:104px}
+#end{inset:0;background:radial-gradient(900px 700px at 50% 40%,#1B3556,#0D1726 60%,#060C17)}
+#end>*{position:absolute}
+#mark{left:290px;top:420px;width:500px;overflow:visible}
+#word{top:900px;width:100%;text-align:center;font-size:132px}
+#word i{display:inline-block;font-style:normal}
+#line{top:1078px;width:100%;text-align:center;font-size:54px;font-weight:500;color:#EAF3FC}
+#url{top:1230px;width:100%;text-align:center;font-size:46px;font-weight:600;color:#4FD8FF}
+#motes{inset:0}
+#black{inset:0;background:#03070C}
+</style>
+<div id="stage">
+ <div id="film"><img id="im"></div><div id="shade"></div>
+ <div id="time" class="box d">3:07<small>AM</small></div>
+ <div id="down" class="box">Your server just went down.</div>
+ <div id="found" class="box d">Alfred is already on it.</div>
+ <div id="steps" class="box"></div>
+ <canvas id="drop"></canvas>
+ <div id="sheet" class="box"><p class="k">This changes the cluster production.<br>Hold to confirm.</p><h2>Give the API more memory</h2><pre>kubectl set resources deploy/api
+  --limits=memory=1Gi</pre><div class="act"><div class="b no">Don't run</div><div class="b yes"><div class="fill"></div><span>Hold to run</span></div></div></div>
+ <div id="touch"></div>
+ <div id="sleep" class="box d">Go back<br>to sleep.</div>
+ <div id="end"><div id="mark"></div><div id="word" class="d"></div><div id="line">Does the work. Asks first.</div><div id="url">alfred.vayudev.ir</div></div>
+ <canvas id="motes" width="1080" height="1920"></canvas><div id="black"></div>
+</div>
+<script type="module">
+import {Drop} from "/ui/drop.js";
+const $=i=>document.getElementById(i),cl=x=>Math.max(0,Math.min(1,x));
+const out=x=>1-(1-cl(x))**4, io=x=>{x=cl(x);return x*x*(3-2*x)};
+const spring=x=>x<=0?0:1-Math.exp(-7*x)*Math.cos(11*x);
+const C=[0,2,3.8,6.6,7.75,10], HOLD=[5.0,6.2];
+// a: start  b: gone by
+function show(el,t,a,b,dy=46){const p=out((t-a)/.45),q=b?io((t-b+.18)/.18):0;el.style.opacity=t<a?0:p*(1-q);el.style.transform=`translateY(${(1-p)*dy-q*20}px)`}
+const tick='<svg viewBox="0 0 24 24" fill="none" stroke="#4FD8FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l5 5L20 6"/></svg>';
+$("steps").innerHTML=["Checked the pods","Read the logs","Found it: out of memory"].map(s=>`<div class="st">${tick}${s}</div>`).join("");
+$("word").innerHTML=[..."Alfred"].map(c=>`<i>${c}</i>`).join("");
+$("mark").innerHTML=await (await fetch("/ui/mark.svg")).text();
+const g=$("mark").querySelector("svg>g").children; // legs, beam blur, beam, dome, highlight, stem, halo, knob
+$("mark").querySelector("svg").style.overflow="visible";
+const shots=[{n:"a_phone",a:0,b:2},{n:"b_servers",a:2,b:6.6},{n:"c_window",a:6.6,b:7.75}];
+const counts=await (await fetch("footage/counts.json")).json();
+// the app's own drop, stepped from zero so every frame depends on time alone
+function drop(t){const d=Object.create(Drop.prototype);Object.assign(d,{c:$("drop"),ctx:$("drop").getContext("2d"),N:72,off:new Float32Array(72),vel:new Float32Array(72),state:"thinking",level:0,levelTarget:0,t:0,swirl:0,amber:0,press:0,pressed:false,drag:null,health:"ok",_shiver:0,reduced:false});
+ let r=0;const n=Math.round((t-1.5)*60);for(let i=0;i<n;i++){const s=1.5+i/60;d.state=s<3.9?"thinking":s<HOLD[1]?"attention":"idle";d.pressed=s>HOLD[0]&&s<HOLD[1];if(!r&&s>=HOLD[1]){d.ripple(1.1);r=1}d._step(1/60)}
+ d.w=400;d.h=400;d.dpr=1;d.c.width=400;d.c.height=400;d._draw()}
+const rnd=i=>{const x=Math.sin(i*127.1+3.7)*43758.5453;return x-Math.floor(x)};
+function motes(t){const c=$("motes").getContext("2d");c.clearRect(0,0,1080,1920);const e=t>=C[4],k=e?io((t-C[4])/.6):0;
+ for(let i=0;i<60;i++){const hx=rnd(i)*1080,hy=((rnd(i+99)*1920-t*(18+30*rnd(i+7)))%1920+1920)%1920;let x=hx+14*Math.sin(t+i),y=hy,a=.12+.3*rnd(i+50);
+  if(e&&i<34){const tx=300+480*rnd(i+20);x+= (tx-x)*k;y+=(738-y)*k;a*=t>8.5?1-io((t-8.5)/.4):1.6}
+  c.fillStyle=`rgba(79,216,255,${cl(a)})`;c.beginPath();c.arc(x,y,1.5+2.6*rnd(i+30),0,7);c.fill()}}
+window.seek=async t=>{
+ const s=shots.find(s=>t>=s.a&&t<s.b);$("film").style.display=s?"":"none";
+ if(s){const n=counts[s.n],f=Math.min(n-1,Math.floor((t-s.a)*30+1e-6)),src=`footage/${s.n}/${String(f+1).padStart(4,"0")}.jpg`;
+  if($("im").getAttribute("src")!==src){$("im").src=src;await $("im").decode()}
+  $("im").style.transform=`scale(${1.03+.05*(t-s.a)/(s.b-s.a)})`;
+  $("im").style.filter=t>=3.8&&t<6.6?`blur(${10*io((t-3.8)/.4)}px) brightness(${1-.4*io((t-3.8)/.4)})`:""}
+ $("shade").style.background=t<2?"linear-gradient(180deg,rgba(6,12,23,.6),rgba(6,12,23,.25) 45%,rgba(6,12,23,0) 62%,rgba(6,12,23,.35))":`linear-gradient(180deg,rgba(6,12,23,.72),rgba(13,23,38,${t<2||t>6.6?.3:.42}) 48%,rgba(6,12,23,.6))`;
+ show($("time"),t,-1,1.95);show($("down"),t,.35,1.95);
+ show($("found"),t,2.02,3.8);
+ [...$("steps").children].forEach((e,i)=>show(e,t,2.3+i*.34,3.8));
+ const dv=t>=2&&t<6.6;$("drop").style.display=dv?"":"none";
+ if(dv){drop(t);const p=out((t-2.05)/.5),m=io((t-3.75)/.4);$("drop").style.top=(560-m*150)+"px";$("drop").style.opacity=p*(1-io((t-6.45)/.15))}
+ show($("sheet"),t,3.88,6.6,220);
+ const h=cl((t-HOLD[0])/(HOLD[1]-HOLD[0]));document.querySelector(".fill").style.transform=`scaleX(${h})`;
+ document.querySelector(".yes span").textContent=t>=HOLD[1]?"Running":"Hold to run";
+ const ta=io((t-4.72)/.2)*(1-io((t-HOLD[1])/.15));$("touch").style.opacity=ta;$("touch").style.transform=`translateY(${(1-out((t-4.72)/.3))*70}px) scale(${1.15-.2*io((t-4.9)/.12)})`;
+ show($("sleep"),t,6.62,7.75);
+ $("end").style.display=t>=C[4]?"":"none";
+ if(t>=C[4]){const u=t-C[4],b=io((u-.05)/.45),dm=out((u-.25)/.5),lift=io((u-.7)/.25);
+  g[0].style.opacity=io((u-.35)/.3);
+  for(const i of[1,2]){g[i].style.opacity=b;g[i].style.transformOrigin="256px 324px";g[i].style.transform=`scaleX(${b})`}
+  for(const i of[3,4]){g[i].style.opacity=io((u-.25)/.2);g[i].style.transform=`translateY(${-130*(1-dm)+14*(1-lift)}px)`}
+  g[5].style.opacity=io((u-.7)/.15);const kn=spring((u-.75)/.8);
+  for(const i of[6,7]){g[i].style.transformOrigin="256px 148px";g[i].style.transform=`scale(${Math.max(0,kn)})`}
+  [...$("word").children].forEach((e,i)=>show(e,u,.6+i*.05,0,60));show($("line"),u,.95,0,30);show($("url"),u,1.15,0,30)}
+ motes(t);$("black").style.opacity=0;
+};
+await document.fonts.load("600 40px Unbounded");await document.fonts.load("500 40px Vazirmatn");await document.fonts.load("600 40px Vazirmatn");
+await seek(0);window.ready=true;
+if(!location.search.includes("render")){const s=performance.now();(async function f(){await seek((performance.now()-s)/1000%10);requestAnimationFrame(f)})()}
+</script></html>

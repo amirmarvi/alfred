@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Alfred: Any brain</title>
+<style>
+@font-face{font-family:Unbounded;src:url(/ui/fonts/unbounded-latin.woff2);font-weight:200 900}
+@font-face{font-family:Vazirmatn;src:url(/ui/fonts/vazirmatn-latin.woff2);font-weight:100 900}
+*{box-sizing:border-box;margin:0}
+body{background:#03070C;overflow:hidden}
+#stage{position:relative;width:1080px;height:1920px;overflow:hidden;background:#0D1726;color:#EAF3FC;font-family:Vazirmatn}
+#stage>*{position:absolute}
+#film{inset:0;overflow:hidden}
+#film img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform-origin:50% 50%}
+#shade{inset:0}
+.d{font-family:Unbounded;font-weight:600;letter-spacing:-.03em;line-height:1.08}
+.box{left:84px;width:860px}
+.h{top:372px;font-size:84px;text-shadow:0 4px 40px rgba(2,6,12,.9)}.sb{top:480px;font-size:44px;font-weight:600;color:#A9D6EA;text-shadow:0 2px 24px rgba(2,6,12,.95)}
+#texts>*,#say{position:absolute}#texts>*{left:84px}
+.glass{background:linear-gradient(135deg,rgba(79,216,255,.13),rgba(79,216,255,.03)),rgba(9,20,34,.88);box-shadow:inset 0 0 0 2px rgba(79,216,255,.24)}
+.tap{width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.34);border:4px solid rgba(255,255,255,.8)}
+#end{inset:0;background:radial-gradient(900px 700px at 50% 40%,#1B3556,#0D1726 60%,#060C17)}
+#end>*{position:absolute;width:100%;text-align:center}
+#mark{left:310px;top:390px;width:460px!important}
+#word{top:830px;font-size:128px}#word i{display:inline-block;font-style:normal}
+#line{top:1008px;font-size:52px;font-weight:500}
+#url{top:1130px;font-size:54px;font-weight:700;color:#4FD8FF}
+#fine{top:1238px;font-size:40px;font-weight:500;color:#9FBACD}
+#line{font-size:52px;font-weight:600}
+
+#gl,#veil{position:absolute;inset:0;width:1080px;height:1920px}
+#veil{background:linear-gradient(180deg,rgba(3,8,16,.62),rgba(3,8,16,.4) 28%,rgba(3,8,16,0) 40%)}
+#say{top:1250px;font-size:56px;font-weight:600;line-height:1.35;text-align:center;left:84px;width:880px;text-shadow:0 2px 30px #02060c}
+.chip{left:84px;width:860px;padding:30px 36px;display:flex;align-items:center;gap:24px;font-size:44px;font-weight:600;clip-path:polygon(0 0,calc(100% - 24px) 0,100% 24px,100% 100%,24px 100%,0 calc(100% - 24px))}.chip u{width:22px;height:22px;border-radius:50%;flex:none}.chip em{margin-left:auto;font-style:normal;font-weight:600}
+.bar{left:84px;width:860px;height:10px;border-radius:5px;background:rgba(79,216,255,.16)}.bar i{display:block;height:100%;border-radius:5px;background:#4FD8FF;transform-origin:left}
+#ok{top:1010px;padding:36px 40px;background:rgba(18,16,8,.9);box-shadow:inset 0 0 0 3px rgba(244,196,48,.7);clip-path:polygon(0 0,calc(100% - 28px) 0,100% 28px,100% 100%,28px 100%,0 calc(100% - 28px))}#ok small{font-size:38px;font-weight:600;color:#F4C430}#ok h3{font-size:50px;margin:14px 0 26px;font-weight:700}#ok div{display:flex;gap:20px}#ok div span{flex:1;height:112px;display:flex;align-items:center;justify-content:center;font-size:44px;font-weight:700;background:#132638}#ok div .y{flex:1.5;background:#F4C430;color:#201A03}
+</style>
+<div id="stage">
+ <canvas id="gl" width="1080" height="1920"></canvas><div id="veil"></div>
+ <div id="texts"></div><div id="busy" class="box chip glass" style="top:1240px"><u></u><span>Fixing the checkout bug</span><em></em></div>
+ <div id="lim" class="box chip glass" style="top:1240px"><u style="background:#FF6F61;box-shadow:0 0 24px #FF6F61"></u><span>Limit reached</span><em style="color:#FF9A8F">Back at 5:00 PM</em></div>
+ <div id="ok" class="box" style="top:1080px"><small>Which brain?</small><h3>Your own API key</h3><div><span class="y">Use this</span></div></div><div id="t1" class="box tap" style="left:560px;top:1258px"></div>
+ <div id="fix" class="box chip glass" style="top:1270px"><u style="background:#7FEBBE;box-shadow:0 0 24px #7FEBBE"></u><span>Checkout bug</span><em style="color:#7FEBBE">Fixed</em></div>
+ <canvas id="sky" width="1080" height="1920" style="display:none"></canvas>
+ <div id="end"><div id="mark"></div><div id="word" class="d"></div><div id="line">One butler. Any brain.</div><div id="url">alfred.vayudev.ir</div><div id="fine">Bring your own AI, or start free with his.</div></div>
+</div>
+<script type="importmap">{"imports":{"three":"./lib/package/build/three.module.js","three/addons/":"./lib/package/examples/jsm/"}}</script>
+<script type="module" src="film.js"></script></html>

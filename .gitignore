@@ -7,3 +7,16 @@ android/app/build/
 android/local.properties
 dist/
 core/build/
+
+# Build bundles, archives and IDE files (added by Alfred)
+.idea/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.iso
+*.img
+*.tsbuildinfo
+__pycache__/
+*.pyc
