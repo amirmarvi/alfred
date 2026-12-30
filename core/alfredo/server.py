@@ -25,6 +25,7 @@ from .agents import Agents
 from .auth import Auth
 from .brain import Butler, is_read_only_command
 from .board import Board, BoardError, Choose
+from .company import company
 from .mattermost import ChatError, Mattermost
 from .calendar_sync import CalendarHub
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
@@ -251,9 +252,24 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 relay.app = app  # requests from the relay run against this same app, in this process
+def _company_says(method: str, path: str) -> str:
+    """Why the company closed this, or "". Its settings file is company.py."""
+    if path.startswith("/api/vault/ops-"):
+        return company.why_off("opsvault") if path != "/api/vault/ops-disconnect" else ""
+    if path == "/api/vault" or path.startswith("/api/vault/"):
+        return company.why_off("vault")
+    if path.startswith("/api/mattermost/") and path != "/api/mattermost/disconnect":
+        return company.why_off("mattermost")
+    if method != "GET" and path.startswith("/api/skills/"):
+        return company.why_off("skills")
+    return ""
+
+
 # Token-in-header auth, no cookies: any origin may call (the Android app's pages load from its own host).
 @app.middleware("http")
 async def vpn_gate(request: Request, call_next):
+    if no := _company_says(request.method, request.url.path):
+        return JSONResponse({"detail": no}, 403)
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
         st = vpn_state()
         if not st["ok"]:
@@ -1383,6 +1399,12 @@ async def take_desktop_screenshot(request: Request):
     return {k: got[k] for k in ("path", "name", "size", "app", "title")}
 
 
+@app.get("/api/company")
+async def get_company(request: Request):
+    _device(request)
+    return company.public()
+
+
 # ---- Mattermost (mattermost.py) ----
 async def _chat_do(coro):
     try:
@@ -1460,7 +1482,7 @@ async def do_board(what: str, body: dict, request: Request):
     cid = str(body.get("id") or "")
     if what == "connect":
         _vault_device(request)  # a token: this computer, or HTTPS
-        await _board_do(board.connect(body.get("url"), body.get("token")))
+        await _board_do(board.connect(body.get("url"), body.get("token"), body.get("email") or ""))
         return board.view() if board.jira.on else JSONResponse({"detail": "Not connected."}, 400)
     if what == "add":
         return await _board_do(board.add(body.get("title"), **{k: body[k] for k in ("notes", "due", "priority", "labels", "checklist", "where", "project", "kind", "parent", "col", "fields") if k in body}))

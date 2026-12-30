@@ -6,11 +6,14 @@ Three kinds of card, one shape:
   SHOP-31    a Jira issue. Jira is the truth: we keep a copy for the page, refresh it every minute, and every change
              goes to Jira first. A task of one's own can be sent there; it then keeps its private notes and checklist.
 
-HOME/jira.json (0600): the address, a personal access token, and which issues to show. Jira Server/Data Center, REST v2.
+HOME/jira.json (0600): the address, a personal access token, and which issues to show. REST v2: Jira Server and
+Data Center with a personal access token, Jira Cloud with the account's email and an API token. Cloud differs in the search
+call, in a few names (createmeta), and in knowing people by account id.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import json
 import os
@@ -21,13 +24,16 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import net
+from .company import company
+
 COLS = ("todo", "doing", "done")
 JQL = "assignee = currentUser() AND (statusCategory != Done OR updated >= -14d) ORDER BY updated DESC"
 FIELDS = "summary,status,priority,issuetype,project,duedate,labels,assignee,reporter,updated,comment,parent"
 CAT = {"new": "todo", "undefined": "todo", "indeterminate": "doing", "done": "done"}
 KEY = re.compile(r"^[A-Z][A-Z0-9_]{1,30}-\d{1,9}$")  # two letters at least, so never one of our own T-12
 PRIORITY = ("low", "normal", "high", "urgent")
-EVERY, MOST, KEEP_DONE = 60, 100, 14 * 86400
+EVERY, MOST, PAGE, KEEP_DONE = 60, 300, 100, 14 * 86400
 
 
 class BoardError(ValueError):
@@ -40,14 +46,6 @@ class Choose(BoardError):
     def __init__(self, text: str, options=(), fields=()):
         super().__init__(text)
         self.options, self.fields = list(options), list(fields)
-
-
-class _Stay(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):  # the token goes to the address the person gave, nowhere else
-        return None
-
-
-_web = urllib.request.build_opener(_Stay)
 
 
 def _text(v, most: int) -> str:
@@ -105,17 +103,27 @@ class Jira:
 
     @property
     def on(self) -> bool:
-        return bool(self.cfg.get("url") and self.cfg.get("token"))
+        return bool(self.cfg.get("url") and self.cfg.get("token")) and not company.refuses("jira", self.cfg["url"])
+
+    @property
+    def cloud(self) -> bool:
+        return bool(self.cfg.get("cloud"))
+
+    def me(self) -> dict:
+        return {"id": self.cfg["user"]} if self.cloud else {"name": self.cfg["user"]}
 
     def _call(self, method: str, path: str, body=None, cfg: dict | None = None, timeout: float = 20):
         cfg = cfg or self.cfg
         if not cfg.get("token"):
             raise BoardError("Jira isn't connected yet. Connect it on the Tasks page.")
+        if no := company.refuses("jira", cfg["url"]):
+            raise BoardError(no)
+        auth = "Basic " + base64.b64encode(f"{cfg['email']}:{cfg['token']}".encode()).decode() if cfg.get("email") else "Bearer " + cfg["token"]
         req = urllib.request.Request(cfg["url"] + path, method=method, data=json.dumps(body).encode() if body is not None else None, headers={
-            "Authorization": "Bearer " + cfg["token"], "Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Alfred",
+            "Authorization": auth, "Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Alfred",
             "X-Atlassian-Token": "no-check"})
         try:
-            with _web.open(req, timeout=timeout) as r:
+            with net.open(req, timeout=timeout) as r:
                 raw = r.read(20 * 2**20)
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308):
@@ -129,7 +137,7 @@ class Jira:
             raise BoardError({401: "Jira doesn't accept the token. Make a new one and connect again.",
                               403: f"Jira doesn't allow that. {said}", 404: f"Jira can't find that. {said}"}.get(e.code, said or f"Jira answered with an error ({e.code}).").strip()) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise BoardError(f"Can't reach Jira ({getattr(e, 'reason', e)}).") from None
+            raise BoardError(f"Can't reach Jira ({net.why(e)}).") from None
         try:
             return json.loads(raw) if raw else {}
         except ValueError:
@@ -138,7 +146,7 @@ class Jira:
     async def call(self, *a, **k):
         return await asyncio.to_thread(self._call, *a, **k)
 
-    async def connect(self, url: str, token: str) -> dict:
+    async def connect(self, url: str, token: str, email: str = "") -> dict:
         url = str(url or "").strip().rstrip("/")
         u = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
         try:
@@ -147,14 +155,18 @@ class Jira:
             raise BoardError("That isn't an address.") from None
         if not u.hostname or u.username or u.password or (u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost")):
             raise BoardError("Give Jira's https address, like https://jira.example.com")
-        path = re.sub(r"/(browse|secure|projects|issues|plugins)(/.*)?$", "", u.path.rstrip("/"))
+        atlassian, email = u.hostname.endswith((".atlassian.net", ".jira.com")), _line(email, 200)
+        if atlassian and not email:
+            raise BoardError("This is Jira Cloud: give your Atlassian email as well, and an API token.")
+        path = "" if atlassian else re.sub(r"/(browse|secure|projects|issues|plugins)(/.*)?$", "", u.path.rstrip("/"))
         if re.search(r"[\r\n\s]", str(token or "").strip()) or not str(token or "").strip():
-            raise BoardError("Paste the personal access token from Jira.")
-        cfg = {"url": f"{u.scheme}://{u.hostname}{port}{path}", "token": str(token).strip(), "jql": self.cfg.get("jql") or JQL}
+            raise BoardError("Paste the token from Jira.")
+        cfg = {"url": f"{u.scheme}://{u.hostname}{port}{path}", "token": str(token).strip(), "jql": self.cfg.get("jql") or JQL, **({"email": email} if email else {})}
         me = await self.call("GET", "/rest/api/2/myself", cfg=cfg)
-        if not me.get("name"):
-            raise BoardError("Jira didn't say who you are. Is it Jira Server or Data Center, with a personal access token?")
-        cfg |= {"user": me["name"], "name": _line(me.get("displayName") or me["name"], 80)}
+        user = me.get("name") or me.get("accountId")
+        if not user:
+            raise BoardError("Jira didn't say who you are. Check the address and the token.")
+        cfg |= {"user": user, "name": _line(me.get("displayName") or user, 80), "cloud": not me.get("name")}
         self.cfg = cfg
         _write(self.path, cfg)
         return cfg
@@ -164,8 +176,36 @@ class Jira:
         self.path.unlink(missing_ok=True)
 
     async def search(self, jql: str, most: int = MOST) -> list[dict]:
-        d = await self.call("POST", "/rest/api/2/search", {"jql": jql, "maxResults": most, "fields": FIELDS.split(",")})
-        return [self.card(i) for i in d.get("issues") or []]
+        return (await self.pages(jql, most))[0]
+
+    async def pages(self, jql: str, most: int = MOST) -> tuple[list[dict], bool]:
+        """Up to `most` issues, and whether there are more."""
+        rows, ask = {}, {"jql": jql, "fields": FIELDS.split(",")}
+        while len(rows) < most:
+            d = await self.call("POST", "/rest/api/2/search" + ("/jql" if self.cloud else ""), ask | {"maxResults": min(PAGE, most - len(rows))})
+            got = d.get("issues") or []
+            rows |= {i["key"]: self.card(i) for i in got}
+            if self.cloud:
+                ask["nextPageToken"] = d.get("nextPageToken")
+                more = bool(ask["nextPageToken"]) and not d.get("isLast")
+            else:
+                ask["startAt"] = ask.get("startAt", 0) + len(got)
+                more = ask["startAt"] < int(d.get("total") or 0)
+            if not got or not more:
+                return list(rows.values()), False
+        return list(rows.values()), True
+
+    async def person(self, who: str) -> str:
+        """What this Jira calls somebody: a username, or on Cloud the account id for a name or email."""
+        if who.lower() in ("me", self.cfg.get("name", "").lower()):
+            return self.cfg["user"]
+        if not self.cloud:
+            return who
+        rows = [p for p in await self.call("GET", "/rest/api/2/user/search?maxResults=20&query=" + urllib.parse.quote(who)) if p.get("active", True) and p.get("accountType", "atlassian") == "atlassian"]
+        fit = [p for p in rows if who.lower() in (str(p.get("displayName")).lower(), str(p.get("emailAddress")).lower())] or rows
+        if len(fit) != 1:
+            raise BoardError((f"\"{who}\" could be: " + ", ".join(_line(p.get("displayName"), 80) for p in fit[:12]) + ".") if fit else f"Jira knows nobody called \"{who}\".")
+        return fit[0]["accountId"]
 
     def card(self, i: dict) -> dict:
         f = i.get("fields") or {}
@@ -217,7 +257,7 @@ class Board:
         d = _read(self.path)
         self.n, self.tasks = int(d.get("n") or 0), {t["id"]: t for t in d.get("tasks") or [] if isinstance(t, dict) and t.get("id")}
         self.issues: dict[str, dict] = {i["id"]: i for i in d.get("issues") or [] if isinstance(i, dict) and i.get("id")}
-        self.at, self.error = float(d.get("at") or 0), ""
+        self.at, self.error, self.more = float(d.get("at") or 0), "", False
         self.projects: list[dict] = []
         self._busy = asyncio.Lock()
 
@@ -269,7 +309,8 @@ class Board:
     def view(self) -> dict:
         j = self.jira.cfg
         return {"cards": self.cards(), "today": datetime.date.today().isoformat(),
-                "jira": {"on": self.jira.on, "url": j.get("url", ""), "name": j.get("name", ""), "jql": j.get("jql", JQL), "standard": JQL, "at": self.at, "error": self.error}}
+                "jira": {"on": self.jira.on, "url": j.get("url", ""), "name": j.get("name", ""), "jql": j.get("jql", JQL), "standard": JQL, "at": self.at, "error": self.error,
+                         "more": len(self.issues) if self.more else 0, "preset": company.service("jira").get("url", ""), "off": company.why_off("jira")}}
 
     def _linked(self, key: str) -> dict | None:
         return next((t for t in self.tasks.values() if t.get("jira") == key), None)
@@ -353,9 +394,9 @@ class Board:
             raise BoardError(f"{p['key']} has these types: " + ", ".join(x["name"] for x in kinds))
         f = {"project": {"key": p["key"]}, "issuetype": {"id": k["id"]}, "summary": title}
         meta = await self.jira.call("GET", f"/rest/api/2/issue/createmeta/{p['key']}/issuetypes/{k['id']}?maxResults=200")
-        have = {x["fieldId"]: x for x in meta.get("values") or []}
+        have = {x["fieldId"]: x for x in meta.get("values") or meta.get("fields") or []}
         given = {str(a).lower(): b for a, b in (fields or {}).items()}
-        for name, value in (("description", notes), ("duedate", due), ("labels", labels), ("assignee", {"name": self.jira.cfg["user"]})):
+        for name, value in (("description", notes), ("duedate", due), ("labels", labels), ("assignee", self.jira.me())):
             if value and name in have:
                 f[name] = value
         if priority and "priority" in have:
@@ -437,7 +478,7 @@ class Board:
             did.append("changed " + ", ".join(f))
         if c.get("assign"):
             who = _line(c["assign"], 80)
-            await self.jira.call("PUT", f"/rest/api/2/issue/{key}/assignee", {"name": self.jira.cfg["user"] if who == "me" else who})
+            await self.jira.call("PUT", f"/rest/api/2/issue/{key}/assignee", {"accountId" if self.jira.cloud else "name": await self.jira.person(who)})
             did.append("assigned to " + who)
         if c.get("comment"):
             await self.jira.call("POST", f"/rest/api/2/issue/{key}/comment", {"body": _text(c["comment"], 30000)})
@@ -524,17 +565,25 @@ class Board:
     # ---------------------------------------------------------------- Jira
     async def where(self) -> list[dict]:
         if not self.projects:
-            self.projects = [{"key": p["key"], "name": _line(p.get("name"), 80)} for p in await self.jira.call("GET", "/rest/api/2/project")]
+            if self.jira.cloud:
+                rows, last = [], False
+                while not last and len(rows) < 2000:
+                    d = await self.jira.call("GET", f"/rest/api/2/project/search?maxResults=100&orderBy=key&startAt={len(rows)}")
+                    rows += d.get("values") or []
+                    last = d.get("isLast", True) or not d.get("values")
+            else:
+                rows = await self.jira.call("GET", "/rest/api/2/project")
+            self.projects = [{"key": p["key"], "name": _line(p.get("name"), 80)} for p in rows]
         return self.projects
 
     async def kinds(self, project: str) -> list[dict]:
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,30}", str(project)):
             raise BoardError("Which project?")
         d = await self.jira.call("GET", f"/rest/api/2/issue/createmeta/{project}/issuetypes?maxResults=100")
-        return [{"id": str(k["id"]), "name": _line(k.get("name"), 60), "sub": bool(k.get("subtask"))} for k in d.get("values") or []]
+        return [{"id": str(k["id"]), "name": _line(k.get("name"), 60), "sub": bool(k.get("subtask"))} for k in d.get("values") or d.get("issueTypes") or []]
 
-    async def connect(self, url: str, token: str) -> None:
-        await self.jira.connect(url, token)
+    async def connect(self, url: str, token: str, email: str = "") -> None:
+        await self.jira.connect(url, token, email)
         self.projects, self.issues, self.at, self.error = [], {}, 0, ""
         self._log("jira", "Connected " + self.jira.cfg["url"])
         await self.refresh()
@@ -558,7 +607,8 @@ class Board:
         async with self._busy:
             first = not self.at
             try:
-                got = {i["id"]: i for i in await self.jira.search(self.jira.cfg.get("jql") or JQL)}
+                rows, self.more = await self.jira.pages(self.jira.cfg.get("jql") or JQL)
+                got = {i["id"]: i for i in rows}
             except BoardError as e:
                 if self.error != str(e):
                     self.error = str(e)

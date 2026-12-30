@@ -16,13 +16,15 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .board import _line, _read, _text, _web, _write
+from . import net
+from .board import _line, _read, _text, _write
+from .company import company
 
 KINDS = {"D": "person", "G": "group", "O": "channel", "P": "private"}
 NOTIFY = ("me", "all", "off")  # me: direct and group messages, and where they're mentioned
 ID = re.compile(r"^[a-z0-9]{26}$")
 LONGEST, FILE_MOST = 16000, 50 * 2**20
-LOOK = 30
+LOOK, SOON = 30, 10
 
 
 class ChatError(ValueError):
@@ -52,16 +54,19 @@ class Mattermost:
         self._at = 0.0
         self._told = ""
         self._wake = asyncio.Event()
+        self._look: asyncio.Task | None = None
 
     @property
     def on(self) -> bool:
-        return bool(self.cfg.get("url") and self.cfg.get("token"))
+        return bool(self.cfg.get("url") and self.cfg.get("token")) and not company.refuses("mattermost", self.cfg["url"])
 
     # ---------------------------------------------------------------- talking to the server
     def _http(self, method: str, path: str, body=None, raw: bytes | None = None, cfg: dict | None = None, whole: bool = False):
         cfg = cfg or self.cfg
         if not cfg.get("url"):
             raise ChatError("Mattermost isn't connected yet. Connect it on the Mattermost page.")
+        if no := company.refuses("mattermost", cfg["url"]):
+            raise ChatError(no)
         head = {"Accept": "application/json", "User-Agent": "Alfred", "X-Requested-With": "XMLHttpRequest",
                 "Content-Type": "application/octet-stream" if raw is not None else "application/json"}
         if cfg.get("token"):
@@ -69,7 +74,7 @@ class Mattermost:
         req = urllib.request.Request(cfg["url"] + "/api/v4" + path, method=method, headers=head,
                                      data=raw if raw is not None else json.dumps(body).encode() if body is not None else None)
         try:
-            with _web.open(req, timeout=60 if raw is not None or whole else 20) as r:
+            with net.open(req, timeout=60 if raw is not None or whole else 20) as r:
                 got, headers = r.read(FILE_MOST + 1), r.headers
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308):
@@ -86,7 +91,7 @@ class Mattermost:
             raise ChatError({403: f"Mattermost doesn't allow that. {said}", 404: f"Mattermost can't find that. {said}", 429: "Mattermost says: too many at once. Try again in a moment."}
                             .get(e.code, said or f"Mattermost answered with an error ({e.code}).").strip()) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise ChatError(f"Can't reach Mattermost ({getattr(e, 'reason', e)}).") from None
+            raise ChatError(f"Can't reach Mattermost ({net.why(e)}).") from None
         if whole:
             if len(got) > FILE_MOST:
                 raise ChatError("That file is too big to fetch here. Open it in Mattermost.")
@@ -108,7 +113,7 @@ class Mattermost:
             raise ChatError("That isn't an address.") from None
         if not u.hostname or u.username or u.password or (u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost")):
             raise ChatError("Give Mattermost's https address, like https://chat.example.com")
-        cfg = {"url": f"{u.scheme}://{u.hostname}{port}", "notify": self.cfg.get("notify", "me")}
+        cfg = {"url": await self._root(f"{u.scheme}://{u.hostname}{port}", u.path), "notify": self.cfg.get("notify", "me")}
         token = str(token or "").strip()
         if token:
             if re.search(r"\s", token):
@@ -131,6 +136,24 @@ class Mattermost:
         await self.refresh()
         self._wake.set()
         return self.view()
+
+    async def _root(self, base: str, path: str) -> str:
+        """Where Mattermost starts: it may live under a path, and people paste the address of a channel. Asked without any sign-in."""
+        parts, first = [p for p in path.split("/") if p], None
+        for n in range(min(len(parts), 3) + 1):
+            url = "/".join([base, *parts[:n]])
+            if company.service("mattermost").get("only") and company.refuses("mattermost", url):
+                continue
+            try:
+                if "status" in await self.call("GET", "/system/ping", cfg={"url": url}):
+                    return url
+            except ChatError as e:
+                if "Can't reach" in str(e):
+                    raise
+                first = first or e
+        if company.service("mattermost").get("only"):
+            raise ChatError(company.refuses("mattermost", base + path) or str(first))
+        raise ChatError("There's no Mattermost at that address. Copy it from the browser where you use it.")
 
     async def disconnect(self) -> dict:
         old, self.cfg = self.cfg, {}
@@ -203,7 +226,7 @@ class Mattermost:
 
     def view(self) -> dict:
         if not self.on:
-            return {"on": False, "chats": []}
+            return {"on": False, "chats": [], "preset": company.service("mattermost").get("url", ""), "off": company.why_off("mattermost")}
         return {"on": True, "url": self.cfg["url"], "name": self.cfg.get("name", ""), "username": self.cfg.get("username", ""), "notify": self.cfg.get("notify", "me"),
                 "how": self.cfg.get("how"), "live": self.live, "error": self.error, "chats": self.rows()}
 
@@ -385,8 +408,19 @@ class Mattermost:
             await self._changed()
         elif what in ("direct_added", "group_added", "channel_created", "channel_updated", "channel_deleted", "channel_member_updated", "added_to_team", "leave_team") \
                 or (what in ("user_added", "user_removed") and self.cfg["me"] in (d.get("user_id"), (ev.get("broadcast") or {}).get("user_id"))):
-            await self.refresh()
-            await self._changed()
+            self._later()
+
+    def _later(self) -> None:
+        """Channels come and go all day in a large company: look once for all that happens within ten seconds."""
+        async def look():
+            await asyncio.sleep(SOON)
+            try:
+                await self.refresh()
+                await self._changed()
+            except ChatError:
+                pass  # the next look finds it
+        if not self._look or self._look.done():
+            self._look = asyncio.create_task(look())
 
     async def _catch_up(self) -> None:
         """Look at everything again, and tell what came since we last knew."""
@@ -412,7 +446,7 @@ class Mattermost:
         from websockets.asyncio.client import connect
         token = self.cfg["token"]
         async with connect(self.cfg["url"].replace("http", "ws", 1) + "/api/v4/websocket", additional_headers={"Authorization": "Bearer " + token},
-                           max_size=8 * 2**20, open_timeout=20, ping_interval=25, ping_timeout=25) as ws:
+                           ssl=net.context() if self.cfg["url"].startswith("https") else None, max_size=8 * 2**20, open_timeout=20, ping_interval=25, ping_timeout=25) as ws:
             await ws.send(json.dumps({"seq": 1, "action": "authentication_challenge", "data": {"token": token}}))
             async for raw in ws:
                 ev = json.loads(raw)

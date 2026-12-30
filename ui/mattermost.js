@@ -29,9 +29,10 @@ export function makeMattermost({ api, toast, getFile }) {
   // ---------------- connecting
   function connect() {
     root.classList.remove("has-chat");
+    if (v?.off) { body.innerHTML = `<p class="empty mm-none">${esc(v.off)}</p>`; return; }
     body.innerHTML = `<form class="vt-gate mm-gate" id="mm-form" autocomplete="off"><h2>Connect Mattermost</h2>
       <p>Alfred reads and writes there as you, and tells you here and on your phone when somebody needs you.</p>
-      <label>Address<input id="mm-url" dir="ltr" placeholder="https://chat.example.com" required></label>
+      <label>Address<input id="mm-url" dir="ltr" placeholder="https://chat.example.com" value="${esc(v?.preset || "")}" required></label>
       <div class="bd-tabs" role="group" aria-label="How to sign in">${[["login", "Password"], ["token", "Access token"]].map(([k, w]) => `<button type="button" data-way="${k}" aria-pressed="${way === k}">${w}</button>`).join("")}</div>
       ${way === "login" ? `<label>Username or email<input id="mm-login" dir="ltr" autocomplete="off" required></label><label>Password<input id="mm-pw" type="password" dir="ltr" autocomplete="off" required></label>
         <label>Authenticator code, if you use one<input id="mm-code" dir="ltr" inputmode="numeric" autocomplete="off"></label><p class="hint">Alfred keeps the sign-in, not the password.</p>`

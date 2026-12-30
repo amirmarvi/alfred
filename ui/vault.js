@@ -214,9 +214,10 @@ export function makeVault({ api, toast }) {
     const o = v.ops;
     if (!o.on) {
       ops = null; opsItem = null;
+      if (o.off) { main.innerHTML = `<div class="cr-scroll"><p class="hint">${esc(o.off)}</p></div>`; return; }
       main.innerHTML = `<div class="cr-scroll"><form class="cr-form vt-form" id="vt-form"><h2>Connect OpsVault</h2>
         <p class="hint">You sign in with your own account in the browser. Alfred then finds what you may see there and uses it when you ask him to. He can't change anything, and OpsVault logs each secret he uses.</p>
-        <label>Address<input id="vt-ops" dir="ltr" placeholder="https://opsvault.example.com" required></label>
+        <label>Address<input id="vt-ops" dir="ltr" placeholder="https://opsvault.example.com" value="${esc(o.preset || "")}" required></label>
         <p class="tm-msg" id="vt-msg" role="alert"></p><button class="btn amber" type="submit">Sign in</button></form></div>`;
       $("vt-form").onsubmit = (e) => { e.preventDefault(); const p = $("vt-msg"); p.classList.remove("bad"); p.textContent = "Sign in on the page that opened in your browser…"; run(() => post("ops-connect", { url: $("vt-ops").value }), "OpsVault is connected."); };
       return;

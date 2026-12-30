@@ -51,6 +51,7 @@ from .records import Records
 from .undo import UndoStack
 from .hands import ACTIONS as HAND_ACTIONS, HandsError, describe as describe_step
 from .board import BoardError
+from .company import company
 from .mattermost import ChatError
 from . import opsvault
 from .vault import KINDS as VAULT_KINDS, VaultError, generate as make_password, hide
@@ -234,6 +235,7 @@ CREW_READ = "mcp__alfred__crew_list"
 SKILL_SAVE = "mcp__alfred__save_skill"
 MM_READ = {f"mcp__alfred__mattermost_{x}" for x in ("chats", "read", "search")}  # mattermost.py
 MM_SEND = "mcp__alfred__mattermost_send"
+COMPANY_SAYS = {"mcp__alfred__mattermost_": "mattermost", "mcp__alfred__vault_": "vault", "mcp__alfred__jira_": "jira", "mcp__alfred__save_skill": "skills"}  # company.py
 BOARD_READ = {f"mcp__alfred__{x}" for x in ("task_list", "task_get", "jira_search")}  # board.py
 BOARD_ADD, BOARD_CHANGE = "mcp__alfred__task_add", "mcp__alfred__task_change"
 CREW_SEND = {"mcp__alfred__crew_say", "mcp__alfred__crew_add", "mcp__alfred__crew_act", "mcp__alfred__crew_job"}
@@ -574,6 +576,32 @@ def _tool_server(tools: list):
         return create_sdk_mcp_server(name="alfred", version="1.0.0", tools=tools)
     finally:
         claude_agent_sdk._build_meta = real
+
+
+def shell_for(command: str) -> list[str]:
+    """bash, also on Windows, where Claude Code brings Git's; there never System32's bash.exe, which is another computer (WSL)."""
+    if sys.platform != "win32":
+        return ["bash", "-c", command]
+    near = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")] + [str(Path(os.environ[v]) / "Git" / "bin" / "bash.exe") for v in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(v)]
+    if os.environ.get("LOCALAPPDATA"):
+        near.append(str(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Git" / "bin" / "bash.exe"))
+    if git := shutil.which("git"):
+        near.append(str(Path(git).resolve().parent.parent / "bin" / "bash.exe"))
+    found = next((p for p in near if p and Path(p).is_file()), None)
+    if not found:
+        raise OSError("Commands with secrets need Git for Windows on this computer (git-scm.com).")
+    return [found, "-c", command]
+
+
+async def stop_all(proc) -> None:
+    """The command and everything it started."""
+    try:
+        if sys.platform == "win32":
+            await (await asyncio.create_subprocess_exec("taskkill", "/T", "/F", "/PID", str(proc.pid), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)).wait()
+        else:
+            os.killpg(proc.pid, 9)
+    except (ProcessLookupError, OSError):
+        pass
 
 
 class Butler:
@@ -2094,8 +2122,6 @@ class Butler:
         async def vault_run(args: dict) -> dict:
             if not butler.vault:
                 return bad("The vault isn't available here.")
-            if sys.platform == "win32":
-                return bad("Commands with secrets work on Linux and Mac only for now.")
             env, wanted = {}, args.get("secrets") or {}
             try:
                 for var, ref in wanted.items():
@@ -2105,16 +2131,16 @@ class Butler:
             except VaultError as e:
                 return bad(str(e))
             hidden = [v for v in env.values() if len(v) >= 3]
-            proc = await asyncio.create_subprocess_exec("bash", "-c", str(args.get("command") or ""), cwd=str(butler.workdir), env={**os.environ, **env},
-                                                        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                                                        start_new_session=True)
+            try:
+                proc = await asyncio.create_subprocess_exec(*shell_for(str(args.get("command") or "")), cwd=str(butler.workdir), env={**os.environ, **env},
+                                                            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                            start_new_session=True)
+            except OSError as e:
+                return bad(str(e))
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), max(5, min(600, int(args.get("timeout") or 120))))
             except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-                try:
-                    os.killpg(proc.pid, 9)
-                except ProcessLookupError:
-                    pass
+                await stop_all(proc)
                 if isinstance(e, asyncio.CancelledError):
                     raise
                 return bad("The command took too long and was stopped.")
@@ -2353,6 +2379,9 @@ class Butler:
 
     async def _can_use_tool(self, name: str, data: dict[str, Any], _ctx: Any):
         _, summary = describe_tool(name, data, self.mcp)
+        if no := next((company.why_off(f) for start, f in COMPANY_SAYS.items() if name.startswith(start)), ""):
+            self.records.audit(name, summary, "normal", "denied", company.name or "company settings")
+            return PermissionResultDeny(message=no)
         if self.joint:  # a teammate's words steer this one: the access setting and the usual free passes don't count
             need, who = self.task["gate"](name, data), f"with a teammate: {self.task['title']}"[:200]
             if need == "ask":
@@ -2400,7 +2429,7 @@ class Butler:
             if self.rule:
                 self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
                 return PermissionResultDeny(message="Unattended rules may read Mattermost, but not write there.")
-            if self.records.access() in ("full", "risky") and not self.heard_others:
+            if self.records.access() in ("full", "risky") and not self.heard_others and not company.asks("mattermost"):
                 self.records.audit(name, summary, "auto", "auto")
                 return PermissionResultAllow()
             return await self._ask_person(name, data, summary, "normal", None)
@@ -2411,7 +2440,8 @@ class Butler:
             if self.rule and not own:
                 self.records.audit(name, summary, "normal", "denied", f"rule: {self.rule['name']}")
                 return PermissionResultDeny(message="Unattended rules may change the person's own tasks only, not Jira or the crew's.")
-            access = "full" if own else self.records.access()
+            jira = data.get("where") == "jira" or bool(data.get("send_to")) or not str(data.get("id") or "crew:").lower().startswith("crew:")
+            access = "full" if own else "ask" if jira and company.asks("jira") else self.records.access()
             if access in ("full", "risky") and not self.heard_others:
                 self.records.audit(name, summary, "auto", "auto")
                 return PermissionResultAllow()
@@ -2568,7 +2598,7 @@ class Butler:
         risk, ctx = await asyncio.to_thread(assess, "Bash", {"command": command}) if name == VAULT_RUN else ("normal", None)
         access = "ask" if self.heard_others else self.records.access()
         need_key = bool(self.keys and self.keys.needs_key(risk, ctx, command))
-        free = all(i["alfred"] == "free" and not i["critical"] for i in items)
+        free = all(i["alfred"] == "free" and not i["critical"] for i in items) and not company.asks("vault")
         if free and (access == "full" or (access == "risky" and risk != "high")) and not need_key:
             self.records.audit(name, summary, risk, "auto", None, ctx)
             return PermissionResultAllow()

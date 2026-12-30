@@ -36,7 +36,7 @@ def test_sign_in_read_and_reveal(v, far, tmp_path):
 
     async def go():
         got = await o.connect(url)
-        assert got == {"on": True, "url": url, "name": "Sam Reed", "use": "ask"}
+        assert got == {"on": True, "url": url, "name": "Sam Reed", "use": "ask", "preset": "", "off": ""}
         ask = s["asks"][0]
         assert ask["client_id"] == "opsvault-alfred" and ask["redirect_uri"].startswith("http://127.0.0.1:") and ask["acr_values"] == "mfa" and "prompt" not in ask
         rows = await o.rows()

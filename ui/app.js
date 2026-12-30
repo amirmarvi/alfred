@@ -1139,6 +1139,13 @@ const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !
   openTeam: (tid) => { panels.close(); team.show(tid); }, openCrew: (page, id) => { panels.close(); crew.open(page, id); } });
 const vault = makeVault({ api, toast });
 const mattermost = makeMattermost({ api, toast, getFile: taskFile });
+// What the company turned off (core company.py) leaves the menu. Skills stay: the ready ones still work.
+async function companyRules() {
+  const c = await api("/api/company").then((r) => (r.ok ? r.json() : null)).catch(() => null); if (!c) return;
+  for (const f of ["vault", "mattermost"]) document.querySelectorAll(`[data-act="${f}"]`).forEach((b) => (b.hidden = !c.problem && c.off.includes(f)));
+}
+setTimeout(companyRules, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) companyRules(); });
 const skills = makeSkills({ api, toast, md, onRun: (t) => sayText(t) });
 const board = makeBoard({ api, toast, onAsk: (t) => sayText(t) });
 const canvas = makeCanvas({

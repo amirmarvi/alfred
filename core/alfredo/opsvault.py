@@ -23,19 +23,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Awaitable, Callable
 
+from . import net
+from .company import company
 from .vault import VaultError
 
-CLIENT = "opsvault-alfred"
+CLIENT = "opsvault-alfred"  # the company's settings may name another
 PREFIX = "opsvault/"
-FRESH, MOST, SIGN_IN = 60, 2000, 300.0
-
-
-class _Stay(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):  # tokens go to the address meant, nowhere else
-        return None
-
-
-_web = urllib.request.build_opener(_Stay)
+FRESH, MOST, SIGN_IN = 60, 5000, 300.0
 
 
 class Answer(Exception):
@@ -50,7 +44,7 @@ def _http(method: str, url: str, token: str = "", form: dict | None = None, body
     if token:
         head["Authorization"] = "Bearer " + token
     try:
-        with _web.open(urllib.request.Request(url, data=data, method=method, headers=head), timeout=20) as r:
+        with net.open(urllib.request.Request(url, data=data, method=method, headers=head), timeout=20) as r:
             raw = r.read(8 * 2**20)
     except urllib.error.HTTPError as e:
         try:
@@ -59,7 +53,7 @@ def _http(method: str, url: str, token: str = "", form: dict | None = None, body
             d = {}
         raise Answer(e.code, d if isinstance(d, dict) else {}, e.headers.get("Location") or "") from None
     except (urllib.error.URLError, OSError) as e:
-        raise VaultError(f"Can't reach OpsVault ({getattr(e, 'reason', e)}).") from None
+        raise VaultError(f"Can't reach OpsVault ({net.why(e)}).") from None
     try:
         return json.loads(raw)
     except ValueError:
@@ -80,6 +74,10 @@ def _claims(token: str) -> dict:
         return json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
     except (IndexError, ValueError):
         return {}
+
+
+def _client() -> str:
+    return company.service("opsvault").get("client_id") or CLIENT
 
 
 class OpsVault:
@@ -107,20 +105,26 @@ class OpsVault:
 
     @property
     def on(self) -> bool:
-        return self.vault.unlocked and bool((self.vault._index.get("opsvault") or {}).get("refresh"))
+        c = (self.vault._index.get("opsvault") or {}) if self.vault.unlocked else {}
+        return bool(c.get("refresh")) and not company.refuses("opsvault", c["url"])
 
     def public(self) -> dict:
         c = self._cfg()
-        return {"on": bool(c.get("refresh")), "url": c.get("url", ""), "name": c.get("name", ""), "use": c.get("use", "ask")}
+        return {"on": bool(c.get("refresh")), "url": c.get("url", ""), "name": c.get("name", ""), "use": "ask" if c.get("use") == "free" and company.asks("opsvault") else c.get("use", "ask"),
+                "preset": company.service("opsvault").get("url", ""), "off": company.why_off("opsvault")}
 
     def set_use(self, use: str) -> None:
         if use not in ("ask", "free", "never"):
             raise VaultError("Choose ask, free or never.")
+        if use == "free" and company.asks("opsvault"):
+            raise VaultError(f"{company.name or 'Your company'} wants to be asked each time.")
         self._keep(self._cfg() | {"use": use})
 
     async def connect(self, url: str) -> dict:
         """Find where OpsVault signs people in, then have the person sign in."""
         site = _site(str(url or "").strip())
+        if no := company.refuses("opsvault", site):
+            raise VaultError(no)
         try:
             await asyncio.to_thread(_http, "GET", site + "/api/auth/login")
             raise VaultError("That address answers, but not like OpsVault.")
@@ -139,7 +143,7 @@ class OpsVault:
         self._forget()
         if c.get("refresh"):
             try:
-                await asyncio.to_thread(_http, "POST", c["issuer"] + "/protocol/openid-connect/revoke", "", {"client_id": CLIENT, "token": c["refresh"]})
+                await asyncio.to_thread(_http, "POST", c["issuer"] + "/protocol/openid-connect/revoke", "", {"client_id": _client(), "token": c["refresh"]})
             except (Answer, VaultError):
                 pass  # it's forgotten here either way
 
@@ -179,7 +183,7 @@ class OpsVault:
         srv.daemon_threads = True
         work = asyncio.create_task(asyncio.to_thread(srv.serve_forever, 0.2))
         back = f"http://127.0.0.1:{srv.server_address[1]}/opsvault"
-        ask = {"client_id": CLIENT, "response_type": "code", "scope": "openid profile", "redirect_uri": back, "state": state, "nonce": nonce, "acr_values": "mfa",
+        ask = {"client_id": _client(), "response_type": "code", "scope": "openid profile", "redirect_uri": back, "state": state, "nonce": nonce, "acr_values": "mfa",
                "code_challenge_method": "S256", "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode(),
                **({"prompt": "login", "max_age": "0"} if again else {})}
         try:
@@ -195,7 +199,7 @@ class OpsVault:
                 raise VaultError(f"OpsVault's sign-in said no: {str(q.get('error_description') or q.get('error') or 'no reason')[:200]}")
             try:
                 d = await asyncio.to_thread(_http, "POST", cfg["issuer"] + "/protocol/openid-connect/token", "",
-                                            {"grant_type": "authorization_code", "client_id": CLIENT, "code": q["code"], "code_verifier": verifier, "redirect_uri": back})
+                                            {"grant_type": "authorization_code", "client_id": _client(), "code": q["code"], "code_verifier": verifier, "redirect_uri": back})
             except Answer as e:
                 raise VaultError(f"The sign-in couldn't be finished ({e.body.get('error_description') or e.status}).") from None
             if _claims(d.get("id_token") or "").get("nonce") != nonce:
@@ -215,10 +219,12 @@ class OpsVault:
         c = self._cfg()
         if not c.get("refresh"):
             raise VaultError("OpsVault isn't connected. Connect it on the Vault page.")
+        if no := company.refuses("opsvault", c["url"]):
+            raise VaultError(no)
         if not self._access or time.time() > self._until:
             try:
                 self._take(c, await asyncio.to_thread(_http, "POST", c["issuer"] + "/protocol/openid-connect/token", "",
-                                                      {"grant_type": "refresh_token", "client_id": CLIENT, "refresh_token": c["refresh"]}))
+                                                      {"grant_type": "refresh_token", "client_id": _client(), "refresh_token": c["refresh"]}))
             except Answer as e:
                 if e.status not in (400, 401):
                     raise VaultError(f"OpsVault's sign-in answered with an error ({e.status}).") from None

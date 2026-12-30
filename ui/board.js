@@ -49,6 +49,7 @@ export function makeBoard({ api, toast, onAsk }) {
         ${v.jira.on ? `<button class="link" type="button" id="bd-find">Search all of Jira</button>` : ""}
         <button class="link" type="button" id="bd-jira">${v.jira.on ? "Jira settings" : "Connect Jira"}</button></div>
       ${v.jira.error ? `<p class="bd-err" role="status">${esc(v.jira.error)} Showing what Alfred knew ${v.jira.at ? when(v.jira.at) : "before"}. <button class="link" type="button" id="bd-again">Try again</button></p>` : ""}
+      ${v.jira.more ? `<p class="hint" role="status">Showing the first ${v.jira.more} Jira issues. Narrow them in Jira settings, or search all of Jira.</p>` : ""}
       <div class="bd-cols" id="bd-cols">${Object.entries(COL).map(([k, w]) => { const list = rows.filter((c) => c.col === k);
         return `<section class="bd-col" data-col="${k}" aria-label="${w}"><h3>${w} <small>${list.length || ""}</small></h3>
           ${k === "todo" ? `<form id="bd-add"><input id="bd-new" placeholder="Add a task" aria-label="Add a task" dir="auto" maxlength="250" value="${esc(val)}"></form>` : ""}
@@ -170,16 +171,20 @@ export function makeBoard({ api, toast, onAsk }) {
     side.innerHTML = top("Jira") + (j.on ? `<p class="bd-sub">Connected to <a href="${esc(j.url)}" target="_blank" rel="noopener" dir="ltr">${esc(j.url)}</a> as ${esc(j.name)}. Checked ${j.at ? esc(when(j.at)) : "just now"}, and every minute.</p>
         <form class="cr-form" id="bd-jql"><label>Which issues to show (JQL)<textarea id="bd-jq" rows="4" dir="ltr" spellcheck="false">${esc(j.jql)}</textarea></label><p class="tm-msg" id="bd-msg" role="alert"></p>
         <div class="cr-acts"><button class="btn amber" type="submit">Save</button><button class="btn" type="button" id="bd-std">Back to the standard one</button></div></form><button class="link danger" type="button" id="bd-off">Disconnect Jira</button>`
-      : `<p class="hint">Your issues appear here beside your own tasks, and what you change goes straight to Jira. For Jira Server and Data Center.</p>
-        <form class="cr-form" id="bd-con" autocomplete="off"><label>Address<input id="bd-url" dir="ltr" placeholder="https://jira.example.com" required></label>
-        <label>Personal access token<input id="bd-tok" type="password" dir="ltr" autocomplete="off" required></label>
-        <p class="hint">In Jira: your picture, Profile, Personal Access Tokens, Create token. It's kept on this computer, readable only by you.</p>
+      : j.off ? `<p class="hint">${esc(j.off)}</p>` : `<p class="hint">Your issues appear here beside your own tasks, and what you change goes straight to Jira. Works with Jira Cloud, Data Center and Server.</p>
+        <form class="cr-form" id="bd-con" autocomplete="off"><label>Address<input id="bd-url" dir="ltr" placeholder="https://jira.example.com" value="${esc(j.preset)}" required></label>
+        <label id="bd-mail" hidden>Your Atlassian email<input id="bd-email" type="email" dir="ltr" autocomplete="off"></label>
+        <label><span id="bd-tokname">Personal access token</span><input id="bd-tok" type="password" dir="ltr" autocomplete="off" required></label>
+        <p class="hint"><span id="bd-how"></span> It's kept on this computer, readable only by you.</p>
         <p class="tm-msg" id="bd-msg" role="alert"></p><button class="btn amber" type="submit">Connect</button></form>`); bindTop();
     if (j.on) {
       $("bd-std").onclick = () => ($("bd-jq").value = j.standard);
       $("bd-jql").onsubmit = (e) => { e.preventDefault(); go(() => post("show", { jql: $("bd-jq").value }), "Saved."); };
       $("bd-off").onclick = () => go(async () => { await post("disconnect"); places = null; shut(); }, "Jira is disconnected.");
-    } else { $("bd-url").focus(); $("bd-con").onsubmit = (e) => { e.preventDefault(); $("bd-msg").textContent = "Connecting…"; $("bd-msg").classList.remove("bad"); go(async () => { await post("connect", { url: $("bd-url").value, token: $("bd-tok").value }); shut(); }, "Jira is connected."); }; }
+    } else if ($("bd-con")) { $("bd-url").focus();
+      const kind = () => { const cloud = /\.(atlassian\.net|jira\.com)(\/|$)/i.test($("bd-url").value.trim()); $("bd-mail").hidden = !cloud; $("bd-email").required = cloud; $("bd-tokname").textContent = cloud ? "API token" : "Personal access token";
+        $("bd-how").innerHTML = cloud ? `Make one at <a href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noopener">id.atlassian.com</a>, Security, API tokens.` : "In Jira: your picture, Profile, Personal Access Tokens, Create token."; };
+      kind(); $("bd-url").oninput = kind; $("bd-con").onsubmit = (e) => { e.preventDefault(); $("bd-msg").textContent = "Connecting…"; $("bd-msg").classList.remove("bad"); go(async () => { await post("connect", { url: $("bd-url").value, token: $("bd-tok").value, email: $("bd-mail").hidden ? "" : $("bd-email").value }); shut(); }, "Jira is connected."); }; }
   }
 
   const close = () => { root.hidden = true; shut0(); };

@@ -57,7 +57,19 @@ class State:
             asyncio.run_coroutine_threadsafe(w.close(1012), self.loop).result(5)
 
 
-def start(port=0):
+class Below:
+    def __init__(self, app, under):
+        self.app, self.under = app, under
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            inside = scope["path"].startswith(self.under + "/")
+            scope = dict(scope, path=scope["path"].removeprefix(self.under) if inside else "/nothing", raw_path=b"")
+        await self.app(scope, receive, send)
+
+
+def start(port=0, under=""):
+    """`under`: Mattermost lives below this path."""
     s, app = State(), FastAPI()
 
     def err(code, what, text):
@@ -66,7 +78,7 @@ def start(port=0):
     @app.middleware("http")
     async def door(r: Request, go):
         s.calls.append((r.method, r.url.path.removeprefix("/api/v4")))
-        if r.url.path != "/api/v4/users/login" and r.headers.get("authorization", "")[7:] not in s.tokens:
+        if r.url.path not in ("/api/v4/users/login", "/api/v4/system/ping") and r.headers.get("authorization", "")[7:] not in s.tokens:
             return err(401, "api.context.session_expired.app_error", "Invalid or expired session, please login again.")
         return await go(r)
 
@@ -86,6 +98,7 @@ def start(port=0):
         s.tokens.discard(r.headers["authorization"][7:])
         return {"status": "OK"}
 
+    app.get("/api/v4/system/ping")(lambda: {"status": "OK"})
     app.get("/api/v4/users/me")(lambda: s.users[ME])
     app.get("/api/v4/users/me/teams")(lambda: [{"id": TEAM, "name": "main", "display_name": "Main team"}])
     app.get("/api/v4/users/me/teams/{t}/channels")(lambda t: list(s.channels.values()))
@@ -166,7 +179,7 @@ def start(port=0):
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", port))
-    srv = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="websockets", timeout_graceful_shutdown=1))
+    srv = uvicorn.Server(uvicorn.Config(Below(app, under) if under else app, log_level="error", ws="websockets", timeout_graceful_shutdown=1))
     th = threading.Thread(target=lambda: asyncio.run(srv.serve([sock])), daemon=True)
     th.start()
     while not srv.started:

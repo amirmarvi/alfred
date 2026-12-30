@@ -34,6 +34,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
+from .company import company
+
 KINDS: dict[str, tuple[str, list[tuple[str, str, bool]]]] = {  # label, fields: name, label, secret
     "login": ("Login", [("username", "Username", False), ("password", "Password", True), ("url", "Address", False)]),
     "api_token": ("API key or token", [("token", "Token", True), ("url", "Address", False)]),
@@ -161,7 +163,8 @@ class Vault:
 
     @property
     def lock_minutes(self) -> int:
-        return int(self._disk.get("lock", 60))
+        mine, most = int(self._disk.get("lock", 60)), company.lock
+        return most if most and (not mine or mine > most) else mine
 
     @property
     def public_key(self) -> str:
@@ -250,6 +253,8 @@ class Vault:
     def set_lock(self, minutes: int) -> None:
         if minutes not in LOCKS:
             raise VaultError("Choose one of the times.")
+        if company.lock and (not minutes or minutes > company.lock):
+            raise VaultError(f"{company.name} allows {company.lock} minutes at most.")
         self._need()
         self._disk["lock"] = minutes
         self._write()
