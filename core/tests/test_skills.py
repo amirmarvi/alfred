@@ -16,19 +16,96 @@ def test_index_lists_builtins_and_own(tmp_path):
         "---\nname: deploy-shop\ndescription: Deploying the shop\n---\n1. build\n2. ship\n")
     idx = skills.index(tmp_path)
     assert "- cluster-health:" in idx and "- deploy-shop: Deploying the shop" in idx
-    assert skills.get(tmp_path, "Deploy Shop") == "1. build\n2. ship"
+    assert skills.get(tmp_path, "Deploy Shop").endswith("1. build\n2. ship")
 
 
 def test_own_skill_replaces_builtin(tmp_path):
     (tmp_path / "skills").mkdir()
     (tmp_path / "skills" / "postmortem.md").write_text("---\ndescription: Ours\n---\nOur template")
-    assert skills.get(tmp_path, "postmortem") == "Our template"
+    got = skills.get(tmp_path, "postmortem")
+    assert got.endswith("Our template") and "exactly" in got
 
 
 def test_unknown_skill_names_the_others(tmp_path):
     with pytest.raises(KeyError) as e:
         skills.get(tmp_path, "nope")
     assert "incident-triage" in str(e.value)
+
+
+GUIDE = """## Inputs
+- service: which one, like shop
+- **namespace** (optional): default is staging
+## Steps
+1. look
+## Done when
+- it answers"""
+
+
+def test_make_change_rename_and_go_back(tmp_path):
+    assert skills.save(tmp_path, "Deploy Check!", "After a\ndeploy", GUIDE) == "deploy-check"
+    assert skills.everything(tmp_path)["deploy-check"] == ("After a deploy", GUIDE)
+    assert skills.inputs(GUIDE) == [{"name": "service", "what": "which one, like shop", "optional": False}, {"name": "namespace", "what": "default is staging", "optional": True}]
+    with pytest.raises(ValueError, match="already"):
+        skills.save(tmp_path, "deploy-check", "x", "other")                    # a new one never lands on an old one
+    skills.save(tmp_path, "deploy-check", "After a deploy", GUIDE + " fast", was="deploy-check")
+    skills.save(tmp_path, "deploy-check", "After a deploy", GUIDE + " fast", was="deploy-check")   # the same again: no version
+    assert [v["guide"] for v in skills.versions(tmp_path, "deploy-check")] == [GUIDE]
+    skills.save(tmp_path, "ship-check", "After a deploy", GUIDE, was="deploy-check")
+    assert not skills.own(tmp_path, "deploy-check") and len(skills.versions(tmp_path, "ship-check")) == 2
+    skills.delete(tmp_path, "ship-check")
+    assert not skills.own(tmp_path, "ship-check") and len(skills.versions(tmp_path, "ship-check")) == 3
+    for bad in ("", "../..", "///"):
+        with pytest.raises(ValueError):
+            skills.save(tmp_path, bad, "x", "y")
+    assert {p.name for p in tmp_path.iterdir()} == {"skills"}
+
+
+def test_a_command_becomes_the_guide(tmp_path):
+    skills.save(tmp_path, "deploy-check", "x", GUIDE)
+    got = skills.expand(tmp_path, "/deploy-check service: shop\nnow")
+    assert GUIDE in got and "service: shop\nnow" in got and "exactly" in got
+    for same in ("/nope x", "deploy-check", "see /deploy-check", "/etc/hosts", "/"):
+        assert skills.expand(tmp_path, same) == same
+
+
+def test_reading_what_a_brain_wrote():
+    good = "---\nname: Release Notes\ndescription: Notes for a release\n---\n## Inputs\nNone.\n## Steps\n1. go\n===\n- Git tags mark releases\nnone"
+    for s in (good, "Here it is:\n```markdown\n" + good.replace("\n===", "\n```\n==="), "Sure.\n" + good):
+        d = skills.read_draft(s)
+        assert d["name"] == "release-notes" and d["guide"].endswith("1. go") and d["guesses"] == ["Git tags mark releases"], s
+        assert skills.inputs(d["guide"]) == []
+    for bad in ("", "I can't do that.", "---\nname: x\n---\n"):
+        with pytest.raises(ValueError):
+            skills.read_draft(bad)
+
+
+def test_alfred_saves_a_skill_and_the_turn_gets_it(tmp_path):
+    from claude_agent_sdk import PermissionResultAllow as Yes
+
+    async def quiet(_):
+        pass
+    b = Butler(tmp_path, tmp_path, "sam", quiet, Records(tmp_path))
+    t = {x.name: x.handler for x in b.tool_list}
+    asked = []
+
+    async def ask(name, *a):
+        from claude_agent_sdk import PermissionResultDeny
+        asked.append(name)
+        return PermissionResultDeny(message="asked")
+    b._ask_person = ask
+
+    async def go():
+        d = {"name": "Tidy up", "description": "x", "guide": GUIDE}
+        assert "/tidy-up" in (await t["save_skill"](d))["content"][0]["text"]
+        await t["save_skill"](d | {"guide": GUIDE + " really"})
+        assert len(skills.versions(tmp_path, "tidy-up")) == 1
+        assert isinstance(await b._can_use_tool("mcp__alfred__save_skill", d, None), Yes)
+        b.heard_others = True
+        await b._can_use_tool("mcp__alfred__save_skill", d, None)
+        assert asked == ["mcp__alfred__save_skill"]
+        b.heard_others, b.rule = False, {"name": "x"}
+        assert not isinstance(await b._can_use_tool("mcp__alfred__save_skill", d, None), Yes)
+    asyncio.run(go())
 
 
 # ---- documents ----

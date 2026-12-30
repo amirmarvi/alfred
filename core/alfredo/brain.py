@@ -221,6 +221,7 @@ AGENT_READ = {"mcp__alfred__agents_list", "mcp__alfred__agent_tasks"}
 AGENT_TOOLS = AGENT_READ | {"mcp__alfred__agent_task", "mcp__alfred__agent_message", "mcp__alfred__agent_stop",
                             "mcp__alfred__team_plan"}
 CREW_READ = "mcp__alfred__crew_list"
+SKILL_SAVE = "mcp__alfred__save_skill"
 BOARD_READ = {f"mcp__alfred__{x}" for x in ("task_list", "task_get", "jira_search")}  # board.py
 BOARD_ADD, BOARD_CHANGE = "mcp__alfred__task_add", "mcp__alfred__task_change"
 CREW_SEND = {"mcp__alfred__crew_say", "mcp__alfred__crew_add", "mcp__alfred__crew_act", "mcp__alfred__crew_job"}
@@ -365,6 +366,7 @@ def describe_tool(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str
         HANDS_ACT: ("On the screen", describe_step(g("actions"))),
         HANDS_DONE: ("Finished using the computer", ""),
         HANDS_WAIT: ("Waiting for you", str(g("need", ""))[:200]),
+        SKILL_SAVE: ("Saved a skill", str(g("name", ""))[:80]),
         "mcp__alfred__task_list": ("Read the task board", str(g("query", ""))[:100]),
         "mcp__alfred__task_get": ("Read a task", str(g("id", ""))[:60]),
         "mcp__alfred__jira_search": ("Searched Jira", str(g("query", ""))[:200]),
@@ -499,6 +501,8 @@ def approval_text(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str
                   "brightness": f"Set brightness to {data.get('level')}%", "notify": f"Show notification: {data.get('title') or 'Alfred'}",
                   "lock": "Lock this computer's screen", "sleep": "Put this computer to sleep"}
         return titles.get(act, f"System control: {act}"), json.dumps(data, indent=2, ensure_ascii=False)[:1500]
+    if name == SKILL_SAVE:
+        return f"Save the skill {data.get('name', '')}"[:200], str(data.get("guide", ""))[:1500]
     if name == BOARD_ADD:
         return f"Make a Jira issue: {data.get('title', '')}"[:200], "\n".join(f"{k}: {v}" for k, v in data.items() if k not in ("title", "where"))[:1500]
     if name == BOARD_CHANGE:
@@ -579,6 +583,7 @@ class Butler:
         self.teams = None     # team.Teams, likewise
         self.crew = None      # crew.Crew, likewise
         self.triggers = None  # triggers.Triggers, set by the server (the main Butler only)
+        self._skills_seen: str | None = None  # the list of skills as the persona or a later note told it
         self.board = None     # board.Board: tasks and Jira, set by the server (the main Butler only)
         self.vault = None     # vault.Vault, set by the server (the main Butler only)
         self.hands = None     # hands.Hands, set by the server (the main Butler only)
@@ -654,11 +659,12 @@ class Butler:
         self._mem_seen = self.records.memory_mtime()
         if self.joint:
             return self.task["persona"]()
+        self._skills_seen = skills.index(self.home)
         return PERSONA.format(user=self.user.title(), host=platform.node(),
                               machine={"darwin": "Mac", "win32": "Windows PC"}.get(sys.platform, "Linux PC"), workdir=self.workdir,
                               memfile=self.records.memory_file, memory=self.records.memory().strip() or "(none yet)",
                               uploads=self.uploads, rules=self.records.rituals_file, reports=self.reports,
-                              tz=self.reminders.tz if self.reminders else "local time") + skills.index(self.home) + (self.mcp.index() if self.mcp else "")
+                              tz=self.reminders.tz if self.reminders else "local time") + self._skills_seen + (self.mcp.index() if self.mcp else "")
 
     async def alert(self, level: str, text: str, kind: str = "watch") -> None:
         """Something Alfred noticed by itself: kept in the conversation, pushed to the phone."""
@@ -1017,19 +1023,20 @@ class Butler:
             await self._progress("waiting", f"Sending to {self.engine_label}")
             stall = asyncio.create_task(self._watch_stall())
             final = ""
-            prompt = text + attach.note(files)
+            asked = skills.expand(self.home, text) if not (self.task or (rule and rule.get("kind") == "task")) else text
+            prompt = asked + attach.note(files)
             if rule and rule.get("kind") == "task":
                 prompt = text  # the note already says what happened and what to do
             elif rule and rule.get("kind") == "trigger":
                 self.reports.mkdir(mode=0o700, exist_ok=True)
                 prompt = (f"(Automation \"{rule['name']}\" fired at {rule['at']}. Nobody is watching, so this "
                           f"run is read-only: look and report; write files only into {self.reports} and send them "
-                          f"with send_to_phone. Keep the reply concise.)\n\n{text}")
+                          f"with send_to_phone. Keep the reply concise.)\n\n{asked}")
             elif rule:
                 self.reports.mkdir(mode=0o700, exist_ok=True)
                 prompt = (f"(Daily rule \"{rule['name']}\", running by itself at {rule['at']}. Nobody is watching, so this "
                           f"run is read-only: look and report; write files only into {self.reports} and send them "
-                          f"with send_to_phone. Keep the reply short, it arrives as a notification.)\n\n{text}")
+                          f"with send_to_phone. Keep the reply short, it arrives as a notification.)\n\n{asked}")
             if self.updated and not self.joint:
                 self.updated = False
                 prompt = ("(You were updated since your last turn here. Whatever didn't work earlier in this conversation, and why you "
@@ -1039,6 +1046,9 @@ class Butler:
                 prompt = (f"(You've just taken over this conversation on {self.engine_label}; until now it ran on another "
                           f"account or engine. The latest part of it, for context only:\n\n{handoff}\n\n"
                           f"Carry on from there.)\n\n{prompt}")
+            if not self.joint and self._skills_seen is not None and self._skills_seen != skills.index(self.home):
+                self._skills_seen = skills.index(self.home)
+                prompt = f"(Your skills changed. The list now:{self._skills_seen})\n\n{prompt}"
             if not self.joint and self.records.memory_mtime() != self._mem_seen:
                 self._mem_seen = self.records.memory_mtime()
                 prompt = f"(Your notes about {self.user.title()} changed. They now read:\n{self.records.memory().strip() or '(empty)'})\n\n{prompt}"
@@ -1430,6 +1440,18 @@ class Butler:
                 return ok(skills.get(butler.home, str(args.get("name", ""))))
             except KeyError as e:
                 return bad(str(e.args[0]))
+
+        @tool("save_skill", "Make one of the person's own skills, or change it (the same name replaces it; the older one is kept). The guide is Markdown with the "
+              "headings Inputs (`- name: what it is`, `- name (optional): ...`), Steps, Rules, Result and Done when; specific enough that the work comes out the same each time.",
+              {"type": "object", "properties": {"name": {"type": "string", "description": "short-with-dashes"}, "description": {"type": "string", "description": "When to use it, one line"},
+                                                "guide": {"type": "string", "description": "The whole guide, not only what changed"}}, "required": ["name", "description", "guide"]})
+        async def save_skill(args: dict) -> dict:
+            try:
+                key = skills.save(butler.home, args.get("name"), args.get("description"), args.get("guide"), was=str(args.get("name") or ""))
+            except (ValueError, OSError) as e:
+                return bad(str(e))
+            await butler.broadcast({"type": "skills"})
+            return ok(f"Saved. {butler.user.title()} runs it with /{key} or under Skills in the menu.")
 
         @tool("make_document",
               "Make a designed PDF, Word (docx) or Excel (xlsx) file from Markdown: cover, fonts, Persian right-to-left, "
@@ -2164,7 +2186,7 @@ class Butler:
 
         self.tool_list = [crew_list, crew_say, crew_add, crew_act, crew_job, crew_brief, crew_together, send_to_phone, reminders_list, reminder_add, reminder_change, reminder_delete,
                           agents_list, agent_task, agent_tasks, agent_message, agent_stop, team_plan,
-                          use_skill, make_document, cluster_health, find_logs,
+                          use_skill, save_skill, make_document, cluster_health, find_logs,
                           screen_capture, desktop_context, clipboard_tool, app_control, system_control, browser_inspect,
                           use_computer, computer, computer_wait, computer_done,
                           vault_find, vault_run, vault_type, vault_new,
@@ -2275,6 +2297,13 @@ class Butler:
                 self.records.audit(name, summary, "auto", "auto")
                 return PermissionResultAllow()
             return await self._ask_person(name, data, summary, "normal", None)
+        if name == SKILL_SAVE:
+            if self.rule or self.task:
+                return PermissionResultDeny(message="Skills are changed only when the person is there.")
+            if self.heard_others:  # a guide is followed again and again: never from a teammate's words without a look
+                return await self._ask_person(name, data, summary, "normal", None)
+            self.records.audit(name, summary, "auto", "auto")
+            return PermissionResultAllow()
         if name in SKILL_TOOLS:
             if name in ("mcp__alfred__make_document", "mcp__alfred__find_logs"):
                 self.records.audit(name, summary, "auto", "auto")

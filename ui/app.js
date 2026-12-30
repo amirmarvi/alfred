@@ -1,6 +1,7 @@
 import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
 import { makeTeam } from "./team.js";
+import { makeSkills } from "./skills.js";
 import { makeBoard } from "./board.js";
 import { makeVault } from "./vault.js";
 import { makeCrew } from "./crew.js";
@@ -416,6 +417,7 @@ function handle(ev, replay = false) {
     case "crew": if (!replay) { crew.changed(); canvas?.refresh(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } if (ev.ring) { chime(); haptic(400); if (cfg.speak && (deskOn || document.visibilityState === "visible")) say(`${ev.title}. ${ev.text}`); } } break;
     case "crew_changed": crew.changed(); canvas?.refresh(); break;
     case "vault": vault.on(ev); break;
+    case "skills": skills.on(ev); break;
     case "board": board.on(ev, replay); break;
     case "mcp_changed": panels.onMcp(); break;
     case "triggers_changed": panels.onTriggers(); break;
@@ -1133,6 +1135,7 @@ const crew = makeCrew({ api, getFile: taskFile, toast, copy: copyText, openTeam:
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile,
   openTeam: (tid) => { panels.close(); team.show(tid); }, openCrew: (page, id) => { panels.close(); crew.open(page, id); } });
 const vault = makeVault({ api, toast });
+const skills = makeSkills({ api, toast, md, onRun: (t) => sayText(t) });
 const board = makeBoard({ api, toast, onAsk: (t) => sayText(t) });
 const canvas = makeCanvas({
   api,
@@ -1158,7 +1161,7 @@ const cmdk = makeCmdK(() => [
   { group: "Alfred", label: "Projects", run: () => panels.projects() },
   { group: "Alfred", label: "Tasks (yours, the crew's, Jira)", run: () => board.open() },
   { group: "Alfred", label: "Vault (passwords, tokens, keys)", run: () => vault.open() },
-  { group: "Alfred", label: "Skills & Runbooks", run: () => panels.skills() },
+  { group: "Alfred", label: "Skills & Runbooks", run: () => skills.open() },
   { group: "Alfred", label: "What Alfred knows (Memory)", run: () => panels.memory() },
   { group: "Alfred", label: "Linked computers & Agents", run: () => panels.agents() },
   { group: "Settings", label: "Accounts and usage", run: () => panels.accounts() },
@@ -1214,7 +1217,7 @@ menu.onclick = async (e) => {
   if (a === "memory") panels.memory();
   if (a === "board") board.open();
   if (a === "vault") vault.open();
-  if (a === "skills") panels.skills();
+  if (a === "skills") skills.open();
   if (a === "integrations") panels.integrations();
   if (a === "automations") panels.automations();
   if (a === "history") panels.history();

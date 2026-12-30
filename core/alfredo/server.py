@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import socket
 import time
@@ -1151,9 +1152,118 @@ async def conversation_delete(cid: str, request: Request):
 async def get_skills(request: Request):
     """The skills every brain can load (skills.py): built in, and the person's own Markdown files."""
     _device(request)
-    rows = [{"name": n, "description": d, "own": n not in skills.BUILTIN or skills.BUILTIN[n][1] != body, "guide": body}
+    rows = [{"name": n, "description": d, "own": skills.own(HOME, n), "guide": body, "inputs": skills.inputs(body)}
             for n, (d, body) in skills.everything(HOME).items()]
-    return {"skills": rows, "folder": str(HOME / "skills")}
+    return {"skills": rows, "folder": str(HOME / "skills"), "talk": any(e.get("type") == "user" for e in butler.history)}
+
+
+_drafts: dict[str, dict] = {}  # skills being written by a brain: {state, title, draft?, error?}
+
+
+async def _write_skill(did: str, who: dict, prompt: str) -> None:
+    """One turn of the chosen brain, with no tools and nothing but the request; the person sees the result before it's kept."""
+    folder, end, wrong = HOME / "skills" / ".draft", asyncio.get_running_loop().create_future(), []
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state = folder / f"{did}.json"
+
+    async def emit(ev: dict) -> None:
+        if ev.get("type") == "error":
+            wrong.append(str(ev.get("message"))[:300])
+        elif ev.get("type") == "turn_end" and not end.done():
+            end.set_result(str(ev.get("text") or ""))
+    d, w = _drafts[did], None
+    try:
+        w = Butler(HOME, folder, USER, emit, records, state_file=state, accounts=Pinned(HOME, who["account"], who["model"], who["effort"]),
+                   task={"crew": True, "id": did, "title": "Writing a skill", "folder": folder, "tools": [], "gate": lambda name, data: "no",
+                         "persona": lambda: skills.WRITER.format(user=USER.title())})
+        w._tools = w._make_tools()
+        await w.start()
+        await w.say(prompt, None)
+        text = await asyncio.wait_for(end, 420)
+        if not text.strip():
+            raise ValueError(wrong[0] if wrong else "The brain gave no answer. Try another model.")
+        d |= {"state": "done", "draft": skills.read_draft(text)}
+    except asyncio.TimeoutError:
+        d |= {"state": "failed", "error": "It took too long. Try a faster model."}
+    except Exception as e:  # noqa: BLE001
+        d |= {"state": "failed", "error": str(e)[:300] or "That didn't work."}
+    finally:
+        if w:
+            try:
+                await w.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        state.unlink(missing_ok=True)
+        await broadcast({"type": "skills", "draft": did})
+
+
+def _said() -> str:
+    """The conversation as material for a skill: what was said, and what Alfred ran."""
+    out = []
+    for e in butler.history[-160:]:
+        k = e.get("type")
+        if k in ("user", "text") and e.get("text"):
+            out.append(f"{USER.title() if k == 'user' else 'Alfred'}: {str(e['text'])[:3000]}")
+        elif k == "tool":
+            out.append(f"  [{e.get('verb') or 'Used a tool'}] {str(e.get('summary') or '')[:300]}")
+    return "\n".join(out)[-38000:]
+
+
+@app.get("/api/skills/draft/{did}")
+async def skill_draft(did: str, request: Request):
+    _device(request)
+    if did not in _drafts:
+        raise HTTPException(404, "That draft isn't there any more. Start again.")
+    return _drafts[did]
+
+
+@app.get("/api/skills/{name}/versions")
+async def skill_versions(name: str, request: Request):
+    _device(request)
+    return {"versions": skills.versions(HOME, name)}
+
+
+@app.post("/api/skills/{what}")
+async def do_skill(what: str, body: dict, request: Request):
+    _device(request)
+    text = lambda k: str(body.get(k) or "").strip()  # noqa: E731
+    try:
+        if what == "write":
+            now = skills.everything(HOME).get(skills.slug(text("name"))) if text("name") else None
+            talk = _said() if body.get("talk") else ""
+            if not (text("what") or talk or (now and text("change"))):
+                raise ValueError("Say what the skill should do.")
+            if sum(d["state"] == "writing" for d in _drafts.values()) >= 3:
+                raise ValueError("Three skills are being written already. Wait for one.")
+            who = body.get("worker") if isinstance(body.get("worker"), dict) else {}
+            who = {"account": str(who.get("account") or butler.accounts.active()), "model": str(who.get("model") or ""), "effort": str(who.get("effort") or "")} if who \
+                else {"account": butler.accounts.active(), **butler.accounts.brain()}
+            did = "d" + secrets.token_hex(6)
+            for old in list(_drafts)[:-9]:
+                if _drafts[old]["state"] != "writing":
+                    del _drafts[old]
+            _drafts[did] = {"id": did, "state": "writing", "at": time.time(), "name": skills.slug(text("name"))}
+            task = asyncio.create_task(_write_skill(did, who, skills.ask(text("what"), text("how"), text("sample"), talk,
+                                                                          skills.text(skills.slug(text("name")), *now) if now else "", text("change"))))
+            _skill_jobs.add(task)
+            task.add_done_callback(_skill_jobs.discard)
+            return {"id": did}
+        if what == "save":
+            r = {"name": skills.save(HOME, text("name"), text("description"), text("guide"), text("was"))}
+        elif what == "delete":
+            skills.delete(HOME, text("name"))
+            r = {"ok": True}
+        else:
+            raise HTTPException(404, "No such thing")
+    except KeyError:
+        raise HTTPException(404, "That skill isn't there any more.")
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+    await broadcast({"type": "skills"})
+    return r
+
+
+_skill_jobs: set[asyncio.Task] = set()
 
 
 # ---- external MCP integrations (mcp_hub.py): one config works across Claude, Codex, Antigravity and API brains ----

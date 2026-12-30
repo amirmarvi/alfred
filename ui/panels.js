@@ -172,23 +172,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     }));
   }
 
-  // Skills: guides every brain loads when a task matches (core/alfredo/skills.py), plus the person's own.
-  async function skills() {
-    const r = await api("/api/skills"); if (!r.ok) return fail("Skills");
-    const { skills: list, folder } = await r.json();
-    open("Skills", `
-      <p class="hint">What Alfred knows how to do well. It opens the right guide by itself when a task matches, on any brain. Tap one to read it.</p>
-      <ul class="rows">${list.map((s) => `
-        <li class="row"><details class="skill">
-          <summary><span class="what">${esc(s.name)}${s.own ? " <small>(yours)</small>" : ""}</span>
-            <span class="how">${esc(s.description)}</span></summary>
-          <div class="skill-guide" dir="auto">${md(s.guide)}</div>
-        </details></li>`).join("")}</ul>
-      <p class="hint">Add your own: a Markdown file in <code dir="ltr">${esc(folder)}</code> starting with<br>
-        <code dir="ltr">---<br>name: deploy-shop<br>description: Deploying the shop to production<br>---</code><br>
-        then the steps. Or just ask Alfred: "make a skill for how we deploy the shop".</p>`);
-  }
-
   // External MCP integrations (core/alfredo/mcp_hub.py): one setup works across Claude, Codex, Antigravity and API brains.
   const MCP_TRUST = { ask: "Follows Access", readonly_free: "Read-only runs freely", strict: "Always ask" };
   let mcpOpen = false, mcpFormOpen = false;
@@ -1524,6 +1507,6 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   const phoneLockRefresh = () => { if (phoneLockOpen && !drawer.hidden && $("drawer-title").textContent === "Lock screen and Always On") phoneLock(); };
 
-  return { phoneLockRefresh, activity, projects, memory, skills, integrations, onMcp, automations, onTriggers, calendar, onFocus, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
+  return { phoneLockRefresh, activity, projects, memory, integrations, onMcp, automations, onTriggers, calendar, onFocus, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; mcpOpen = false; mcpFormOpen = false; trigOpen = false; trigFormOpen = false; calOpen = false; } };
 }

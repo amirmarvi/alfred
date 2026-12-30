@@ -42,6 +42,7 @@ from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
+from . import skills
 from .crewbox import PID_RE, BadEnvelope, Identity, b64, check_keys, handover, open_file, safety_code, seal_file, take_over, unb64
 from .reminders import parse_when
 
@@ -1032,11 +1033,8 @@ class Crew:
         sk = self.shared_skills[clean_id(sid)]
         if sk.get("gone"):
             raise KeyError(sid)
-        skills_dir = self.dir.parent / "skills"
-        skills_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        slug = re.sub(r"[^\w-]+", "-", sk["name"].lower()).strip("-") or "runbook"
-        content = f"---\nname: {slug}\ndescription: {sk['description']}\n---\n{sk['guide']}\n"
-        (skills_dir / f"{slug}.md").write_text(content, encoding="utf-8")
+        slug = skills.slug(sk["name"]) or "runbook"
+        skills.save(self.dir.parent, slug, sk["description"], sk["guide"], was=slug)  # one of ours with that name is kept among its versions
         sk["accepted"] = True
         await self._changed()
         return sk

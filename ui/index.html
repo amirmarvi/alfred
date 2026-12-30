@@ -320,6 +320,7 @@
 
   <div class="rituals" id="rituals" role="toolbar" aria-label="Quick requests"></div>
   <form class="composer" id="composer" autocomplete="off">
+    <div class="slash" id="slash" role="listbox" aria-label="Skills" hidden></div>
     <div class="hands-bar" id="hands-bar" hidden role="status"><i aria-hidden="true"></i><span><b id="hands-what"></b><em id="hands-goal" dir="auto"></em></span><button type="button" id="hands-stop">Stop</button></div>
     <div class="attach-tray" id="attach-tray" hidden aria-label="Attachments"></div>
     <button class="attach" id="attach" type="button" aria-label="Attach images or files" title="Attach images or files">
@@ -408,6 +409,11 @@
   <section class="team" id="crew" role="dialog" aria-label="Crew" hidden>
     <header class="tm-bar"><div class="tm-head"><h2>Crew</h2></div><button class="link" id="crew-close" type="button">Close</button></header>
     <div class="crew-body"><aside class="crew-rail" id="crew-rail"></aside><div class="crew-main" id="crew-main"></div></div>
+  </section>
+
+  <section class="team" id="skills" role="dialog" aria-label="Skills" hidden>
+    <header class="tm-bar"><div class="tm-head"><h2>Skills</h2></div><button class="link" id="skills-close" type="button">Close</button></header>
+    <div class="crew-body"><aside class="crew-rail" id="skills-rail"></aside><div class="crew-main" id="skills-main"></div></div>
   </section>
 
   <section class="team" id="board" role="dialog" aria-label="Tasks" hidden>

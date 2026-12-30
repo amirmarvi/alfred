@@ -1870,3 +1870,32 @@ body:not([data-state="listening"]) .mic-btn { color: var(--lens); border-color: 
   .bd-cols { padding-inline: var(--pad); }
   .team .bd-bar input { flex: 1 1 130px; width: auto; }
 }
+
+/* ---------- skills (skills.js), in the crew's shell, and the "/" list over the composer ---------- */
+.sk-form { max-width: 720px; }
+.sk-form h2, .sk-one h2, #skills .cr-scroll > h2 { font: 500 21px/1.35 var(--display); margin: 6px 0 0; }
+.sk-form label.vt-check { display: flex; align-items: center; gap: 10px; color: var(--ink); }
+#sk-guide { font: 13.5px/1.6 ui-monospace, monospace; }
+.sk-form .cr-ask ul { margin: 0; padding-inline-start: 20px; }
+.sk-run { background: var(--solid-2); border-radius: 14px; padding: 16px 18px; margin: 14px 0 22px; }
+.sk-run .cr-acts { align-items: center; margin-top: 0; }
+.sk-run .hint { margin: 0; }
+.sk-guide { overflow-wrap: anywhere; line-height: 1.65; }
+.sk-guide h1, .sk-guide h2, .sk-guide h3, .sk-guide h4 { font: 600 15px/1.5 var(--body); color: var(--ink); margin: 18px 0 6px; }
+.sk-guide pre { overflow-x: auto; }
+.sk-end { margin-top: 26px; align-items: center; }
+#skills .cr-acts select { width: auto; height: 42px; }
+#skills button:focus-visible, .slash button:focus-visible { outline: 2px solid var(--lens); outline-offset: 2px; }
+.composer { position: relative; }
+.slash { position: absolute; inset-inline: 0; bottom: calc(100% + 8px); max-height: min(320px, 45vh); overflow-y: auto; background: var(--solid); border: 1px solid var(--hair); border-radius: 14px; padding: 6px; z-index: 12; box-shadow: 0 14px 40px rgba(0, 0, 0, .45); }
+.slash[hidden] { display: none; }
+.slash button { width: 100%; display: flex; gap: 14px; align-items: baseline; text-align: start; border: 0; background: none; color: var(--ink); border-radius: 9px; padding: 9px 11px; min-height: 40px; cursor: pointer; }
+.slash button[aria-selected="true"], .slash button:hover { background: var(--solid-2); }
+.slash b { font-weight: 550; flex: none; }
+.slash span { color: var(--mute); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 899px) {
+  #skills .crew-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  #skills .crew-rail { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 8px; border: 0; border-bottom: 1px solid var(--hair); }
+  #skills .crew-rail > * { flex: none; width: auto; margin: 0; }
+  #skills .crew-rail h3, #skills .crew-rail .hint { display: none; }
+}
