@@ -189,8 +189,26 @@ function md(src) {
   flush();
   return out.join("");
 }
-function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; else if (!document.body.classList.contains("is-empty")) $("jump").hidden = false; }; }
-function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); const s = stick(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
+// The chat stays on its newest line while Alfred writes, whatever makes it grow (words, steps, pictures, a taller
+// message box). Scroll up to read and it lets go; come back to the end, press Latest or send something, and it follows again.
+let follow = true, lastTop = 0, handAt = -1e9;
+const gap = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+function pin() { log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; $("jump").hidden = true; }
+function followAgain() { follow = true; pin(); }
+const grown = new ResizeObserver(() => {
+  if (!log.clientHeight) return;                                             // the chat isn't on screen (desk mode)
+  if (performance.now() - handAt < 500) { follow = gap() < 24; return; }     // they opened a step: leave it under the pointer
+  if (follow) pin(); else if (gap() > 80 && !document.body.classList.contains("is-empty")) $("jump").hidden = false;
+});
+grown.observe(log);
+new MutationObserver((ms) => ms.forEach((m) => { m.addedNodes.forEach((n) => n.nodeType === 1 && grown.observe(n)); m.removedNodes.forEach((n) => n.nodeType === 1 && n.parentNode !== log && grown.unobserve(n)); })).observe(log, { childList: true });
+log.addEventListener("scroll", () => {
+  if (!log.clientHeight) return;
+  const up = log.scrollTop < lastTop - 1; lastTop = log.scrollTop;
+  if (up && gap() > 2) follow = false; else if (gap() < 24) { follow = true; $("jump").hidden = true; }
+}, { passive: true });
+log.addEventListener("click", (e) => { if (e.target.closest("summary, .steps-head")) handAt = performance.now(); }, true);
+function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); refreshState(); return el; }
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function userMsg(text, ts, files) {
   const d = document.createElement("div"); d.className = "msg user";
@@ -250,8 +268,8 @@ function note(text, err) { const d = document.createElement("p"); d.className = 
 function alfredoMsg() { const d = document.createElement("div"); d.className = "msg alfredo streaming"; d._raw = ""; return add(d); }
 // after layout and fonts settle, so a long history opens at its newest line
 function toBottom() {
-  const go = () => (log.scrollTop = log.scrollHeight);
-  go(); requestAnimationFrame(go); document.fonts?.ready.then(go); setTimeout(go, 400);
+  const go = () => { if (follow) pin(); };
+  follow = true; go(); requestAnimationFrame(go); document.fonts?.ready.then(go); setTimeout(go, 400);
 }
 // What Alfred did on the computer. Steps in a row share one group; once Alfred moves on (says
 // something, or the turn ends) a group of three or more folds into one line: "7 steps", tap to open.
@@ -309,7 +327,7 @@ function showProgress(p) {
   if (changed && p.phase !== "slow") liveStart = Date.now(); // "slow" keeps counting from when the wait began
   liveP = p; live.dataset.phase = p.phase;
   live.querySelector(".t").textContent = tr(p.text) + "…";
-  if (live.parentNode !== log || live.nextSibling) { const s = stick(); log.append(live); s(); }
+  if (live.parentNode !== log || live.nextSibling) log.append(live);
   liveTick();
   if (!liveTimer) liveTimer = setInterval(liveTick, 1000);
   refreshState();
@@ -345,8 +363,7 @@ function handle(ev, replay = false) {
     case "rituals": if (!replay) renderRituals(ev.items); break;
     case "delta": {
       if (!current) current = alfredoMsg();
-      const s = stick();
-      current._raw += ev.text; current.innerHTML = md(current._raw); s();
+      current._raw += ev.text; current.innerHTML = md(current._raw);
       break;
     }
     case "text": // a finished block of Alfred's words
@@ -448,7 +465,7 @@ function renderDiff(diff) {
 function showSheet() {
   const p = pendingApprovals[0];
   $("sheet").hidden = !p;
-  if (!p) return refreshState();
+  if (!p) { wake(); return refreshState(); }
   const high = p.risk === "high";
   $("sheet").classList.toggle("high", high);
   $("sheet-kicker").textContent = high
@@ -558,7 +575,7 @@ function sayText(text, viaVoice = false) {
   if (!text && !files.length) return false;
   voiceTurn = viaVoice;
   if (send({ type: "say", text, cid: CID, voice: viaVoice, ...(files.length ? { files } : {}) })) {
-    busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` });
+    followAgain(); busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` });
     clearTray(); return true;
   }
   return false;
@@ -567,9 +584,6 @@ function sayText(text, viaVoice = false) {
 // ---------- composer ----------
 const input = $("input");
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; });
-// when the keyboard opens the page gets shorter: keep the latest words in view
-let lastH = innerHeight;
-addEventListener("resize", () => { if (innerHeight < lastH && document.activeElement === input) log.scrollTop = log.scrollHeight; lastH = innerHeight; });
 // On a phone (the Android app, or a touch screen without a mouse) Enter is a new line and the send
 // button sends; on a computer Enter sends and Shift+Enter is a new line.
 const enterIsNewline = !!native || (matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches);
@@ -577,6 +591,26 @@ if (enterIsNewline) input.setAttribute("enterkeyhint", "enter");
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !enterIsNewline) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("composer").onsubmit = (e) => { e.preventDefault(); if (sayText(input.value) !== false) { input.value = ""; input.style.height = "auto"; } };
 $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
+// Come back to Alfred's window and just type: the message box in front (the chat's, or a teammate's) takes the keys.
+// Never on a phone (it would open the keyboard), never away from a field in use or an approval waiting for an answer.
+const TALK_BOXES = ["mm-text", "cs-text", "crs-text", "cj-word", "tm-say", "task-say"];
+const seen = (el) => !!el && el.getClientRects().length > 0;
+const inField = () => { const a = document.activeElement; return !!a && seen(a) && (a.isContentEditable || a.matches("textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=file], [type=range])")); };
+function talkBox() {
+  if (enterIsNewline || seen($("sheet")) || seen($("menu")) || seen($("cmdk"))) return null;
+  const top = (el) => { if (!seen(el) || el.disabled) return false; const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && (hit === el || el.contains(hit)); };
+  return TALK_BOXES.map($).find(top) || (![...document.querySelectorAll("[role=dialog]")].some(seen) && top(input) ? input : null);
+}
+let wokeAt = -1e9;
+function wake() { if (document.hasFocus() && !inField()) talkBox()?.focus({ preventScroll: true }); }
+addEventListener("focus", (e) => { if (e.target === window) { wokeAt = performance.now(); wake(); } });
+// the click that brings the window forward lands on the page and takes the focus away again: give it back, unless it picked a control or some words
+addEventListener("click", () => { if (performance.now() - wokeAt < 1200 && document.activeElement === document.body && getSelection().isCollapsed) wake(); });
+addEventListener("keydown", (e) => {
+  if (e.key.length !== 1 || e.key === " " || e.key === "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.activeElement !== document.body) return;
+  wake();
+});
+addEventListener("load", () => setTimeout(wake, 60));
 
 // ---------- voice in ----------
 let voiceTurn = false, recog = null, meter = null, followAfterSpeech = false, userName = "there", deskOn = false, pendingBrief = false;
@@ -870,8 +904,10 @@ function pttButton(el, tap) {
 const typingIn = (t) => t?.closest?.("input, textarea, select, button, a, [contenteditable], [role=menuitemcheckbox], dialog[open]");
 addEventListener("keydown", (e) => {
   if (e.key === "Escape" && ptt.held) { e.preventDefault(); return pttUp(true); }
-  if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || typingIn(e.target)) return;
-  e.preventDefault(); if (!e.repeat) pttDown(true);
+  if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  const blank = e.target === input && !input.value;                       // nothing written yet: holding Space still talks
+  if (!blank && typingIn(e.target)) return;
+  e.preventDefault(); if (!e.repeat) pttDown(!blank);
 });
 addEventListener("keyup", (e) => { if (e.code === "Space") pttUp(); });
 addEventListener("blur", () => { if (!ptt.global) pttUp(true); });
@@ -1148,6 +1184,7 @@ const skills = makeSkills({ api, toast, md, onRun: (t) => sayText(t) });
 const board = makeBoard({ api, toast, onAsk: (t) => sayText(t) });
 const canvas = makeCanvas({
   api,
+  onMode: () => { if (follow) pin(); },   // the chat moved to another place on the page, which sends it back to its top
   onOpenCrew: (page, id) => crew.open(page, id),
   onOpenTeam: (tid) => (tid ? team.show(tid) : team.open()),
   onOpenPanel: (k) => { if (k === "activity") panels.activity(); },
@@ -1565,8 +1602,7 @@ function newConversation() {
   if (document.body.classList.contains("is-empty")) return input.focus();
   if (send({ type: "reset" })) toast("New conversation. The last one is in Past conversations.");
 }
-$("jump").onclick = () => { log.scrollTop = log.scrollHeight; $("jump").hidden = true; };
-log.addEventListener("scroll", () => { if (log.scrollHeight - log.scrollTop - log.clientHeight < 80) $("jump").hidden = true; }, { passive: true });
+$("jump").onclick = followAgain;
 addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   const mod = e.ctrlKey || e.metaKey;
