@@ -116,33 +116,6 @@ async function poll() {
   setTimeout(poll, 20000);
 }
 
-// ---- motes: Alfred's slow light, timer-driven ----
-function sky() {
-  const cv = $("sky"), ctx = cv.getContext("2d");
-  let w, h, motes;
-  const build = () => {
-    const dpr = Math.min(2, devicePixelRatio || 1);
-    w = innerWidth; h = innerHeight; cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    let s = 1912; const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-    motes = Array.from({ length: Math.round(Math.min(140, (w * h) / 11000)) }, () => { const z = r(); return { x: r() * w, y: r() * h, z, a: r() * 6.28, tw: r() * 6.28, cyan: r() < 0.4 }; });
-  };
-  let prev = performance.now();
-  const frame = () => {
-    if (document.body.classList.contains("aod") || document.body.classList.contains("blank")) { prev = performance.now(); setTimeout(frame, 1000); return; }
-    const t = performance.now(), dt = Math.min(0.1, (t - prev) / 1000); prev = t;
-    ctx.clearRect(0, 0, w, h);
-    for (const m of motes) {
-      m.a += dt * (0.05 + m.z * 0.08); m.y -= dt * 7 * (0.25 + m.z); m.x += Math.cos(m.a) * dt * (3 + m.z * 5);
-      if (m.y < -4) { m.y = h + 4; m.x = (m.x * 7.3) % w; }
-      const al = (0.1 + m.z * 0.4) * (0.55 + 0.45 * Math.sin(t / 1000 * (0.6 + m.z) + m.tw));
-      ctx.fillStyle = m.cyan ? `rgba(79,216,255,${al.toFixed(3)})` : `rgba(214,232,246,${al.toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(m.x, m.y, 0.4 + m.z * 1.6, 0, 6.283); ctx.fill();
-    }
-    setTimeout(frame, 50);
-  };
-  build(); addEventListener("resize", build); frame();
-}
-
 // ---- the phone (Android's LockActivity opens lock.html#phone=1) ----
 // No token and no fetch here: the app hands over its brief of every paired computer (Brief.java)
 // through window.AlfredoLock, and calls window.__lock() whenever a fresher one arrives.
@@ -229,6 +202,6 @@ function phone() {
   $("unlock").onclick = (e) => { e.stopPropagation(); window.AlfredoLock.unlock(); };
 }
 
-tick(); seen(); setInterval(seen, 5000); sky();
+tick(); seen(); setInterval(seen, 5000);
 if (PHONE) { QUIPS.splice(0, QUIPS.length, ...PHONE_QUIPS); phone(); } else poll();
 quip(); setInterval(quip, 45000);

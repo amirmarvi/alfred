@@ -26,7 +26,7 @@ Written from Alfred's existing site and app (no reference frames were given). Wh
 ## 4. How things move
 - 60 fps, smooth (not stepped). Light behaves like light: it spills, glows and fades; metal catches one glint.
 - One object changing shape beats a fade from one picture to another.
-- Something small stays alive in the hold: drifting motes of light, a breathing glow.
+- Something small stays alive in the hold: a breathing glow. In the app itself (chat, lock screen, launch logo) never drifting dots or particles: the user had them removed (2026-12-30).
 
 ## 5. Texture and finish
 Deep night gradients, soft cyan glow, no grain. Metal is clean, with one specular highlight.

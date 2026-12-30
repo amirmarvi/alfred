@@ -40,7 +40,6 @@ body { font: 400 15px/1.45 "Vazirmatn", system-ui, sans-serif; color: var(--ink)
 .aurora.c { width: 40vw; height: 30vh; left: 30vw; top: -12vh; background: #1A8FA8; opacity: .28; animation: drift-a 54s ease-in-out infinite alternate-reverse; }
 @keyframes drift-a { to { transform: translate(14vw, 8vh) scale(1.15); } }
 @keyframes drift-b { to { transform: translate(-12vw, -10vh) scale(.9); } }
-#sky { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 
 /* Layout: brand top-left, clock top-centre, cards in a band, the bottom quarter left alone */
@@ -156,7 +155,7 @@ body.aod #aod { display: block; position: fixed; left: 0; right: 0; top: 30vh; t
 </style>
 </head>
 <body>
-<div class="veil"><div class="aurora a"></div><div class="aurora b"></div><div class="aurora c"></div><canvas id="sky"></canvas></div>
+<div class="veil"><div class="aurora a"></div><div class="aurora b"></div><div class="aurora c"></div></div>
 <header class="top">
   <div class="brand"><img src="mark.svg" alt=""><b>Alfred</b><span id="host"></span></div>
   <div class="stat" id="topstat"></div>
