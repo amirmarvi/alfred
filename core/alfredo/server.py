@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from .agents import Agents
 from .auth import Auth
 from .brain import Butler, is_read_only_command
+from .board import Board, BoardError, Choose
 from .calendar_sync import CalendarHub
 from .crew import MAX_ENVELOPE, MAX_FILE, Crew
 from .crewjobs import Jobs
@@ -216,6 +217,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(crew.send_loop()),
         asyncio.create_task(crew.hub_loop()),
         asyncio.create_task(kit.loop()),
+        asyncio.create_task(board.loop()),
         asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
@@ -413,6 +415,8 @@ def _crew_presence_status() -> dict:
 
 crew.status_fn = _crew_presence_status
 butler.crew = crew
+board = Board(HOME, broadcast, records.audit, crew)  # tasks: own, the crew's, Jira's (board.py)
+butler.board = board
 crew.vault = vault
 def _make_crew_butler(task: dict, state_file: Path, emit) -> Butler:
     w = task.get("worker")
@@ -427,7 +431,7 @@ Butler.keys = kit
 
 
 def _more_brief() -> str:
-    return " ".join(p for p in (calendar_hub.brief(), kit.brief(mark=True)) if p)
+    return " ".join(p for p in (calendar_hub.brief(), board.brief(), kit.brief(mark=True)) if p)
 
 
 watchdog.on_issues, watchdog.more_brief = kit.issues, _more_brief
@@ -1250,6 +1254,53 @@ async def take_desktop_screenshot(request: Request):
         raise HTTPException(400, str(e))
     records.audit("screen_capture", got["path"], "auto", "auto")
     return {k: got[k] for k in ("path", "name", "size", "app", "title")}
+
+
+# ---- the task board, with Jira (board.py) ----
+@app.get("/api/board")
+async def get_board(request: Request):
+    _device(request)
+    return board.view()
+
+
+@app.get("/api/board/card")
+async def get_board_card(request: Request, id: str):
+    _device(request)
+    return await _board_do(board.get(id))
+
+
+async def _board_do(coro):
+    try:
+        return await coro
+    except Choose as e:
+        return JSONResponse({"detail": str(e), "options": e.options, "fields": e.fields}, 409)
+    except (BoardError, ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e) or "That didn't work.")
+
+
+@app.post("/api/board/{what}")
+async def do_board(what: str, body: dict, request: Request):
+    _device(request)
+    cid = str(body.get("id") or "")
+    if what == "connect":
+        _vault_device(request)  # a token: this computer, or HTTPS
+        await _board_do(board.connect(body.get("url"), body.get("token")))
+        return board.view() if board.jira.on else JSONResponse({"detail": "Not connected."}, 400)
+    if what == "add":
+        return await _board_do(board.add(body.get("title"), **{k: body[k] for k in ("notes", "due", "priority", "labels", "checklist", "where", "project", "kind", "parent", "col", "fields") if k in body}))
+    if what == "change":
+        return await _board_do(board.change(cid, **{k: body.get(k) for k in ("to", "title", "notes", "due", "priority", "labels", "checklist", "comment", "log", "assign", "private", "fields")}))
+    if what == "send":
+        return await _board_do(board.send(cid, str(body.get("project") or ""), str(body.get("kind") or ""), body.get("fields")))
+    if what == "find":
+        return {"cards": await _board_do(board.find(body.get("query")))}
+    if what == "places":
+        return {"projects": await _board_do(board.where())} if not body.get("project") else {"kinds": await _board_do(board.kinds(body["project"]))}
+    todo = {"delete": lambda: board.delete(cid), "refresh": board.refresh, "show": lambda: board.show(body.get("jql")), "disconnect": board.disconnect}.get(what)
+    if not todo:
+        raise HTTPException(404, "No such thing")
+    r = await _board_do(todo())
+    return r if isinstance(r, JSONResponse) else board.view()
 
 
 # ---- the vault (vault.py) ----

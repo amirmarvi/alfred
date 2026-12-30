@@ -211,6 +211,7 @@
         <button type="button" data-act="projects" data-i18n="Projects">Projects</button>
         <button type="button" data-act="agents" data-i18n="Agents">Agents</button>
         <button type="button" data-act="team" data-i18n="Team task">Team task</button>
+        <button type="button" data-act="board"><span data-i18n="Tasks">Tasks</span><b class="menu-count" id="board-count" hidden></b></button>
         <button type="button" data-act="vault"><span data-i18n="Vault">Vault</span><b class="menu-count" id="vault-count" hidden></b></button>
         <button type="button" data-act="skills" data-i18n="Skills">Skills</button>
         <button type="button" data-act="integrations" data-i18n="Integrations">Integrations</button>
@@ -407,6 +408,11 @@
   <section class="team" id="crew" role="dialog" aria-label="Crew" hidden>
     <header class="tm-bar"><div class="tm-head"><h2>Crew</h2></div><button class="link" id="crew-close" type="button">Close</button></header>
     <div class="crew-body"><aside class="crew-rail" id="crew-rail"></aside><div class="crew-main" id="crew-main"></div></div>
+  </section>
+
+  <section class="team" id="board" role="dialog" aria-label="Tasks" hidden>
+    <header class="tm-bar"><div class="tm-head"><h2>Tasks</h2></div><button class="link" id="board-close" type="button">Close</button></header>
+    <div class="bd-body"><div class="bd-main" id="board-main"></div><aside class="bd-side" id="board-side"></aside></div>
   </section>
 
   <section class="team" id="vault" role="dialog" aria-label="Vault" hidden>
