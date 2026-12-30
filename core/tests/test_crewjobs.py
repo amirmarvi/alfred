@@ -66,7 +66,7 @@ async def pair(w, sa, sb, **kw):
 
 def test_the_two_talk_ask_their_person_and_finish(world):
     async def doer(b, text):
-        if "17" in text:
+        if "Version 17" in text:  # not just "17": the text carries the time too
             await b.tools["job_finish"]({"text": "Upgraded to 17."})
         else:
             await b.tools["job_talk"]({"text": "Which version?"})

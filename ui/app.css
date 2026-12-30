@@ -760,6 +760,9 @@ details.skill summary::-webkit-details-marker { display: none; }
 .msg.user { flex-direction: column; align-items: flex-end; gap: 3px; }
 .msg.user time { font-size: 11.5px; color: var(--mute); opacity: 0; transition: opacity .2s; padding-inline-end: 4px; }
 .msg.user:hover time, .msg.user:focus-within time { opacity: 1; }
+.later { display: block; }
+.msg.user.waits p { opacity: .62; border-style: dashed; }
+.msg.user.waits small { font-size: 11.5px; color: var(--mute); padding-inline-end: 4px; }
 @media (hover: none) { .msg.user time { opacity: .7; } }
 .msg-tools { display: flex; gap: 4px; margin: 8px 0 -4px; opacity: 0; transition: opacity .2s; }
 .msg.alfredo:hover .msg-tools, .msg-tools:focus-within { opacity: 1; }

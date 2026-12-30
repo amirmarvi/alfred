@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import contextlib
 import json
 import mimetypes
 import os
@@ -604,6 +605,14 @@ async def stop_all(proc) -> None:
         pass
 
 
+RESUME = "\0resume"  # the queue's mark for a request a restart cut off (Butler._recover)
+RESUME_FOR = 30 * 60  # a request older than this isn't picked up by itself: the person may have moved on
+QUIET_MAX = 6 * 60    # Claude silent this long (no step running, no go-ahead waiting) has hung: he's started again
+CARRY_ON = ("({what} while you were on the request below, so your last steps may be done, half done or not done at all. Look before you "
+            "repeat anything that sends, posts, pays, deletes or changes something: never do such a step twice. Then carry on to the end "
+            "without asking whether you should. If it was already finished, just give the answer.)\n\n{text}")
+
+
 class Butler:
     keys = None  # crewkit.Kit: a second person's yes for dangerous actions, in every conversation of this Alfred (set by the server)
 
@@ -641,6 +650,10 @@ class Butler:
         self.history: list[dict] = []
         self.pending: dict[str, tuple[asyncio.Future, dict]] = {}
         self.queue: asyncio.Queue[tuple[str, str | None, dict | None]] = asyncio.Queue()
+        self.closing = False                 # the core is on its way out: what runs now is picked up at the next start
+        self.inflight: dict | None = None    # the person's request being worked on, kept on disk until it's answered
+        self.waiting: list[dict] = []        # their requests that haven't begun yet, likewise
+        self.mids: list[str] = []            # the latest messages' ids: a screen that isn't sure one arrived sends it again
         self.busy = False
         self.rule: dict | None = None  # the daily rule this turn is running for, if any (read-only turn)
         self.reports = Path(tempfile.gettempdir()) / "alfredo-reports"  # where scheduled runs may write
@@ -672,6 +685,7 @@ class Butler:
                 self.updated = bool(saved.get("history")) and saved.get("build") != _build()  # what failed before may work now
                 self.history = saved.get("history", [])[-300:]
                 self.conv_id, self.started = saved.get("conv_id"), saved.get("started")
+                self.inflight, self.waiting, self.mids = saved.get("inflight"), list(saved.get("waiting") or []), list(saved.get("mids") or [])
             except (ValueError, OSError):
                 pass
 
@@ -795,13 +809,40 @@ class Butler:
             self.client = ClaudeSDKClient(options=self._options(self.session_id))
             await self.client.connect()
         except Exception:  # a stale session id must never stop the butler
+            if self.session_id:
+                self.handoff = self._recent() or self.handoff  # his own memory of it is gone: tell him what was said
             self.session_id = None
             self.client = ClaudeSDKClient(options=self._options(None))
             await self.client.connect()
 
     async def start(self) -> None:
         await self._connect()
+        await self._recover()
         self._worker = asyncio.create_task(self._run())
+
+    async def _recover(self) -> None:
+        """After a restart: go on with the request it cut off (once, and only a recent one), then the ones that were waiting."""
+        cut, self.inflight = self.inflight, None
+        if self.task or not self.queue.empty():
+            return
+        if cut:
+            for ev in self.history:  # steps that were running when it stopped have no result to wait for
+                if ev.get("type") == "tool" and not any(r.get("type") == "tool_result" and r.get("id") == ev.get("id") for r in self.history):
+                    self.history.append({"type": "tool_result", "id": ev["id"], "ok": False, "output": "Cut off by a restart."})
+            go = not cut.get("again") and time.time() - cut.get("at", 0) < RESUME_FOR
+            await self._emit({"type": "resumed", "on": go})
+            if go:
+                if not self.session_id and self.engine == "claude":
+                    self.handoff = self._recent() or self.handoff
+                await self.queue.put((cut["text"], RESUME, None, attach.resolve(cut.get("files"), self.uploads), cut.get("mid")))
+        for w in self.waiting:
+            await self.queue.put((w["text"], None, None, attach.resolve(w.get("files"), self.uploads), w.get("mid")))
+        self._save()
+
+    def close_soon(self) -> None:
+        """The core was told to stop: write down where things are now, whatever happens to the brain's process next."""
+        self.closing = True
+        self._save()
 
     async def _disconnect_engine(self) -> None:
         if self.client:
@@ -818,8 +859,10 @@ class Butler:
             self.agy = None
 
     async def stop(self) -> None:
-        if self._worker:
-            self._worker.cancel()
+        worker, self._worker = self._worker, None
+        if worker and worker is not asyncio.current_task():
+            worker.cancel()
+            await asyncio.wait([worker], timeout=3)
         await self._disconnect_engine()
 
     async def reload_tools(self) -> None:
@@ -860,7 +903,7 @@ class Butler:
                                      "api_threads": threads, "account": self.accounts.active()})
         shutil.rmtree(api_dir, ignore_errors=True)  # the chat-API brains' conversations
         self.session_id, self.history, self.codex_threads, self.handoff = None, [], {}, None
-        self.conv_id, self.started, self.media_bytes = None, None, 0
+        self.conv_id, self.started, self.media_bytes, self.inflight = None, None, 0, None
 
     def _decline_pending(self) -> None:
         for fut, _ in self.pending.values():
@@ -907,7 +950,8 @@ class Butler:
         await self.broadcast(self.snapshot())
 
     def snapshot(self) -> dict:
-        return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy, **({"hands": self.hands.public()} if self.hands and self.hands.live else {}),
+        return {"type": "hello", "user": self.user.title(), "history": self.history, "busy": self.busy, "acks": True,
+                "waiting": [self._shown_waiting(w) for w in self.waiting], **({"hands": self.hands.public()} if self.hands and self.hands.live else {}),
                 "pending": [ev for _, ev in self.pending.values()], "account": self.accounts.active(),
                 "engine": self.engine, "progress": self.progress}
 
@@ -966,13 +1010,27 @@ class Butler:
         return got
 
     # ---- talking ----
-    async def say(self, text: str, cid: str | None, files: list | None = None) -> None:
-        """A request from a screen; `files` are paths of uploads attached to it (attach.resolve checks them)."""
+    def _shown_waiting(self, w: dict) -> dict:
+        return {"mid": w["mid"], "text": w["text"], "files": [a.public() for a in attach.resolve(w.get("files"), self.uploads)]}
+
+    async def say(self, text: str, cid: str | None, files: list | None = None, mid: str | None = None) -> None:
+        """A request from a screen; `files` are paths of uploads attached to it (attach.resolve checks them). `mid` is the
+        screen's own id for the message: the same one again (the screen lost its connection and can't know) changes nothing."""
+        mid = str(mid)[:64] if mid else uuid.uuid4().hex
+        if mid in self.mids:
+            return
+        self.mids = [*self.mids, mid][-100:]
         if self.hands and self.hands.live and self.busy and not self.rule and not files:  # he's at the mouse: steer him now
-            await self._emit({"type": "user", "text": text, "ts": time.time()})
+            await self._emit({"type": "user", "text": text, "ts": time.time(), "mid": mid})
             self.hands.steer(text)
             return
-        await self.queue.put((text, cid, None, attach.resolve(files, self.uploads)))
+        found = attach.resolve(files, self.uploads)
+        w = {"mid": mid, "text": text, "files": [str(a.path) for a in found], "at": time.time()}
+        self.waiting.append(w)
+        self._save()
+        if self.busy or not self.queue.empty():
+            await self.broadcast({"type": "queued", **self._shown_waiting(w)})
+        await self.queue.put((text, cid, None, found, mid))
 
     def _claude_prompt(self, prompt: str, files: list):
         """The prompt for the Claude SDK: plain text, or one user message with the attached images as image blocks."""
@@ -1045,17 +1103,23 @@ class Butler:
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps({"session_id": self.session_id, "history": self.history[-300:],
                                    "media_bytes": self.media_bytes, "build": _build() if not self.updated else "", "codex_threads": self.codex_threads,
-                                   "handoff": self.handoff, "conv_id": self.conv_id, "started": self.started},
+                                   "handoff": self.handoff, "conv_id": self.conv_id, "started": self.started,
+                                   "inflight": self.inflight, "waiting": self.waiting, "mids": self.mids},
                                   ensure_ascii=False))
         tmp.replace(self.state_file)
 
     async def _run(self) -> None:
         while True:
-            text, cid, rule, files = await self.queue.get()
-            seen = cid == SEEN  # said while he was using the computer: already in the conversation
+            text, cid, rule, files, *mid = await self.queue.get()
+            mid = mid[0] if mid else None
+            again = cid == RESUME
+            seen = cid == SEEN or again  # said while he was using the computer, or before a restart: already in the conversation
             cid = None if seen else cid
             shown = {"type": "user", "text": text, **({"files": [a.public() for a in files]} if files else {}), **({"rule": rule["name"], "at": rule["at"], "kind": rule.get("kind", "rule"),
                                                        **({"task": rule["task"]} if rule.get("task") else {})} if rule else {})}
+            if mid:
+                shown["mid"] = mid
+                self.waiting = [w for w in self.waiting if w["mid"] != mid]
             if self.records.over_cap():
                 await self._emit(shown)
                 await self._emit({"type": "error", "message": f"Today's spending cap of ${self.records.daily_cap:.2f} is reached. Raise ALFREDO_DAILY_USD to keep going."})
@@ -1067,12 +1131,17 @@ class Butler:
                 self.started = self.started or shown["ts"]
             if not seen:
                 await self._emit(shown)
+            if not rule:
+                self.inflight = {"text": text, "files": [str(a.path) for a in files], "mid": mid, "at": time.time(), "again": again}
+                self._save()
             await self._emit({"type": "status", "state": "thinking"}, keep=False)
             await self._progress("waiting", f"Sending to {self.engine_label}")
             stall = asyncio.create_task(self._watch_stall())
             final = ""
             asked = skills.expand(self.home, text) if not (self.task or (rule and rule.get("kind") == "task")) else text
             prompt = asked + attach.note(files)
+            if again:
+                prompt = CARRY_ON.format(what="You were restarted", text=prompt)
             if rule and rule.get("kind") == "task":
                 prompt = text  # the note already says what happened and what to do
             elif rule and rule.get("kind") == "trigger":
@@ -1118,11 +1187,7 @@ class Butler:
                     if self.codex.thread_id:
                         self.codex_threads[self.accounts.active()] = self.codex.thread_id
                 else:
-                    if not self.client:
-                        await self._connect()
-                    await self.client.query(self._claude_prompt(prompt, files))
-                    async for msg in self.client.receive_response():
-                        final = await self._on_message(msg) or final
+                    final = await self._claude_turn(prompt, asked + attach.note(files), files)
                 if handoff and self.handoff == handoff:
                     self.handoff = None
             except asyncio.CancelledError:
@@ -1130,8 +1195,11 @@ class Butler:
             except ApiError as exc:  # the free brain or another chat API said no: its words are meant for people
                 await self._emit({"type": "error", "message": str(exc)})
             except Exception as exc:  # report, keep serving
-                await self._emit({"type": "error", "message": f"Something broke on the computer: {exc}"})
+                if not self.closing:  # stopping the core stops the brain under it: that's no error, the next start goes on
+                    await self._emit({"type": "error", "message": f"Something broke on the computer: {exc}"})
             finally:
+                if not self.closing and not (asyncio.current_task().cancelling()):
+                    self.inflight = None
                 if self.hands:
                     await self.hands.stop()
                     for late in self.hands.leftover():
@@ -1140,10 +1208,59 @@ class Butler:
                 self.busy, self.rule, self.progress = False, None, None
                 await self._emit({"type": "turn_end", "text": final, "cid": cid, **({"rule": rule["name"]} if rule else {})}, keep=False)
                 self._save()
+            if self.closing:
+                return
             if self._tools_dirty and self.queue.empty():
                 await self.reload_tools()
             if self.client and self.media_bytes >= MEDIA_COMPACT_BYTES and self.queue.empty():
                 await self.compact()
+
+    async def _claude_turn(self, prompt: str, asked: str, files: list) -> str:
+        """One request on Claude. If his process died or went silent, start him again and carry on, once."""
+        for last in (False, True):
+            began = time.monotonic()
+            self._heard = began
+            try:
+                if not self.client:
+                    await self._connect()
+                await self.client.query(self._claude_prompt(prompt, files))
+                return await self._claude_reply()
+            except Exception as exc:
+                begun = self._heard > began  # some of it may be done already
+                client, self.client = self.client, None  # never talk to this one again
+                if client:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(client.disconnect(), 8)
+                if last or self.closing:
+                    raise
+                print(f"[alfred] Claude stopped mid-request, starting him again: {exc!r}", file=sys.stderr, flush=True)
+                await self._progress("retrying", "Claude stopped unexpectedly. Starting him again")
+                if begun:
+                    prompt = CARRY_ON.format(what="Your process stopped", text=asked)
+        return ""
+
+    async def _claude_reply(self) -> str:
+        final, ended = "", False
+        stream = self.client.receive_response().__aiter__()
+        while True:
+            step = asyncio.ensure_future(anext(stream, None))
+            try:
+                while not step.done():
+                    await asyncio.wait([step], timeout=5)
+                    quiet = not self.pending and self.progress and self.progress["phase"] not in ("running", "retrying")
+                    if not step.done() and quiet and time.monotonic() - self._heard > QUIET_MAX:
+                        raise RuntimeError(f"Claude said nothing for {QUIET_MAX // 60} minutes")
+            finally:
+                if not step.done():
+                    step.cancel()
+                    await asyncio.wait([step], timeout=3)
+            msg = step.result()
+            if msg is None:
+                if not ended:
+                    raise RuntimeError("Claude's process ended before he answered")
+                return final
+            ended = ended or isinstance(msg, ResultMessage)
+            final = await self._on_message(msg) or final
 
     async def compact(self) -> None:
         """Have Claude summarize the conversation so far; pictures drop out and every later request is small."""
@@ -1230,6 +1347,12 @@ class Butler:
     async def _on_system(self, msg: SystemMessage) -> None:
         """The engine's own notices: retries after a dropped connection or an overloaded API, compacting."""
         sub, data = msg.subtype or "", msg.data or {}
+        if sub == "init" and data.get("session_id") and data["session_id"] != self.session_id:
+            self.session_id = data["session_id"]  # known from the first moment, so a restart mid-reply finds the conversation again
+            self._save()
+        if sub == "thinking_tokens":  # he's thinking, and says so every second or two
+            self._heard = time.monotonic()
+            return
         if "retry" in sub or sub == "api_error":
             n = data.get("attempt") or data.get("retryAttempt") or data.get("retry_attempt")
             most = data.get("max_retries") or data.get("maxRetries")

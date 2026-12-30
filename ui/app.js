@@ -208,7 +208,7 @@ log.addEventListener("scroll", () => {
   if (up && gap() > 2) follow = false; else if (gap() < 24) { follow = true; $("jump").hidden = true; }
 }, { passive: true });
 log.addEventListener("click", (e) => { if (e.target.closest("summary, .steps-head")) handAt = performance.now(); }, true);
-function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); refreshState(); return el; }
+function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); log.append(el); if (liveP) log.append(live); if (later.childElementCount) log.append(later); document.body.classList.remove("is-empty"); refreshState(); return el; }
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function userMsg(text, ts, files) {
   const d = document.createElement("div"); d.className = "msg user";
@@ -279,7 +279,7 @@ function act(ev) {
   d.className = "act running";
   d.innerHTML = `<summary><i class="op" aria-hidden="true"></i><span class="verb">${esc(ev.verb)}</span> <span class="cmd" dir="ltr">${esc(ev.summary)}</span></summary><pre dir="ltr"></pre>`;
   acts.set(ev.id, d);
-  if (!steps || steps.parentNode !== log || steps.nextElementSibling && steps.nextElementSibling !== live) {
+  if (!steps || steps.parentNode !== log || steps.nextElementSibling && steps.nextElementSibling !== live && steps.nextElementSibling !== later) {
     steps = document.createElement("div"); steps.className = "stepgroup open";
     steps.innerHTML = `<button type="button" class="steps-head" aria-expanded="true"><i class="op" aria-hidden="true"></i><span class="steps-n"></span><span class="steps-last" dir="ltr"></span><svg class="caret" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2 4.5 6 8l4-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button><div class="steps-body"><div class="steps-inner"></div></div>`;
     const g = steps;
@@ -318,6 +318,17 @@ function liveTick() {
   const n = Math.floor((Date.now() - liveStart) / 1000);
   live.querySelector(".s").textContent = n >= 3 ? (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`) : "";
 }
+// Messages that haven't reached Alfred's hands yet: he's on something else, or the connection is away. They sit under
+// the live line until he takes them up (the "user" event with the same id).
+const later = document.createElement("div"); later.className = "later";
+function waitingMsg(mid, text, files) {
+  if ([...later.children].some((x) => x.dataset.mid === mid)) return;
+  const d = document.createElement("div"); d.className = "msg user waits"; d.dataset.mid = mid;
+  d.innerHTML = `<p dir="auto">${esc(text || (files || []).map((f) => f.name).join(", "))}</p><small></small>`;
+  later.append(d); log.querySelector(".empty-state")?.remove(); log.append(later); document.body.classList.remove("is-empty"); laterWords();
+}
+function laterWords() { const on = ws?.readyState === 1; later.querySelectorAll("small").forEach((s) => (s.textContent = tr(on ? "Next, when he's done" : "Goes out when Alfred is back"))); }
+function notWaiting(mid) { [...later.children].find((x) => x.dataset.mid === mid)?.remove(); if (!later.childElementCount) later.remove(); }
 function showProgress(p) {
   if (!p) {
     liveP = null; live.remove(); clearInterval(liveTimer); liveTimer = null;
@@ -327,7 +338,7 @@ function showProgress(p) {
   if (changed && p.phase !== "slow") liveStart = Date.now(); // "slow" keeps counting from when the wait began
   liveP = p; live.dataset.phase = p.phase;
   live.querySelector(".t").textContent = tr(p.text) + "…";
-  if (live.parentNode !== log || live.nextSibling) log.append(live);
+  if (live.parentNode !== log || (live.nextSibling && live.nextSibling !== later)) log.insertBefore(live, later.parentNode === log ? later : null);
   liveTick();
   if (!liveTimer) liveTimer = setInterval(liveTick, 1000);
   refreshState();
@@ -343,7 +354,7 @@ function handle(ev, replay = false) {
       if (ev.engine) engineName = engineOf(ev.engine);
       if (ev.watch) applyWatch(ev.watch);
       api("/api/accounts").then((r) => r.ok && r.json()).then((j) => j && setAccount(j)).catch(() => {});
-      log.replaceChildren(); acts.clear(); current = null;
+      log.replaceChildren(); later.replaceChildren(); acts.clear(); current = null;
       document.body.classList.toggle("is-empty", !ev.history.length);
       steps = null; ev.history.forEach((e) => handle(e, true)); foldSteps(); $("jump").hidden = true;
       if (!ev.history.length) emptyState();
@@ -351,11 +362,16 @@ function handle(ev, replay = false) {
       busy = ev.busy; pendingApprovals.length = 0;
       (ev.pending || []).forEach((p) => handle(p, true));
       showProgress(ev.busy ? (ev.progress || { phase: "thinking", text: "Working on it" }) : null);
+      (ev.waiting || []).forEach((w) => waitingMsg(w.mid, w.text, w.files));
+      resend(ev);
       toBottom();
       teamCards.clear(); team.refresh(); crew.changed(); canvas?.refresh();
       break;
+    case "queued": waitingMsg(ev.mid, ev.text, ev.files); break;
+    case "got": unsent.delete(ev.mid); break;
+    case "resumed": note(tr(ev.on ? "Alfred was restarted in the middle of this. He's carrying on." : "Alfred was restarted in the middle of this. Say \"carry on\" if you still want it.")); break;
     case "user":
-      current = null;
+      current = null; if (ev.mid) { unsent.delete(ev.mid); notWaiting(ev.mid); }
       if (ev.rule && ev.kind === "task") { const d = document.createElement("div"); d.className = "alert rule-run task-note"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.rule)} finished, ${esc(ev.at)}. <button class="link" type="button">Open the task</button></p>`; d.querySelector("button").onclick = () => panels.task(ev.task); add(d); }
       else if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
       else userMsg(ev.text, ev.ts, ev.files);
@@ -519,25 +535,46 @@ function conn(state, text) {
 function connect() {
   if (!cfg.server || !cfg.token) return showSetup();
   const url = cfg.server.replace(/^http/, "ws").replace(/\/$/, "") + "/ws?token=" + encodeURIComponent(cfg.token);
-  ws = new WebSocket(url);
+  clearTimeout(reconnectTimer);
+  const w = ws = new WebSocket(url);
   conn("", "Connecting");
   heard = Date.now();
-  ws.onopen = () => { retry = 0; conn("on", "Connected"); refreshUpdate(); if (document.hidden) ws.send(JSON.stringify({ type: "visible", on: false })); };
+  const again = (ms) => { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connect, ms); };
+  // Soon while somebody is looking (a restart takes a few seconds), seldom while nobody is.
+  const wait = () => Math.min(document.hidden ? 15000 : 2000, 400 * 2 ** retry++);
+  const slow = setTimeout(() => { if (w.readyState === 0) { w.onclose = null; try { w.close(); } catch {} conn("off", "Offline"); again(wait()); } }, 8000); // no answer at all: don't wait minutes for the system to give up
+  ws.onopen = () => { clearTimeout(slow); retry = 0; conn("on", "Connected"); laterWords(); refreshUpdate(); if (document.hidden) w.send(JSON.stringify({ type: "visible", on: false })); };
   ws.onmessage = (m) => { heard = Date.now(); const ev = JSON.parse(m.data); if (ev.type !== "tick") handle(ev); };
   ws.onclose = (e) => {
+    clearTimeout(slow);
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
-    if (e.code === 4503) { conn("off", "VPN down"); setState("Alfred is closed: the VPN to the live server is down."); reconnectTimer = setTimeout(connect, 5000); return; }
-    conn("off", "Offline");
-    reconnectTimer = setTimeout(connect, Math.min(15000, 800 * 2 ** retry++));
+    if (e.code === 4503) { conn("off", "VPN down"); setState("Alfred is closed: the VPN to the live server is down."); return again(5000); }
+    if (e.code === 1012) restarting = true;
+    conn("off", restarting ? "Restarting" : "Offline"); laterWords();
+    if (busy) showProgress({ phase: "retrying", text: restarting ? "Alfred is restarting. He'll carry on" : "Lost the connection. Reconnecting" });
+    again(wait());
   };
+}
+let restarting = false;
+// What was said and not yet confirmed ("got"). After a new connection it goes out again; the core knows a message by its
+// id and takes it once. A core from before that (no `acks` in its hello) only gets what surely never left.
+const unsent = new Map();
+function resend(hello) {
+  restarting = false;
+  for (const [mid, m] of [...unsent]) {
+    if ((!hello.acks && m.out) || hello.history.some((e) => e.mid === mid)) { unsent.delete(mid); continue; }
+    m.out = true; ws.send(JSON.stringify(m.obj)); waitingMsg(mid, m.obj.text, m.names);
+    if (!hello.acks) unsent.delete(mid);
+  }
 }
 // The computer sends a "tick" every 15 s (server.py _heartbeat). A connection that has heard nothing
 // for STALE ms has quietly died (the phone changed networks, slept, the relay dropped it): reconnect
 // at once, and the fresh hello brings back whatever was missed, instead of waiting for the next send.
 const STALE = 40000;
-let heard = Date.now(), queued = [];
+let heard = Date.now();
 function stale() { return ws?.readyState === 1 && Date.now() - heard > STALE; }
 function revive() {
+  if (ws?.readyState > 1 && !document.hidden && cfg.token && retry > 3) { retry = 2; connect(); return true; }  // somebody is looking again: now, not at the end of a long pause
   if (!ws || ws.readyState > 1 || !stale()) return false;
   ws.onclose = null; try { ws.close(); } catch {}
   clearTimeout(reconnectTimer); conn("", "Reconnecting"); connect();
@@ -547,13 +584,19 @@ setInterval(revive, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) revive(); });
 window.addEventListener("online", () => { heard = 0; revive(); });
 function send(obj) {
-  if (stale() && revive()) {  // don't write into a dead socket: send it once the new one is open
-    queued.push(obj);
-    const w = ws, flush = () => { if (w.readyState === 1) { queued.splice(0).forEach((o) => w.send(JSON.stringify(o))); } };
-    w.addEventListener("open", flush, { once: true });
+  const live = ws?.readyState === 1 && !stale();
+  if (obj.type === "say") {  // never lost: it waits here for the connection, and for the core's "got"
+    obj.mid = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    const names = tray.map((a) => ({ name: a.name || "file" }));
+    unsent.set(obj.mid, { obj, out: live, names });
+    if (live) ws.send(JSON.stringify(obj)); else { waitingMsg(obj.mid, obj.text, names); revive(); }
     return true;
   }
-  if (ws?.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+  if (live) { ws.send(JSON.stringify(obj)); return true; }
+  if (stale() && revive()) {  // don't write into a dead socket: send it once the new one is open
+    const w = ws; w.addEventListener("open", () => w.send(JSON.stringify(obj)), { once: true });
+    return true;
+  }
   note("Alfred is offline. Check the connection to your computer.", true); return false;
 }
 // Alfred at the mouse and keyboard (core hands.py): a bar on every screen, with a way to stop him.
@@ -575,7 +618,8 @@ function sayText(text, viaVoice = false) {
   if (!text && !files.length) return false;
   voiceTurn = viaVoice;
   if (send({ type: "say", text, cid: CID, voice: viaVoice, ...(files.length ? { files } : {}) })) {
-    followAgain(); busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` });
+    followAgain();
+    if (ws?.readyState === 1 && !busy) { busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` }); }
     clearTray(); return true;
   }
   return false;
@@ -629,6 +673,9 @@ const FA = {
   "Downloads": "دانلودها",
   "Reminders": "یادآورها", "Crew": "هم‌تیمی‌ها",
   "Agents": "دستیارها", "Team task": "کار گروهی",
+  "Next, when he's done": "بعدی، وقتی کارش تمام شد", "Goes out when Alfred is back": "وقتی آلفرد برگردد فرستاده می‌شود",
+  "Alfred is restarting. He'll carry on": "آلفرد دارد دوباره راه می‌افتد و ادامه می‌دهد", "Lost the connection. Reconnecting": "ارتباط قطع شد، دوباره وصل می‌شوم",
+  "Alfred was restarted in the middle of this. He's carrying on.": "آلفرد وسط این کار دوباره راه افتاد و دارد ادامه می‌دهد.",
   "Saved to Downloads/Alfred": "در Downloads/Alfred ذخیره شد",
   "Sending to Claude": "در حال فرستادن به Claude",
   "Thinking": "در حال فکر کردن",

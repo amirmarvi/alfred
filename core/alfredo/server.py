@@ -2468,7 +2468,7 @@ async def say(body: dict, request: Request):
     _device(request)
     text, files = str(body.get("text", "")).strip(), body.get("files") if isinstance(body.get("files"), list) else []
     if text or files:
-        await butler.say(text[:8000] or _ATTACHED, body.get("cid"), files)
+        await butler.say(text[:8000] or _ATTACHED, body.get("cid"), files, body.get("mid"))
     return {"ok": True}
 
 
@@ -2495,7 +2495,9 @@ async def ws_endpoint(ws: WebSocket):
             kind = msg.get("type")
             files = msg.get("files") if isinstance(msg.get("files"), list) else []
             if kind == "say" and (str(msg.get("text", "")).strip() or files):
-                await butler.say(str(msg.get("text", "")).strip()[:8000] or _ATTACHED, msg.get("cid"), files)
+                await butler.say(str(msg.get("text", "")).strip()[:8000] or _ATTACHED, msg.get("cid"), files, msg.get("mid"))
+                if msg.get("mid") and ws in outbox:
+                    outbox[ws].put_nowait(json.dumps({"type": "got", "mid": msg["mid"]}))
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
                 if allow and hands.acting and dev.get("kind") == "desktop":  # it could be Alfred's own click
