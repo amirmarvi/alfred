@@ -236,3 +236,10 @@ def test_bash_on_windows(monkeypatch, tmp_path):
     (tmp_path / "Git" / "bin" / "bash.exe").write_text("")
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     assert brain.shell_for("x")[0].endswith("bash.exe")
+
+
+def test_public_certificates_come_along():
+    """net.py and release.py count on certifi: a package that left it out once shipped without a certificate list."""
+    import tomllib
+    assert "certifi" in tomllib.loads((Path(C.__file__).parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert len(net.context().get_ca_certs()) > 100
