@@ -1485,9 +1485,12 @@ body.mode-canvas .bar, body.mode-focus .bar { grid-column: 1 / -1 !important; gr
 body.mode-canvas .canvas-vp { grid-column: 1 / -1 !important; grid-row: 2 !important; }
 body.mode-canvas:not(.desk-mode) .stage { display: none !important; }
 body.mode-canvas .rituals { display: none !important; }
-body.mode-focus .canvas-vp { display: none !important; }
+body.mode-focus .canvas-vp, body.desk-mode .canvas-vp { display: none !important; }  /* desk mode is also the screensaver */
 body.mode-focus:not(.desk-mode) .stage { grid-column: 1 / -1 !important; grid-row: 2 !important; padding-top: 8px; }
 body.mode-focus:not(.desk-mode):not(.is-empty) .stage { display: none !important; }
+/* Wide windows show the start page in an empty chat: the drop and the slides would lie in the same place, and their height
+   would push the message box out of the window. */
+@media (min-width: 900px) { body.mode-focus:not(.desk-mode) .stage { display: none !important; } }
 body.mode-focus .log { grid-column: 1 / -1 !important; grid-row: 2 !important; border: 0 !important; padding: 14px var(--pad) 24px; max-width: 780px; width: 100%; margin: 0 auto; }
 body.mode-focus .rituals { grid-column: 1 / -1 !important; grid-row: 3 !important; border: 0 !important; background: none !important; backdrop-filter: none !important; justify-content: center; padding-bottom: 4px; }
 body.mode-focus .rituals::before { display: none !important; }
