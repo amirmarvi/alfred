@@ -25,6 +25,8 @@ from .agents import Agents
 from .auth import Auth
 from .brain import Butler, is_read_only_command
 from .board import Board, BoardError, Choose
+from .atlas import Atlas
+from .coach import Coach
 from .company import company
 from .mattermost import ChatError, Mattermost
 from .calendar_sync import CalendarHub
@@ -40,7 +42,7 @@ from .mcp_hub import McpHub
 from .codex import CodexLogin
 from .release import Releases, Updater
 from .tls import TLS
-from .webpush import Push
+from .webpush import Push, payload_for
 from .peers import Peers
 from .relay import RELAY_HOST, Relay
 from .api_engine import hub_url
@@ -235,6 +237,8 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(kit.loop()),
         asyncio.create_task(board.loop()),
         asyncio.create_task(mattermost.loop()),
+        asyncio.create_task(atlas.loop(lambda: butler.busy or records.over_cap())),
+        asyncio.create_task(coach.loop()),
         asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
@@ -242,6 +246,7 @@ async def lifespan(_app: FastAPI):
         task.cancel()
     claude_login.cancel()
     codex_login.cancel()
+    await atlas.shutdown()
     await agents.shutdown()
     await crew_jobs.shutdown()
     await kit.shutdown()
@@ -449,6 +454,53 @@ crew.status_fn = _crew_presence_status
 butler.crew = crew
 board = Board(HOME, broadcast, records.audit, crew)  # tasks: own, the crew's, Jira's (board.py)
 butler.board = board
+
+
+async def _side_turn(persona: str, prompt: str, folder: Path | None, gate, label: str, limit: float = 1200) -> str:
+    """One turn of the active brain beside the conversation: it knows nothing of it, and every call of its tools goes through `gate`."""
+    room, end, wrong = HOME / "atlas" / ".room", asyncio.get_running_loop().create_future(), []
+    room.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tid = "a" + secrets.token_hex(6)
+    state = HOME / "atlas" / f".{tid}.json"
+
+    async def emit(ev: dict) -> None:
+        if ev.get("type") == "error":
+            wrong.append(str(ev.get("message"))[:300])
+        elif ev.get("type") == "turn_end" and not end.done():
+            end.set_result(str(ev.get("text") or ""))
+    w = None
+    try:
+        w = Butler(HOME, folder or room, USER, emit, records, state_file=state, accounts=Pinned(HOME, butler.accounts.active(), **{"model": "", "effort": "", **butler.accounts.brain()}),
+                   task={"crew": True, "id": tid, "title": label, "folder": folder or room, "tools": [], "gate": gate, "persona": lambda: persona})
+        w._tools = w._make_tools()
+        await w.start()
+        await w.say(prompt, None)
+        text = await asyncio.wait_for(end, limit)
+        if not text.strip():
+            raise ValueError(wrong[0] if wrong else "The brain gave no answer. Try another model.")
+        return text
+    finally:
+        if w:
+            try:
+                await w.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        state.unlink(missing_ok=True)
+
+
+async def _set_focus(minutes: int, reason: str, clear: bool) -> dict:
+    st = calendar_hub.set_focus(minutes, reason, clear)
+    await broadcast({"type": "focus_changed", "focus": st})
+    if crew.id:
+        crew.ping(False)
+    return st
+
+
+# what our gate sees of the brain's own file and web tools: all of it with Claude; with a chat API the files only
+atlas = Atlas(HOME, WORKDIR, USER.title(), broadcast, records.audit, _side_turn, board,
+              deep=lambda: butler.engine in ("claude", "api"), web=lambda: butler.engine == "claude", why_off=lambda: company.why_off("scout"))
+coach = Coach(HOME, board, atlas, _set_focus, butler.alert, broadcast)
+atlas.alert, butler.atlas, butler.coach = butler.alert, atlas, coach
 mattermost = Mattermost(HOME, broadcast, records.audit)  # the team chat (mattermost.py)
 butler.chat = mattermost
 crew.vault = vault
@@ -465,7 +517,7 @@ Butler.keys = kit
 
 
 def _more_brief() -> str:
-    return " ".join(p for p in (calendar_hub.brief(), board.brief(), mattermost.brief(), kit.brief(mark=True)) if p)
+    return " ".join(p for p in (calendar_hub.brief(), board.brief(), mattermost.brief(), kit.brief(mark=True), atlas.brief(), coach.brief()) if p)
 
 
 watchdog.on_issues, watchdog.more_brief = kit.issues, _more_brief
@@ -555,6 +607,7 @@ def _urgent_during_focus(ev: dict) -> bool:
 def _push_quietly(ev: dict, skip: set[str]) -> None:
     try:
         if calendar_hub.focus_state().get("active") and not _urgent_during_focus(ev):
+            coach.held += bool(payload_for(ev))
             return
         push.notify(ev, skip)
     except Exception as e:  # a notification must never break the conversation
@@ -1454,6 +1507,69 @@ async def do_mattermost(what: str, body: dict, request: Request):
     raise HTTPException(404, "Unknown action")
 
 
+# ---- project maps and the day (atlas.py, coach.py) ----
+@app.get("/api/atlas")
+async def get_atlas(request: Request):
+    _device(request)
+    return await asyncio.to_thread(atlas.view)
+
+
+@app.get("/api/atlas/p/{pid}")
+async def get_atlas_project(pid: str, request: Request):
+    _device(request)
+    return await _board_do(atlas.look(pid))
+
+
+@app.post("/api/atlas/{what}")
+async def do_atlas(what: str, body: dict, request: Request):
+    _device(request)
+    pid, iid = str(body.get("project") or ""), str(body.get("id") or "")
+    how = {"lang": str(body.get("lang") or "")}
+    some = lambda *keys: {k: body[k] for k in keys if k in body}  # noqa: E731
+
+    async def begin():
+        return atlas.start(pid, what, **how)
+
+    async def stop():
+        atlas.stop(pid)
+    do = {
+        "add": lambda: atlas.add(str(body.get("folder") or ""), str(body.get("name") or ""), str(body.get("about") or "")),
+        "change": lambda: atlas.change(pid, **some("name", "about", "goal", "state", "scout", "night", "limit", "topics", "pos", "tidy")),
+        "part": lambda: atlas.part(pid, iid, **some("title", "what", "status", "link", "delete")),
+        "idea": lambda: atlas.idea(pid, iid, **some("title", "why", "parent", "delete")),
+        "task": lambda: atlas.to_task(pid, iid, str(body.get("what") or "")),
+        "judge": lambda: atlas.judge(pid, iid, str(body.get("say") or ""), str(body.get("why") or "")),
+        "prepare": lambda: atlas.prepare(pid, str(body.get("ask") or ""), body.get("tonight") is True, **how),
+        "drop": lambda: atlas.drop(pid, iid), "remove": lambda: atlas.remove(pid), "read": begin, "scout": begin, "stop": stop}.get(what)
+    if not do:
+        raise HTTPException(404, "No such thing")
+    r = await _board_do(do())
+    if isinstance(r, Response):
+        return r
+    return {"id": r["id"] if isinstance(r, dict) and "id" in r else pid, "ok": True}
+
+
+@app.get("/api/coach")
+async def get_coach(request: Request):
+    _device(request)
+    for p in list(atlas.maps.values()):  # what moved lately
+        await atlas.refresh(p, 1800)
+    return coach.view()
+
+
+@app.post("/api/coach/{what}")
+async def do_coach(what: str, body: dict, request: Request):
+    _device(request)
+    iid = str(body.get("id") or "")
+    do = {"plan": lambda: coach.plan(body.get("items") if isinstance(body.get("items"), list) else []), "done": lambda: coach.done(iid, body.get("on") is not False),
+          "focus": lambda: coach.start(iid, body.get("minutes") or 45), "stop": coach.stop, "settle": lambda: coach.settle(iid, str(body.get("say") or "")),
+          "review": lambda: coach.review(body.get("choices") if isinstance(body.get("choices"), dict) else {}),
+          "settings": lambda: coach.settings(**{k: body[k] for k in ("on", "evening", "weekday") if k in body})}.get(what)
+    if not do:
+        raise HTTPException(404, "No such thing")
+    return await _board_do(do())
+
+
 # ---- the task board, with Jira (board.py) ----
 @app.get("/api/board")
 async def get_board(request: Request):
@@ -1712,11 +1828,7 @@ async def set_calendar_macos(body: dict, request: Request):
 @app.post("/api/calendar/focus")
 async def set_focus_mode(body: dict, request: Request):
     _device(request)
-    st = calendar_hub.set_focus(int(body.get("minutes") or 0), str(body.get("reason") or ""), bool(body.get("clear")))
-    await broadcast({"type": "focus_changed", "focus": st})
-    if crew.id:
-        crew.ping(False)
-    return st
+    return await _set_focus(int(body.get("minutes") or 0), str(body.get("reason") or ""), bool(body.get("clear")))
 
 
 @app.put("/api/memory")

@@ -3,6 +3,7 @@ import { makePanels } from "./panels.js";
 import { makeTeam } from "./team.js";
 import { makeSkills } from "./skills.js";
 import { makeBoard } from "./board.js";
+import { makeAtlas } from "./atlas.js";
 import { makeVault } from "./vault.js";
 import { makeMattermost } from "./mattermost.js";
 import { makeCrew } from "./crew.js";
@@ -453,6 +454,7 @@ function handle(ev, replay = false) {
     case "mattermost": if (!replay) mattermost.on(ev); break;
     case "skills": skills.on(ev); break;
     case "board": board.on(ev, replay); break;
+    case "atlas": case "coach": atlas.on(ev, replay); break;
     case "mcp_changed": panels.onMcp(); break;
     case "triggers_changed": panels.onTriggers(); break;
     case "focus_changed": panels.onFocus(); canvas?.refresh(); break;
@@ -664,6 +666,8 @@ $("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa
 const FA = {
   "Vault": "گاوصندوق",
   "Tasks": "کارها",
+  "My day": "روز من",
+  "Project maps": "نقشهٔ پروژه‌ها",
   "Tap the drop and say what you need.": "روی قطره بزن و بگو چه می‌خواهی.",
   "Tap the drop to talk.": "برای صحبت روی قطره بزن.",
   "Listening…": "گوش می‌دهم…",
@@ -1229,6 +1233,7 @@ setTimeout(companyRules, 3000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) companyRules(); });
 const skills = makeSkills({ api, toast, md, onRun: (t) => sayText(t) });
 const board = makeBoard({ api, toast, onAsk: (t) => sayText(t) });
+const atlas = makeAtlas({ api, toast, md, lang: () => (fa() ? "Persian" : "English"), onAsk: (t) => sayText(t), onTasks: () => board.on({}, true) });
 const canvas = makeCanvas({
   api,
   onMode: () => { if (follow) pin(); },   // the chat moved to another place on the page, which sends it back to its top
@@ -1251,6 +1256,8 @@ const cmdk = makeCmdK(() => [
   { group: "Alfred", label: "Automations & Triggers", run: () => panels.automations() },
   { group: "Alfred", label: "Integrations (MCP Hub)", run: () => panels.integrations() },
   { group: "Alfred", label: "Reminders", run: () => panels.reminders() },
+  { group: "Alfred", label: "My day (plan, focus, week)", run: () => atlas.open("day") },
+  { group: "Alfred", label: "Project maps (parts, ideas, Scout, drafts)", run: () => atlas.open() },
   { group: "Alfred", label: "Projects", run: () => panels.projects() },
   { group: "Alfred", label: "Tasks (yours, the crew's, Jira)", run: () => board.open() },
   { group: "Alfred", label: "Mattermost (chats and channels)", run: () => mattermost.open() },
@@ -1310,6 +1317,8 @@ menu.onclick = async (e) => {
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
   if (a === "board") board.open();
+  if (a === "atlas") atlas.open();
+  if (a === "day") atlas.open("day");
   if (a === "vault") vault.open();
   if (a === "mattermost") mattermost.open();
   if (a === "skills") skills.open();

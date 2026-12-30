@@ -39,7 +39,7 @@ Every key is optional.
 | `ca_file` | Full path of a PEM file with the company's own certificate authority, trusted for these three services. Public certificates and the ones this computer trusts keep working |
 | `jira`, `mattermost`, `opsvault` | `url` is filled in for people. With `"only": true` no other address is accepted, and an existing connection to another one stops |
 | `opsvault.client_id` | The Keycloak client for Alfred, if it isn't `opsvault-alfred` |
-| `off` | Turns features off: `vault`, `opsvault`, `jira`, `mattermost`, `skills` (making and changing skills). `vault` includes `opsvault` |
+| `off` | Turns features off: `vault`, `opsvault`, `jira`, `mattermost`, `skills` (making and changing skills), `scout` (looking for ideas on the internet for a project map). `vault` includes `opsvault` |
 | `ask` | Alfred always shows the person first, whatever their own setting: before using a secret (`vault`, `opsvault`), changing Jira (`jira`) or writing in Mattermost (`mattermost`) |
 | `vault_lock_minutes` | The longest the vault stays open unused: 15, 60, 240 or 720 |
 

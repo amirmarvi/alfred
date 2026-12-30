@@ -17,7 +17,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-FEATURES = {"vault": "The vault", "opsvault": "OpsVault", "jira": "Jira", "mattermost": "Mattermost", "skills": "Making skills"}
+FEATURES = {"vault": "The vault", "opsvault": "OpsVault", "jira": "Jira", "mattermost": "Mattermost", "skills": "Making skills", "scout": "Looking for ideas on the internet"}
 SERVICES = ("opsvault", "jira", "mattermost")
 ASKS = ("vault", "opsvault", "jira", "mattermost")
 KEYS = {"name", "off", "ask", "ca_file", "vault_lock_minutes", *SERVICES}

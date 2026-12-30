@@ -161,6 +161,8 @@
       </section>
       <section class="menu-group">
         <h3 data-i18n="Alfred">Alfred</h3>
+        <button type="button" data-act="day" data-i18n="My day">My day</button>
+        <button type="button" data-act="atlas"><span data-i18n="Project maps">Project maps</span><b class="menu-count" id="atlas-count" hidden></b></button>
         <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
         <button type="button" data-act="calendar" data-i18n="Calendar & Focus">Calendar & Focus</button>
         <button type="button" data-act="crew"><span data-i18n="Crew">Crew</span><b class="menu-count" id="crew-count" hidden></b></button>
@@ -376,6 +378,11 @@
   <section class="team" id="board" role="dialog" aria-label="Tasks" hidden>
     <header class="tm-bar"><div class="tm-head"><h2>Tasks</h2></div><button class="link" id="board-close" type="button">Close</button></header>
     <div class="bd-body"><div class="bd-main" id="board-main"></div><aside class="bd-side" id="board-side"></aside></div>
+  </section>
+
+  <section class="team" id="atlas" role="dialog" aria-label="Project maps" hidden>
+    <header class="tm-bar"><div class="tm-head"><h2>Project maps</h2></div><button class="link" id="atlas-close" type="button">Close</button></header>
+    <div class="crew-body at-body"><nav class="crew-rail" id="at-rail" aria-label="Projects"></nav><div class="crew-main at-main" id="at-main"></div><aside class="bd-side" id="at-side"></aside></div>
   </section>
 
   <section class="team" id="mm" role="dialog" aria-label="Mattermost" hidden>

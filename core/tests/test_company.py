@@ -44,7 +44,7 @@ def test_the_file(rule, tmp_path):
     for bad in ("{", "[]", {"of": ["vault"]}, {"off": ["matermost"]}, {"off": "vault"}, {"jira": {"url": "http://jira.acme.example"}}, {"jira": {"only": True}},
                 {"jira": {"url": "https://a.example", "only": "yes"}}, {"ca_file": "ca.pem"}, {"vault_lock_minutes": 5}):
         rule(bad)
-        assert len(c.public()["off"]) == 5 and "administrator" in c.why_off("jira") and c.asks("jira"), bad   # a mistake never loosens anything
+        assert len(c.public()["off"]) == 6 and "administrator" in c.why_off("jira") and c.asks("jira"), bad   # a mistake never loosens anything
     (tmp_path / "company.json").unlink()
     assert not c.public()["off"]
 

@@ -1950,3 +1950,136 @@ body:not([data-state="listening"]) .mic-btn { color: var(--lens); border-color: 
   .mm-back { display: block; }
   .mm-top, .mm-say, .mm-main .cr-msgs { padding-inline: 14px; }
 }
+
+/* ---------- project maps and my day (atlas.js), in the crew's shell with the board's side page ---------- */
+.at-main { position: relative; overflow-y: auto; scrollbar-width: thin; }
+.at-pad { padding: 22px; }
+#atlas.bd-side-on .at-body { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(320px, 400px); }
+#atlas button:focus-visible, #atlas summary:focus-visible, .at-stage:focus-visible { outline: 2px solid var(--lens); outline-offset: 2px; }
+.at-stage:focus-visible { outline-offset: -3px; }
+.at-proj.paused > span { color: var(--mute); }
+.cr-tab.at-proj small { flex: none; }
+.at-top { display: flex; align-items: center; gap: 14px 20px; padding: 16px 22px 8px; }
+.at-name { flex: 1; min-width: 0; }
+.at-name h2, .at-h { font: 500 21px/1.35 var(--display); margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
+.at-name p { margin: 3px 0 0; color: var(--mute); max-width: 78ch; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#atlas .btn { height: 42px; padding: 0 16px; font-size: 14.5px; width: auto; flex: none; }
+#atlas .cr-form > .btn { justify-self: start; }
+.at-busy { display: grid; justify-items: end; min-width: 0; max-width: 40%; }
+.at-busy b { font-weight: 500; }
+.at-busy span { color: var(--mute); font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.at-tabs { flex: none; padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
+.at-tabs button { flex: none; }
+.at-tabs small { color: var(--ember-2); }
+.at-view { flex: 1; min-height: 0; }
+.at-fill { display: flex; flex-direction: column; }
+.at-canvas { position: relative; flex: 1; min-height: 300px; margin-top: 10px; border-block: 1px solid var(--hair); background: var(--fog); }
+.at-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.at-stage.moving, .at-stage.moving .at-node { cursor: grabbing; }
+.at-world { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; }
+.at-lines { position: absolute; width: 1px; height: 1px; overflow: visible; }
+.at-lines path { fill: none; stroke: rgba(148, 163, 184, .34); stroke-width: 1.5; }
+.at-lines path.on { stroke: var(--lens); stroke-width: 2; }
+.at-lines text { fill: var(--ember-2); font: 12px var(--body); text-anchor: middle; paint-order: stroke; stroke: var(--fog); stroke-width: 5px; }
+.at-node { position: absolute; inset: 0 auto auto 0; display: flex; flex-direction: column; gap: 5px; padding: 11px 13px; text-align: start; color: var(--ink); background: var(--solid); border: 1px solid var(--hair); border-radius: 12px; font: inherit; cursor: pointer; }
+.at-node:hover { background: var(--solid-2); }
+.at-node.guess { border-style: dashed; border-color: rgba(148, 163, 184, .45); background: none; }
+.at-node.stuck { border-color: rgba(248, 113, 113, .5); }
+.at-node.picked { border-color: var(--lens); border-style: solid; background: var(--solid-2); }
+.at-t { display: flex; align-items: center; gap: 8px; }
+.at-t b { font-weight: 500; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.at-w { color: var(--mute); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.at-node.idea { justify-content: center; gap: 2px; padding: 8px 13px; }
+.at-node.idea b { font-weight: 400; font-size: 14px; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.at-node.tasked b { -webkit-line-clamp: 1; }
+#atlas .bd-top b { flex: 1; font-weight: 500; }
+.at-node.idea small { color: var(--ember-2); }
+.at-node.root { align-items: center; justify-content: center; background: var(--ink); color: var(--fog); border-color: var(--ink); font: 500 16px/1.3 var(--display); cursor: inherit; }
+.at-node.root span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.at-node.branch { align-items: center; justify-content: center; padding: 0 8px; background: var(--fog); color: var(--mute); font-size: 13.5px; cursor: inherit; }
+.at-mark { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--mute); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.at-mark.done { stroke: var(--ok); } .at-mark.done .f { fill: var(--ok); } .at-mark.done .c { stroke: var(--fog); stroke-width: 2; }
+.at-mark.doing { stroke: var(--lens); } .at-mark.doing .f { fill: var(--lens); stroke: none; }
+.at-mark.stuck { stroke: var(--bad); }
+.at-zoom { position: absolute; inset-block-end: 12px; inset-inline-end: 12px; display: flex; border: 1px solid var(--hair); border-radius: 10px; background: var(--solid); overflow: hidden; }
+.at-zoom button { min-width: 40px; height: 40px; padding: 0 10px; border: 0; background: none; color: var(--ink); cursor: pointer; }
+.at-zoom button:hover { background: var(--solid-2); }
+.at-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 22px 12px; color: var(--mute); font-size: 13px; }
+.at-key span { display: inline-flex; align-items: center; gap: 6px; }
+.at-key .link { min-height: 36px; }
+.at-guess { width: 18px; height: 12px; border: 1px dashed var(--mute); border-radius: 4px; }
+.at-next { display: flex; align-items: center; gap: 12px; margin: 12px 22px 4px; padding: 12px 16px; border-radius: 14px; background: var(--solid); }
+.at-next > div { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.at-next small, .at-next span { color: var(--mute); font-size: 13px; }
+.at-next b { font-weight: 500; }
+.at-empty { max-width: 56ch; padding: 34px 22px; }
+.at-empty h3 { font: 500 18px/1.4 var(--display); color: var(--ink); margin: 0 0 6px; }
+.at-empty p { color: var(--mute); margin: 0 0 18px; line-height: 1.6; }
+.at-add { display: flex; gap: 10px; padding: 12px 22px 0; max-width: 720px; }
+.at-add input { flex: 1; min-width: 0; }
+.at-doc { max-width: 760px; padding: 18px 22px 60px; }
+.at-doc .at-add { padding-inline: 0; }
+.at-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 14px; }
+.at-status span { color: var(--mute); font-size: 13.5px; }
+.at-near, .at-src, .at-list, .at-drafts, .at-today, .at-picks, .at-rev, .at-cols ul { list-style: none; margin: 0; padding: 0; }
+.at-near li { padding: 4px 0; } .at-near b { color: var(--ink); font-weight: 500; } .at-near span { display: block; color: var(--mute); font-size: 13px; padding-inline-start: 4px; }
+.at-src code { font: 13px/1.7 ui-monospace, monospace; color: var(--ember-2); overflow-wrap: anywhere; }
+.at-fix { margin-top: 24px; border-top: 1px solid var(--hair); padding-top: 6px; }
+.at-fix summary { min-height: 40px; display: flex; align-items: center; color: var(--mute); cursor: pointer; }
+.at-fix summary:hover { color: var(--ink); }
+.at-path { list-style: none; margin: 0; padding: 40px 22px; display: flex; min-width: min-content; }
+.at-path > li { position: relative; flex: 1 0 190px; padding: 26px 22px 0 0; }
+.at-path > li::before { content: ""; position: absolute; top: 7px; inset-inline: 0; height: 2px; background: var(--hair); }
+.at-path > li.done::before { background: var(--ok); }
+.at-path > li.goal::before { display: none; }
+.at-stop { position: absolute; top: 0; inset-inline-start: 0; width: 16px; height: 16px; background: var(--night); }
+.at-stop .at-mark { display: block; }
+.at-path > li.goal .at-stop { border-radius: 4px; background: var(--ink); }
+.team .at-path h3 { font: 500 16px/1.4 var(--display); color: var(--ink); margin: 0 0 8px; }
+.at-path > li:not(.here):not(.goal) h3 { margin-top: 20px; }
+.at-here { display: block; height: 20px; color: var(--ember-2); font-size: 13px; }
+.at-path ul { margin: 0; padding: 0; list-style: none; color: var(--mute); font-size: 14px; line-height: 1.5; }
+.at-path ul li { padding: 3px 0; } .at-path ul li.done { text-decoration: line-through; text-decoration-color: rgba(148, 163, 184, .5); }
+#at-view:has(> .at-path) { overflow-x: auto; }
+.at-state { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, 1fr); gap: 0 48px; max-width: 1180px; padding: 14px 22px 60px; }
+.at-sum { font-size: 16px; line-height: 1.65; max-width: 64ch; }
+.at-weeks { display: flex; align-items: flex-end; gap: 4px; height: 96px; border-bottom: 1px solid var(--hair); }
+.at-weeks i { flex: 1; background: var(--lens); border-radius: 3px 3px 0 0; } .at-weeks i:hover { background: var(--ember-2); }
+.at-wk { display: flex; justify-content: space-between; gap: 10px; color: var(--mute); font-size: 13px; padding-top: 6px; }
+.at-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; margin: 26px 0 0; }
+.at-facts dt, .at-found dt { color: var(--mute); font-size: 13px; } .at-facts dd, .at-found dd { margin: 2px 0 0; overflow-wrap: anywhere; } .at-facts dd.warn { color: var(--amber); }
+.at-list li { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--hair); line-height: 1.5; } .at-list li > span { display: grid; gap: 2px; min-width: 0; } .at-list b { font-weight: 500; } .at-list b + span, .at-list small { color: var(--mute); font-size: 13.5px; overflow-wrap: anywhere; } .at-list .at-mark { margin-top: 3px; }
+#atlas .vt-check { display: flex; align-items: center; gap: 10px; color: var(--ink); min-height: 40px; }
+.at-found { padding: 16px 0 20px; border-bottom: 1px solid var(--hair); }
+.team .at-found h3 { font: 500 17px/1.4 var(--display); color: var(--ink); margin: 0 0 4px; }
+.at-found p { margin: 0 0 12px; line-height: 1.6; } .at-found dl { display: grid; gap: 10px; margin: 0; } .at-found a, .bd-side .hint a { color: var(--ember-2); }
+.at-scout .at-empty { padding-inline: 0; }
+.at-drafts { margin-top: 26px; } .at-drafts li { border-bottom: 1px solid var(--hair); } .at-drafts li > * { display: grid; gap: 2px; width: 100%; padding: 12px 4px; background: none; border: 0; color: var(--ink); text-align: start; font: inherit; } .at-drafts li > button { cursor: pointer; } .at-drafts li > button:hover { background: var(--surface); } .at-drafts b { font-weight: 500; overflow-wrap: anywhere; } .at-drafts span { color: var(--mute); font-size: 13px; }
+.at-md { margin-top: 18px; line-height: 1.7; overflow-wrap: anywhere; } .team .at-md h1, .team .at-md h2, .team .at-md h3 { color: var(--ink); font: 500 17px/1.4 var(--display); margin: 24px 0 8px; } .at-md pre { overflow-x: auto; }
+.at-folders { display: flex; flex-wrap: wrap; gap: 8px; } .at-folders button { min-height: 40px; padding: 0 14px; border: 1px solid var(--hair); border-radius: 10px; background: none; color: var(--ink); cursor: pointer; font: inherit; } .at-folders button:hover { background: var(--solid-2); }
+.at-date { color: var(--mute); margin: 0 0 4px; }
+.at-day .at-h { font-size: 25px; }
+.at-today { margin-top: 14px; } .at-today li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--hair); } .at-today li > span { flex: 1; min-width: 0; display: grid; } .at-today b { font-weight: 400; overflow-wrap: anywhere; } .at-today .big b { font: 500 19px/1.4 var(--display); } .at-today small { color: var(--mute); }
+.at-today li.done b, .at-today li.dropped b { color: var(--mute); text-decoration: line-through; }
+.at-tick { width: 44px; height: 44px; flex: none; display: grid; place-items: center; background: none; border: 0; border-radius: 50%; cursor: pointer; } .at-tick .at-mark { width: 24px; height: 24px; } .at-tick:hover:not(:disabled) { background: var(--solid-2); }
+.at-mins { display: flex; align-items: center; gap: 4px; color: var(--mute); font-size: 14px; margin-top: 14px; } .at-mins button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--mute); cursor: pointer; } .at-mins button[aria-pressed="true"] { background: var(--solid-2); color: var(--ink); }
+.at-picks { display: grid; gap: 8px; margin: 14px 0; } .at-picks button { width: 100%; display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--hair); border-radius: 14px; background: none; color: var(--ink); text-align: start; cursor: pointer; font: inherit; } .at-picks button:hover { background: var(--surface); } .at-picks button[aria-pressed="true"] { border-color: var(--lens); background: var(--solid-2); }
+.at-picks i { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border: 1.5px solid var(--hair); border-radius: 50%; font: 600 13px/1 var(--display); } .at-picks [aria-pressed="true"] i { background: var(--lens); border-color: var(--lens); color: var(--fog); } .at-picks span { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; } .at-picks b { font-weight: 500; } .at-picks small { color: var(--mute); }
+.at-focus { display: flex; align-items: center; gap: 26px; margin: 14px 0 28px; } .at-focus svg { width: 150px; flex: none; transform: rotate(-90deg); fill: none; stroke: var(--hair); stroke-width: 5; } .at-focus .go { stroke: var(--lens); stroke-linecap: round; } .at-focus b { font: 500 40px/1.1 var(--display); font-variant-numeric: tabular-nums; } .at-focus p { margin: 4px 0 12px; }
+.at-off { margin: 22px 0 0; padding: 14px 18px 18px; border-radius: 14px; background: var(--solid); } .at-off p { margin: 0; line-height: 1.6; } .at-off h3 { margin-top: 0; }
+.at-rev li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; padding: 8px 0; } .at-rev b { font-weight: 400; } .at-rev + .btn { margin-top: 10px; }
+.at-week { margin: 0; } .at-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 28px; } .at-cols h4 { font: 500 14px/1.4 var(--body); margin: 16px 0 2px; } .at-cols li { padding: 2px 0; } .at-cols .link { min-height: 32px; } .at-cols b { color: var(--ink); font-weight: 400; } .at-cols small { color: var(--mute); }
+@media (max-width: 899px) {
+  .at-body { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: auto minmax(0, 1fr); }
+  #atlas .crew-rail { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 8px; border: 0; border-bottom: 1px solid var(--hair); }
+  #atlas .crew-rail > * { flex: none; width: auto; margin: 0; } #atlas .crew-rail h3, #atlas .crew-rail small { display: none; }
+  #atlas.bd-side-on .at-main { display: none; }
+  .at-top { flex-wrap: wrap; padding: 12px 16px 6px; } .at-name { flex-basis: 100%; } .at-busy { max-width: 70%; justify-items: start; flex: 1; }
+  .at-tabs { padding: 0 4px; } .at-tabs button { padding: 0 11px; height: 44px; }
+  .at-next { flex-wrap: wrap; margin-inline: 16px; } .at-next > div { flex-basis: 100%; }
+  .at-canvas { min-height: 380px; } .at-key { padding-inline: 16px; } .at-add, .at-doc { padding-inline: 16px; }
+  .at-state { display: block; padding-inline: 16px; }
+  .at-path { display: block; padding: 24px 16px; min-width: 0; } .at-path > li { padding: 0 0 26px 32px; } [dir="rtl"] .at-path > li { padding: 0 32px 26px 0; } .at-path > li::before { top: 8px; bottom: -8px; height: auto; inset-inline: 7px auto; width: 2px; } .at-path > li:not(.here):not(.goal) h3 { margin-top: 0; }
+  .at-focus { flex-direction: column; align-items: flex-start; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
