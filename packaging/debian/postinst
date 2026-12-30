@@ -26,4 +26,9 @@ if [ -n "$me" ] && [ "$me" != root ]; then
   user_systemctl "$me" restart alfredo.service \
     || echo "Alfred starts the next time $me logs in."
 fi
+# The tools he uses that aren't here yet. Not now: this package's own installation holds the lock.
+if [ -d /run/systemd/system ] && ! /opt/alfred/libexec/alfred-tools --check >/dev/null 2>&1; then
+  systemctl reset-failed alfred-tools.service >/dev/null 2>&1 || true
+  systemd-run --quiet --collect --unit=alfred-tools --on-active=5 --setenv=ALFRED_TOOLS_WAIT=300 /opt/alfred/libexec/alfred-tools >/dev/null 2>&1 || true
+fi
 exit 0

@@ -92,6 +92,34 @@ def test_stopping_the_desktops_sharing_sign_ends_it(made):
     asyncio.run(go())
 
 
+def test_a_look_at_the_screen_needs_no_screenshot_program(made, tmp_path, monkeypatch):
+    from alfredo import desktop
+    b, seen = made
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-9")
+    monkeypatch.setattr(desktop, "_platform", lambda: "linux")
+    monkeypatch.setattr(desktop.shutil, "which", lambda *_: None)
+    monkeypatch.setattr(desktop, "PEEK", b.hands.peek)
+    got = asyncio.run(desktop.capture_screen(tmp_path))
+    assert got["mime"] == "image/jpeg" and Path(got["path"]).read_bytes() == b"hi"
+    assert not b.hands.live and not [e for e in seen if e["type"] == "hands"]
+
+
+def test_missing_parts_are_named(made, tmp_path):
+    b, _ = made
+    b.hands.helper = tmp_path / "h.py"
+    b.hands.helper.write_text("print('{\"event\": \"missing\", \"what\": \"No module named PIL\"}', flush=True)")
+    with pytest.raises(H.HandsError, match="No module named PIL.*sudo .*tools"):
+        asyncio.run(b.hands.start("x"))
+    assert not b.hands.live
+
+
+def test_a_new_tool_is_never_a_hard_dependency():
+    """Installed Alfreds update with plain dpkg: a Depends they don't have would leave them half installed."""
+    sh = (Path(__file__).parents[2] / "packaging" / "release.sh").read_text()
+    line = next(x for x in sh.splitlines() if x.startswith("Depends:"))
+    assert line == ("Depends: python3-gi, gir1.2-webkit2-4.1, sudo, systemd, libpango-1.0-0, libpangoft2-1.0-0, fonts-dejavu-core")
+
+
 def test_at_most_so_many_steps(made, monkeypatch):
     b, _ = made
     monkeypatch.setattr(H, "MAX_STEPS", 2)

@@ -50,6 +50,7 @@ cp -a "$ROOT/ui" "$A/ui"
 mkdir -p "$A/linux" "$A/libexec"
 cp "$ROOT/linux/alfred-app" "$ROOT/linux/alfredo-window" "$ROOT/linux/alfred-hands" "$A/linux/"
 cp "$ROOT/packaging/alfred-apply-update" "$A/libexec/"
+install -m755 "$ROOT/linux/tools.sh" "$A/libexec/alfred-tools"
 echo "$VERSION" > "$A/VERSION"
 if [ -n "$BUILD_ONLY" ]; then
   echo "${ALFRED_RELEASE_PUB:?set ALFRED_RELEASE_PUB to build without the key}" > "$A/release.pub"
@@ -82,14 +83,16 @@ visudo -cqf "$P/etc/sudoers.d/alfred-update"
 mkdir -p "$P/etc/alfred"
 printf '# Where this Alfred checks for updates (a computer that publishes them with packaging/release.sh).\nALFREDO_UPDATE_URL=%s\n' "$ALFRED_UPDATE_URL" > "$P/etc/alfred/alfred.env"
 
-# 6. The package.
+# 6. The package. A new Depends breaks updating: installed Alfreds update with plain dpkg, which fetches nothing and
+# would leave the package half installed. New tools go in linux/tools.sh (postinst runs it) and Recommends.
 mkdir -p "$P/DEBIAN"
 cat > "$P/DEBIAN/control" <<EOF
 Package: alfred
 Version: $VERSION
 Architecture: amd64
 Maintainer: Alfred <alfred@example.com>
-Depends: python3-gi, python3-pil, gir1.2-webkit2-4.1, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-pipewire, wl-clipboard, sudo, systemd, libpango-1.0-0, libpangoft2-1.0-0, fonts-dejavu-core
+Depends: python3-gi, gir1.2-webkit2-4.1, sudo, systemd, libpango-1.0-0, libpangoft2-1.0-0, fonts-dejavu-core
+Recommends: python3-pil, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-pipewire, wl-clipboard, libnotify-bin, brightnessctl, gir1.2-ayatanaappindicator3-0.1
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$P" | cut -f1)
@@ -102,7 +105,7 @@ echo /etc/alfred/alfred.env > "$P/DEBIAN/conffiles"
 install -m755 "$ROOT/packaging/debian/postinst" "$ROOT/packaging/debian/prerm" "$P/DEBIAN/"
 chmod -R u+rwX,go+rX,go-w "$P"
 chmod 440 "$P/etc/sudoers.d/alfred-update"
-chmod 755 "$A/libexec/alfred-apply-update"
+chmod 755 "$A/libexec/alfred-apply-update" "$A/libexec/alfred-tools"
 mkdir -p "$OUT"
 dpkg-deb --root-owner-group -Zzstd --build "$P" "$OUT/$NAME" >/dev/null
 if [ -n "$BUILD_ONLY" ]; then echo "Built $OUT/$NAME"; exit 0; fi

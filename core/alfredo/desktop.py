@@ -33,6 +33,7 @@ from urllib.parse import urljoin, urlparse
 from .release import _tls
 
 MAX_CAPTURES = 20
+PEEK: Any = None  # hands.Hands.peek, set by the server: a picture of the screen on Wayland
 MAX_CLIPBOARD = 32000
 MAX_IMAGE_BYTES = 1_500_000  # keep inline tool image payloads snappy for vision models
 MAX_BROWSER_TEXT = 16000
@@ -384,7 +385,15 @@ async def capture_screen(home: Path, target: str = "screen", display: int = 1) -
         mime = "image/jpeg"
     elif plat == "linux":
         dest = folder / f"screen-{stamp}-{rid}.png"
-        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("grim"):
+        if os.environ.get("WAYLAND_DISPLAY") and PEEK:  # the desktop's own way, nothing to install (hands.py)
+            code, err = 0, b""
+            try:
+                got = await PEEK()
+                dest = dest.with_suffix(".jpg")
+                dest.write_bytes(base64.b64decode(got["image"]))
+            except Exception as e:
+                raise RuntimeError(str(e) or "The desktop didn't share the screen.")
+        elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("grim"):
             code, _, err = await _exec("grim", str(dest), timeout=15.0)
         elif shutil.which("gnome-screenshot"):
             flags = ["-w", "-f", str(dest)] if target == "window" else ["-f", str(dest)]
@@ -398,7 +407,7 @@ async def capture_screen(home: Path, target: str = "screen", display: int = 1) -
             raise RuntimeError("No screenshot tool found (install grim, gnome-screenshot, scrot, or imagemagick).")
         if code != 0 or not dest.is_file():
             raise RuntimeError(err.decode("utf-8", "replace").strip() or "Screenshot failed.")
-        mime = "image/png"
+        mime = "image/jpeg" if dest.suffix == ".jpg" else "image/png"
     else:
         dest = folder / f"screen-{stamp}-{rid}.png"
         ps = (

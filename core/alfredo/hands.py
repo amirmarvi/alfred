@@ -32,6 +32,14 @@ class HandsError(Exception):
     pass
 
 
+TOOLS = "/opt/alfred/libexec/alfred-tools" if str(HELPER).startswith("/opt/alfred") else str(HELPER.with_name("tools.sh"))
+MISSING = "A part for seeing the screen isn't on this computer yet ({what}). Alfred fetches these himself after installing; to do it now, run: sudo " + TOOLS
+
+
+async def _silent(_ev: dict) -> None:
+    pass
+
+
 def describe(actions: Any) -> str:
     """The step in a few words, for the activity list and approvals."""
     out = []
@@ -135,6 +143,11 @@ class Hands:
                 self._taken = True
                 if self.state == "on":
                     await self._set("paused")
+            elif d.get("event") == "token":
+                if d.get("token"):  # each token may work only once; every answer brings the next one
+                    self._keep(d["token"])
+            elif d.get("event") == "missing":
+                self.ended = MISSING.format(what=str(d.get("what"))[:200])
             elif d.get("event") == "closed":
                 self.ended = self.ended or "The person stopped the screen sharing."
                 break
@@ -181,7 +194,7 @@ class Hands:
             json.dump({"token": token}, f)
         tmp.replace(self.file)
 
-    async def start(self, goal: str) -> dict:
+    async def start(self, goal: str, view: bool = False) -> dict:
         if why := self.missing():
             raise HandsError(why)
         async with self._lock:
@@ -196,15 +209,25 @@ class Hands:
             self._reader = asyncio.create_task(self._read(self.proc))
             await self._set("starting")
             try:
-                got = await self._ask("start", timeout=200, token=self._token())
+                got = await self._ask("start", timeout=200, token=self._token(), view=view)
             except HandsError:
                 await self._end()
                 raise
-            if got.get("token"):  # each token works once; the answer brings the next one
-                self._keep(got["token"])
             self.screens, self._taken = int(got.get("screens") or 1), False
             await self._set("on")
             return got
+
+    async def peek(self) -> dict:
+        """One picture of the screen, the mouse and keyboard untouched ("look at my screen")."""
+        if why := self.missing():
+            raise HandsError(why)
+        if self.live:
+            return await self._ask("look")
+        one = Hands(self.file.parent, _silent, self.helper, self.python)
+        try:
+            return await one.start("", view=True)
+        finally:
+            await one.stop()
 
     async def act(self, actions: list, screen: int = 1) -> tuple[dict | None, str]:
         """One step: (the picture afterwards or None when it's over, what to tell the brain)."""

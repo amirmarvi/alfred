@@ -5,7 +5,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$HOME/Applications/Alfred.app"
 
-command -v uv >/dev/null || { echo "Alfred needs uv: brew install uv"; exit 1; }
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# What he needs and this Mac doesn't have yet. uv brings its own Python; the Command Line Tools build Alfred.app.
+command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+command -v uv >/dev/null || { echo "Couldn't install uv. Is this Mac online?"; exit 1; }
+if ! xcode-select -p >/dev/null 2>&1; then
+  echo "Apple's Command Line Tools are missing: press Install in the window that opens. This goes on by itself afterwards."
+  xcode-select --install >/dev/null 2>&1 || true
+  for _ in $(seq 360); do xcode-select -p >/dev/null 2>&1 && break; sleep 5; done
+fi
 cd "$ROOT/core"
 [ -x .venv/bin/python ] || uv venv -q --python 3.12 .venv
 EXTRAS="docs"
@@ -17,7 +25,7 @@ if [[ "$EXTRAS" == *tinyasr* ]]; then
   .venv/bin/python -m alfredo.voice download >/dev/null 2>&1 || true
 fi
 # PDFs (make_document) need Pango: brew install pango. Without it Alfred still runs; it says PDFs aren't available.
-command -v brew >/dev/null && { brew list pango >/dev/null 2>&1 || brew install pango >/dev/null 2>&1 || true; }
+command -v brew >/dev/null && for f in pango brightness; do brew list "$f" >/dev/null 2>&1 || brew install -q "$f" >/dev/null 2>&1 || true; done
 
 # OpenVPN Connect: connect the latest profile (live) whenever it starts, and never give up retrying.
 OVPN="/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"

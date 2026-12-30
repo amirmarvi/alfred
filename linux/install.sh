@@ -2,6 +2,9 @@
 # Installs Alfred for this user: the core as a service that starts at login, and the app in the launcher.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# everything he uses that this computer doesn't have yet (asks for your password if something is missing)
+"$ROOT/linux/tools.sh" || echo "Alfred still runs; the parts that need these say so. Try again later: $ROOT/linux/tools.sh"
+command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; export PATH="$HOME/.local/bin:$PATH"; }
 cd "$ROOT/core"
 [ -x .venv/bin/python ] || uv venv -q .venv
 uv pip install -q --python .venv/bin/python -e .
@@ -30,6 +33,4 @@ if command -v gsettings >/dev/null; then
 fi
 systemctl --user daemon-reload
 systemctl --user enable --now alfredo.service
-/usr/bin/python3 -c 'import gi; gi.require_version("WebKit2", "4.1")' 2>/dev/null \
-  || echo "For the native window install: sudo apt install python3-gi python3-pil gir1.2-webkit2-4.1 gstreamer1.0-pipewire wl-clipboard (until then Alfred opens in Chrome)"
 echo "Alfred is running on port 47900. Open it from your app launcher, or run: $ROOT/linux/alfredo-window"

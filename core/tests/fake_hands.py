@@ -12,7 +12,8 @@ for line in sys.stdin:
     r = json.loads(line)
     n, cmd = r["id"], r["cmd"]
     if cmd == "start":
-        put({"id": n, "ok": True, "token": f"after-{r['token'] or 'none'}", "screens": 2, **PIC})
+        put({"event": "token", "token": f"after-{r['token'] or 'none'}"})
+        put({"id": n, "ok": True, "screens": 2, "view": r.get("view"), **PIC})
     elif cmd == "act":
         acts = r["actions"]
         i = next((i for i, a in enumerate(acts) if a.get("text") == "person"), None)

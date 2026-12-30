@@ -147,6 +147,7 @@ mcp_hub = McpHub(HOME)  # external MCP servers (~/.config/alfredo/mcp.json), exp
 butler.mcp = mcp_hub
 hands = Hands(HOME, broadcast)  # the mouse and keyboard, for the main conversation only (hands.py)
 butler.hands = hands
+desktop.PEEK = hands.peek
 releases = Releases(HOME)  # what this computer hands out to installed Alfreds (release.py)
 updater = Updater(broadcast, key_file=HOME / "update.json")  # an installed Alfred's own updates; off when running from source
 claude_login = Login(butler.accounts)
