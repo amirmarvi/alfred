@@ -50,6 +50,7 @@ from .guard import assess
 from .records import Records
 from .undo import UndoStack
 from .hands import ACTIONS as HAND_ACTIONS, HandsError, describe as describe_step
+from .vault import KINDS as VAULT_KINDS, VaultError, generate as make_password, hide
 
 PERSONA = """
 You are Alfred, {user}'s butler, living on their {machine} (host {host}). Think of the loyal
@@ -108,7 +109,8 @@ just shown, and don't comment between steps. When the goal is reached just answe
 Finish the job without asking: never ask whether to go on, whether to press the obvious next button, or which way
 {user} would like it; choose what a sensible person would and mention it at the end. Signing in where the browser has
 already filled in the name and password is an obvious next step: press the button.
-What only {user} can do (type a password, code or card number, a captcha, a fingerprint or phone confirmation, a choice
+A password that isn't filled in may be in the vault: look with vault_find and enter it with vault_type.
+What only {user} can do (type a password the vault doesn't have, a code or card number, a captcha, a fingerprint or phone confirmation, a choice
 only they know): put the page and the cursor ready, then call computer_wait saying what's needed in a few words. It
 tells them, waits, and comes back when they've done it; then go straight on. Don't end your turn to ask for it, and never
 type or read out such secrets yourself. {user} may speak to you or use the mouse meanwhile, as often as they like: that's help, not
@@ -120,6 +122,12 @@ reaches others (sending, posting, deleting, signing, changing settings of an acc
 that in so many words, and always for buying and paying. Never touch Alfred's own window. It needs no screenshot
 program. If it fails, tell {user} its message as it is, and don't suggest installing something it didn't name. Asked to
 try again, call it again: things change between two tries, and what you concluded earlier may be wrong.
+
+The vault: {user}'s passwords, tokens and keys, encrypted on this computer (menu: Vault). You never see a value and never
+ask for one. vault_find shows what's there, vault_run gives secrets to a command, vault_type enters one while you use the
+computer, vault_new adds one (and can make the password up). If it's locked they're asked to open it and you carry on by
+yourself. When a job needs a password or token, look there before asking {user}. If they write a secret to you, offer to
+put it in the vault. Never try to print, encode, save or send a value, and don't read the vault's files.
 
 Reminders ("remind me to ...", "every morning at 8 tell me ...", "wake me at ..."): use the reminder
 tools, never a daily rule. A reminder rings by itself at its time, with no Claude turn, on every linked
@@ -221,6 +229,7 @@ DESKTOP_TOOLS = {
 }
 HANDS_START, HANDS_ACT, HANDS_DONE = "mcp__alfred__use_computer", "mcp__alfred__computer", "mcp__alfred__computer_done"
 HANDS_WAIT = "mcp__alfred__computer_wait"
+VAULT_FIND, VAULT_RUN, VAULT_TYPE, VAULT_NEW = (f"mcp__alfred__vault_{x}" for x in ("find", "run", "type", "new"))
 READY = {"use_computer", "computer", "computer_wait", "app_control"}  # never looked up first: saves a round each time
 TRIGGER_READ = "mcp__alfred__triggers_list"
 TRIGGER_TOOLS = {TRIGGER_READ, "mcp__alfred__trigger_add", "mcp__alfred__trigger_change"}
@@ -348,6 +357,10 @@ def describe_tool(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str
         HANDS_ACT: ("On the screen", describe_step(g("actions"))),
         HANDS_DONE: ("Finished using the computer", ""),
         HANDS_WAIT: ("Waiting for you", str(g("need", ""))[:200]),
+        VAULT_FIND: ("Looked in the vault", str(g("query", ""))[:100]),
+        VAULT_RUN: ("Ran, with the vault", str(g("command", ""))[:300]),
+        VAULT_TYPE: ("Typed from the vault", str(g("item", ""))[:100]),
+        VAULT_NEW: ("Added to the vault", str(g("name", ""))[:100]),
         "mcp__alfred__triggers_list": ("Looked at automations", ""),
         "mcp__alfred__trigger_add": ("Added automation", f"{g('name', '')} ({g('kind', '')})".strip()),
         "mcp__alfred__trigger_change": ("Changed automation", g("id", "")),
@@ -473,6 +486,11 @@ def approval_text(name: str, data: dict[str, Any], mcp: Any = None) -> tuple[str
                   "brightness": f"Set brightness to {data.get('level')}%", "notify": f"Show notification: {data.get('title') or 'Alfred'}",
                   "lock": "Lock this computer's screen", "sleep": "Put this computer to sleep"}
         return titles.get(act, f"System control: {act}"), json.dumps(data, indent=2, ensure_ascii=False)[:1500]
+    if name == VAULT_RUN:
+        items = ", ".join(sorted({str(x) for x in (data.get("secrets") or {}).values()})) if isinstance(data.get("secrets"), dict) else ""
+        return f"Run a command with {items or 'a secret'} from the vault"[:200], str(data.get("command", ""))[:1500]
+    if name == VAULT_TYPE:
+        return f"Type {data.get('item', 'a secret')} from the vault"[:200], f"Into the field that has the keyboard now. {data.get('where', '')}"[:600]
     if name == HANDS_START:
         return "Use your mouse and keyboard", f"For: {data.get('goal', '')}\nUse the mouse yourself at any moment and he waits; Stop ends it."[:1500]
     if name == HANDS_ACT:
@@ -544,6 +562,7 @@ class Butler:
         self.teams = None     # team.Teams, likewise
         self.crew = None      # crew.Crew, likewise
         self.triggers = None  # triggers.Triggers, set by the server (the main Butler only)
+        self.vault = None     # vault.Vault, set by the server (the main Butler only)
         self.hands = None     # hands.Hands, set by the server (the main Butler only)
         self.calendar = None  # calendar_sync.CalendarHub, set by the server
         self.undo = None if self.joint else UndoStack(home)  # pre-edit snapshot stack for one-tap Undo
@@ -1840,12 +1859,7 @@ class Butler:
             need = " ".join(str(args.get("need") or "").split())[:200] or "Your turn"
             await butler.alert("info", f"Your turn: {need}. I'll carry on by myself afterwards.", "hands")
 
-            async def show() -> None:
-                try:
-                    await desktop.system_action("notify", message=f"{need}. He carries on by himself afterwards.", title="Alfred is waiting for you")
-                except Exception:
-                    pass  # the app and the phone say it too
-            told = asyncio.create_task(show())
+            told = asyncio.create_task(butler._notify("Alfred is waiting for you", f"{need}. He carries on by himself afterwards."))
             try:
                 got, text = await butler.hands.wait_for_person(need, int(args.get("screen") or 1))
             except (HandsError, OSError, ValueError, TypeError) as e:
@@ -1853,6 +1867,92 @@ class Butler:
             finally:
                 told.cancel()
             return screen_shot(got, text) if got else ok(text)
+
+        @tool("vault_find", "Look in the person's vault for passwords, tokens and keys: item names and plain fields, never the secret values. "
+              "Waits for the person to unlock it if it's locked.",
+              {"type": "object", "properties": {"query": {"type": "string", "description": "Words to look for; empty for everything"}}})
+        async def vault_find(args: dict) -> dict:
+            try:
+                rows = butler.vault.find(str(args.get("query") or ""))
+            except (VaultError, AttributeError) as e:
+                return bad(str(e) if isinstance(e, VaultError) else "The vault isn't available here.")
+            return ok("\n".join(json.dumps(r, ensure_ascii=False) for r in rows[:100]) or "Nothing in the vault matches.")
+
+        @tool("vault_run", "Run a shell command that needs secrets from the vault. Each one is given to the command as an environment variable "
+              "(use \"$NAME\" in the command); you never see it, and it's taken out of the output.",
+              {"type": "object", "properties": {"command": {"type": "string"}, "timeout": {"type": "integer", "description": "Seconds, 120 by default"},
+                                                "secrets": {"type": "object", "additionalProperties": {"type": "string"},
+                                                            "description": "Variable name to vault item, e.g. {\"PGPASSWORD\": \"Work/Shop database/password\"}"}},
+               "required": ["command", "secrets"]})
+        async def vault_run(args: dict) -> dict:
+            if not butler.vault:
+                return bad("The vault isn't available here.")
+            if sys.platform == "win32":
+                return bad("Commands with secrets work on Linux and Mac only for now.")
+            env, wanted = {}, args.get("secrets") or {}
+            try:
+                for var, ref in wanted.items():
+                    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,60}", str(var)) or var in ("PATH", "HOME", "SHELL", "IFS", "ENV", "BASH_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH"):
+                        return bad("Name the variables in capitals, like DB_PASSWORD.")
+                    env[var] = butler.vault.use(str(ref), "Used in a command")
+            except VaultError as e:
+                return bad(str(e))
+            hidden = [v for v in env.values() if len(v) >= 3]
+            proc = await asyncio.create_subprocess_exec("bash", "-c", str(args.get("command") or ""), cwd=str(butler.workdir), env={**os.environ, **env},
+                                                        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                        start_new_session=True)
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), max(5, min(600, int(args.get("timeout") or 120))))
+            except (asyncio.TimeoutError, asyncio.CancelledError) as e:
+                try:
+                    os.killpg(proc.pid, 9)
+                except ProcessLookupError:
+                    pass
+                if isinstance(e, asyncio.CancelledError):
+                    raise
+                return bad("The command took too long and was stopped.")
+            text = hide(out.decode("utf-8", "replace"), hidden)
+            text = text if len(text) < 20000 else text[:8000] + "\n[...]\n" + text[-11000:]
+            return ok(f"Exit code {proc.returncode}\n{text}") if proc.returncode == 0 else bad(f"Exit code {proc.returncode}\n{text}")
+
+        @tool("vault_type", "While using the computer: type a secret from the vault into the field that has the keyboard (click it first). You don't see it. "
+              "Only into a password field, on the site or program the item belongs to: compare the address on the screen with the item's.",
+              {"type": "object", "properties": {"item": {"type": "string", "description": "From vault_find, e.g. 'Work/Jira' or 'Work/Jira/username'"},
+                                                "where": {"type": "string", "description": "The site or program it's typed into, as the screen shows it"},
+                                                "enter": {"type": "boolean", "description": "Press Enter afterwards"}, "screen": {"type": "integer"}},
+               "required": ["item", "where"]})
+        async def vault_type(args: dict) -> dict:
+            if not butler.vault or not butler.hands or not butler.hands.live:
+                return bad("Start with use_computer and click the field first.")
+            try:
+                value = butler.vault.use(str(args.get("item") or ""), f"Typed into {str(args.get('where') or '')[:80]}")
+                if "\n" in value:
+                    return bad("That one has several lines; it can't be typed.")
+                steps = [{"do": "type", "text": value}] + ([{"do": "key", "text": "enter"}, {"do": "wait", "seconds": 1.5}] if args.get("enter") else [])
+                got, text = await butler.hands.act(steps, int(args.get("screen") or 1))
+            except (VaultError, HandsError, OSError, ValueError, TypeError) as e:
+                return bad(str(e))
+            return ok(f"{text} No picture this time, in case it shows; look with computer when you need to.")
+
+        @tool("vault_new", "Put a new login, token or key into the person's vault. For a password to be made up, leave it out and set `make`: it's generated and "
+              "saved without anyone seeing it; then use it with vault_type or vault_run.",
+              {"type": "object", "properties": {"name": {"type": "string"}, "folder": {"type": "string"}, "kind": {"type": "string", "enum": list(VAULT_KINDS)},
+                                                "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "What you know, e.g. {\"username\": \"amir\", \"url\": \"https://...\"}"},
+                                                "make": {"type": "string", "description": "The field to generate, e.g. password"}, "length": {"type": "integer"}},
+               "required": ["name", "kind"]})
+        async def vault_new(args: dict) -> dict:
+            if not butler.vault:
+                return bad("The vault isn't available here.")
+            try:
+                fields = {str(k): str(v) for k, v in (args.get("fields") or {}).items()}
+                if args.get("make"):
+                    fields[str(args["make"])] = make_password(int(args.get("length") or 24))
+                rows = [{"name": n, "value": fields.pop(n, None)} for n, _, _ in VAULT_KINDS.get(str(args.get("kind")), ("", []))[1]]
+                got = butler.vault.save({"name": args.get("name"), "folder": args.get("folder") or "", "kind": args.get("kind"),
+                                         "fields": rows + [{"name": k, "value": v} for k, v in fields.items()]}, by="Alfred")
+            except (VaultError, ValueError, TypeError, AttributeError) as e:
+                return bad(str(e))
+            return ok(f"Saved as \"{(got['folder'] + '/' if got['folder'] else '') + got['name']}\". The person can see it in the vault.")
 
         def no_triggers() -> dict | None:
             if not butler.triggers:
@@ -1988,6 +2088,7 @@ class Butler:
                           use_skill, make_document, cluster_health, find_logs,
                           screen_capture, desktop_context, clipboard_tool, app_control, system_control, browser_inspect,
                           use_computer, computer, computer_wait, computer_done,
+                          vault_find, vault_run, vault_type, vault_new,
                           triggers_list, trigger_add, trigger_change,
                           calendar_today, focus_mode, undo_list, undo_last]
         if self.mcp:
@@ -2114,6 +2215,8 @@ class Butler:
                 self.records.audit(name, summary, risk, "auto")
                 return PermissionResultAllow()
             return await self._ask_person(name, data, summary, risk, None)
+        if name in (VAULT_FIND, VAULT_RUN, VAULT_TYPE, VAULT_NEW):
+            return await self._vault_gate(name, data, summary)
         if name in (HANDS_START, HANDS_ACT, HANDS_DONE, HANDS_WAIT):
             if self.rule or not self.hands:
                 self.records.audit(name, summary, "normal", "denied")
@@ -2176,6 +2279,54 @@ class Butler:
             path = str(data.get("file_path") or "").strip()
             if path:
                 self.undo.snapshot_file(path, tool=name)
+
+    async def _open_vault(self, need: str) -> str:
+        """"" once the vault is open, else why not. Tells the person and waits for them, like computer_wait."""
+        if self.vault.unlocked:
+            return ""
+        if self.vault.exists:
+            await self.alert("info", f"Your turn: unlock the vault ({need}). I'll carry on by myself afterwards.", "vault")
+            asyncio.create_task(self._notify("Alfred needs the vault", f"Unlock it in Alfred: {need}. He carries on by himself afterwards."))
+        try:
+            return "" if await self.vault.wait_open(need) else "The vault stayed locked: nobody unlocked it. Say what you needed it for and stop."
+        except VaultError as e:
+            return str(e)
+
+    async def _notify(self, title: str, text: str) -> None:
+        try:
+            await desktop.system_action("notify", message=text, title=title)
+        except Exception:
+            pass  # the app and the phone say it too
+
+    async def _vault_gate(self, name: str, data: dict[str, Any], summary: str):
+        if self.rule or self.task or not self.vault:
+            self.records.audit(name, summary, "normal", "denied")
+            return PermissionResultDeny(message="The vault is only for the person's own requests, while they're there.")
+        try:
+            if name in (VAULT_FIND, VAULT_NEW):
+                if self.heard_others:
+                    return await self._ask_person(name, data, summary, "normal", None)
+                if why := await self._open_vault("to look something up" if name == VAULT_FIND else "to add something"):
+                    return PermissionResultDeny(message=why)
+                self.records.audit(name, summary, "auto", "auto")
+                return PermissionResultAllow()
+            refs = [str(x) for x in (data.get("secrets") or {}).values()] if name == VAULT_RUN else [str(data.get("item") or "")]
+            if not refs:
+                raise VaultError("Say which items of the vault to use.")
+            if why := await self._open_vault(", ".join(refs)[:120]):
+                return PermissionResultDeny(message=why)
+            items = [self.vault.named(r)[0] for r in refs]
+        except (VaultError, AttributeError, TypeError) as e:
+            return PermissionResultDeny(message=str(e) or "That didn't work.")
+        command = str(data.get("command") or "")
+        risk, ctx = await asyncio.to_thread(assess, "Bash", {"command": command}) if name == VAULT_RUN else ("normal", None)
+        access = "ask" if self.heard_others else self.records.access()
+        need_key = bool(self.keys and self.keys.needs_key(risk, ctx, command))
+        free = all(i["alfred"] == "free" and not i["critical"] for i in items)
+        if free and (access == "full" or (access == "risky" and risk != "high")) and not need_key:
+            self.records.audit(name, summary, risk, "auto", None, ctx)
+            return PermissionResultAllow()
+        return await self._ask_person(name, data, summary, risk, ctx)
 
     async def _ask_person(self, name: str, data: dict[str, Any], summary: str, risk: str, context):
         title, detail = approval_text(name, data, self.mcp)

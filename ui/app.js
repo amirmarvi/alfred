@@ -1,6 +1,7 @@
 import { Drop } from "./drop.js";
 import { makePanels } from "./panels.js";
 import { makeTeam } from "./team.js";
+import { makeVault } from "./vault.js";
 import { makeCrew } from "./crew.js";
 import { makeComputers } from "./computers.js";
 import { startSky } from "./sky.js";
@@ -413,6 +414,7 @@ function handle(ev, replay = false) {
     case "team_gone": team.onGone(ev.team); teamCards.get(ev.team)?.remove(); teamCards.delete(ev.team); canvas?.refresh(); break;
     case "crew": if (!replay) { crew.changed(); canvas?.refresh(); if (!crew.showing(ev)) { toast(`${ev.title}: ${ev.text}`); haptic(20); } if (ev.ring) { chime(); haptic(400); if (cfg.speak && (deskOn || document.visibilityState === "visible")) say(`${ev.title}. ${ev.text}`); } } break;
     case "crew_changed": crew.changed(); canvas?.refresh(); break;
+    case "vault": vault.on(ev); break;
     case "mcp_changed": panels.onMcp(); break;
     case "triggers_changed": panels.onTriggers(); break;
     case "focus_changed": panels.onFocus(); canvas?.refresh(); break;
@@ -577,6 +579,7 @@ const langLabel = () => (cfg.lang.startsWith("fa") ? "فا" : "EN");
 $("lang").textContent = langLabel();
 $("lang").onclick = () => { cfg.lang = cfg.lang.startsWith("fa") ? "en-US" : "fa-IR"; $("lang").textContent = langLabel(); saveConfig(); applyLang(); setAccess(access); haptic(8); };
 const FA = {
+  "Vault": "گاوصندوق",
   "Tap the drop and say what you need.": "روی قطره بزن و بگو چه می‌خواهی.",
   "Tap the drop to talk.": "برای صحبت روی قطره بزن.",
   "Listening…": "گوش می‌دهم…",
@@ -1126,6 +1129,7 @@ const crew = makeCrew({ api, getFile: taskFile, toast, copy: copyText, openTeam:
 } });
 const panels = makePanels({ api, say: (t) => sayText(t), isDesktop: !native && !phoneWeb, onRituals: renderRituals, computers: native ? () => cfg.computers || [] : null, md, getFile: taskFile,
   openTeam: (tid) => { panels.close(); team.show(tid); }, openCrew: (page, id) => { panels.close(); crew.open(page, id); } });
+const vault = makeVault({ api, toast });
 const canvas = makeCanvas({
   api,
   onOpenCrew: (page, id) => crew.open(page, id),
@@ -1148,6 +1152,7 @@ const cmdk = makeCmdK(() => [
   { group: "Alfred", label: "Integrations (MCP Hub)", run: () => panels.integrations() },
   { group: "Alfred", label: "Reminders", run: () => panels.reminders() },
   { group: "Alfred", label: "Projects", run: () => panels.projects() },
+  { group: "Alfred", label: "Vault (passwords, tokens, keys)", run: () => vault.open() },
   { group: "Alfred", label: "Skills & Runbooks", run: () => panels.skills() },
   { group: "Alfred", label: "What Alfred knows (Memory)", run: () => panels.memory() },
   { group: "Alfred", label: "Linked computers & Agents", run: () => panels.agents() },
@@ -1202,6 +1207,7 @@ menu.onclick = async (e) => {
   if (a === "projects") panels.projects();
   if (a === "activity") panels.activity();
   if (a === "memory") panels.memory();
+  if (a === "vault") vault.open();
   if (a === "skills") panels.skills();
   if (a === "integrations") panels.integrations();
   if (a === "automations") panels.automations();

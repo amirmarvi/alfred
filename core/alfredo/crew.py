@@ -327,6 +327,7 @@ class Crew:
         self.hub = {"state": "off", "error": ""}
         self.jobs = None       # crewjobs.Jobs, set by the server
         self.kit = None        # crewkit.Kit, likewise
+        self.vault = None      # vault.Vault: a secret a teammate sends goes straight into it, sealed
         self._call = None      # reaches our own other computers, once own_loop runs
         self.split = ""        # another own computer that has a crew of its own
         self.version = secrets.token_hex(4) + ":0"  # moves with every change; own computers compare it
@@ -430,7 +431,7 @@ class Crew:
             t = self.thread(p["pid"])
             last = t[-1] if t else None
             people.append({"pid": p["pid"], "name": p["name"], "state": p["state"], "auto": p.get("auto", False),
-                           "jobs": p.get("jobs", False), "can": p.get("can", []),
+                           "jobs": p.get("jobs", False), "can": p.get("can", []), "vault": bool(p.get("vault")),
                            "online": p["state"] == "friend" and now - p.get("heard", 0) < ONLINE, "heard": p.get("heard"),
                            "presence": self._active_presence(p.get("presence"), now),
                            "route": p.get("route", ""), "code": safety_code(me, p["pid"]),
@@ -532,7 +533,7 @@ class Crew:
     # ---------------------------------------------------------------- meeting someone
     def _card(self) -> dict:
         urls = [u for u in self.addresses() if private_url(u)]
-        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job", "kit", "rooms"],
+        return {"name": self.name, "pc": self.rem.me["id"], "urls": urls[:6], "can": ["job", "kit", "rooms"], "vault": self.vault.public_key if self.vault else "",
                 "presence": self.my_presence()}
 
     async def rename(self, name: str) -> None:
@@ -603,7 +604,11 @@ class Crew:
     def _take_card(self, p: dict, card: dict) -> bool:
         if not isinstance(card, dict):
             return False
-        before = (p.get("name"), json.dumps(p.get("urls")), p.get("can"), json.dumps(p.get("presence")))
+        before = (p.get("name"), json.dumps(p.get("urls")), p.get("can"), json.dumps(p.get("presence")), p.get("vault", ""))
+        try:
+            p["vault"] = card["vault"] if len(unb64(card.get("vault") or "")) == 32 else ""
+        except (ValueError, TypeError):
+            p["vault"] = ""
         p["can"] = [c for c in ("job", "kit", "rooms") if isinstance(card.get("can"), list) and c in card["can"]]
         p["name"] = line(card.get("name"), 60) or p.get("name") or "Teammate"
         if "presence" in card:
@@ -615,7 +620,7 @@ class Crew:
             p["urls"][pc] = urls  # newest last
             for old in list(p["urls"])[:-6]:
                 del p["urls"][old]
-        return before != (p["name"], json.dumps(p.get("urls")), p["can"], json.dumps(p.get("presence")))
+        return before != (p["name"], json.dumps(p.get("urls")), p["can"], json.dumps(p.get("presence")), p["vault"])
 
     async def accept(self, pid: str) -> None:
         p = self.people[pid]
@@ -1133,7 +1138,7 @@ class Crew:
                     moved = self._take_card(p, pay.get("card"))
                     handler = {"welcome": None, "ping": None, "bye": self._on_bye, "msg": self._on_msg, "got": self._on_got,
                                "item": self._on_item, "act": self._on_act, "add": self._on_add, "list": self._on_list, "job": self._on_job,
-                               "room": self._on_room, "rmsg": self._on_rmsg, "skill": self._on_skill,
+                               "room": self._on_room, "rmsg": self._on_rmsg, "skill": self._on_skill, "secret": self._on_secret,
                                **({k: self._on_job for k in KIT_KINDS} if self.kit else {})}.get(kind)
                     if handler:
                         await handler(p, ev)
@@ -1318,6 +1323,22 @@ class Crew:
                     self._post(other, {"t": "rmsg", "room": rid, "m": m})
         if sender != self.id.pid:
             await self._tell(f"{rm['name']} · {m['name']}", m["text"], "room", room=rid)
+
+    async def send_secret(self, iid: str, pid: str) -> None:
+        """An item of the vault for a teammate, sealed for their vault before it even waits in our queue."""
+        p = self.people.get(clean_pid(pid)) or {}
+        if p.get("state") != "friend":
+            raise ValueError("They aren't in your crew.")
+        if not p.get("vault"):
+            raise ValueError(f"{p['name']} has no vault yet, or an older Alfred. Once they have made one, try again.")
+        self._post(p["pid"], {"t": "secret", "blob": self.vault.pack(iid, p["vault"], self._me().pid, p["pid"])})
+        await self._changed()
+
+    async def _on_secret(self, p: dict, ev: dict) -> None:
+        if not self.vault or p["state"] != "friend":
+            raise ValueError("no vault here")
+        self.vault.receive(str(ev["blob"]), p["pid"], p["name"], self.id.pid)
+        await self._tell("Vault", f"{p['name']} sent you a secret. Open the vault to keep it.", "secret", pid=p["pid"])
 
     async def _on_skill(self, p: dict, ev: dict) -> None:
         d = ev["skill"]

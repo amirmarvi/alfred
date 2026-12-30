@@ -48,6 +48,7 @@ from .schedule import Scheduler
 from .team import Teams
 from .triggers import Triggers
 from .undo import UndoStack
+from .vault import Locked, Vault, VaultError, generate
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
 from .machine import Machine
@@ -145,6 +146,8 @@ calendar_hub = CalendarHub(HOME)
 butler.calendar = calendar_hub
 mcp_hub = McpHub(HOME)  # external MCP servers (~/.config/alfredo/mcp.json), exposed across every brain
 butler.mcp = mcp_hub
+vault = Vault(HOME, broadcast, records.audit)  # passwords and keys (vault.py); the main conversation may use them, never read them
+butler.vault = vault
 hands = Hands(HOME, broadcast)  # the mouse and keyboard, for the main conversation only (hands.py)
 butler.hands = hands
 desktop.PEEK = hands.peek
@@ -410,6 +413,7 @@ def _crew_presence_status() -> dict:
 
 crew.status_fn = _crew_presence_status
 butler.crew = crew
+crew.vault = vault
 def _make_crew_butler(task: dict, state_file: Path, emit) -> Butler:
     w = task.get("worker")
     pinned = Pinned(HOME, w["account"], w["model"], w.get("effort") or "") if isinstance(w, dict) and w.get("account") and w.get("model") else None
@@ -1246,6 +1250,77 @@ async def take_desktop_screenshot(request: Request):
         raise HTTPException(400, str(e))
     records.audit("screen_capture", got["path"], "auto", "auto")
     return {k: got[k] for k in ("path", "name", "size", "app", "title")}
+
+
+# ---- the vault (vault.py) ----
+def _vault_device(request: Request) -> None:
+    """The master password and values travel only inside this computer, or over HTTPS."""
+    dev = _device(request)
+    if dev.get("kind") != "desktop" and request.url.scheme != "https":
+        raise HTTPException(403, "Open the vault on the computer: this connection isn't encrypted.")
+
+
+@app.get("/api/vault")
+async def get_vault(request: Request):
+    _vault_device(request)
+    v = vault.public()
+    try:
+        vault.check(request.headers.get("x-vault"))
+    except Locked:  # open for Alfred, perhaps, but this window wasn't given the master password
+        return {"exists": v["exists"], "unlocked": v["unlocked"], "session": False, "need": v["need"]}
+    return v | {"session": True, "people": [{"pid": p["pid"], "name": p["name"], "vault": bool(p.get("vault"))}
+                                            for p in crew.people.values() if p["state"] == "friend"]}
+
+
+@app.post("/api/vault/{what}")
+async def do_vault(what: str, body: dict, request: Request):
+    _vault_device(request)
+    text = lambda k: str(body.get(k) or "")  # noqa: E731
+    try:
+        if what in ("create", "unlock", "master"):
+            if hands.acting:  # his keys and the person's would mix
+                raise HTTPException(409, "Alfred is typing just now. Try again in a moment.")
+            if what == "create":
+                got = vault.create(text("password"))
+                crew.ping()  # teammates learn they can send secrets here
+            elif what == "unlock":
+                got = {"session": vault.unlock(text("password"), bool(body.get("recovery")))}
+            else:
+                got = {"session": vault.new_master(text("password"), text("master"), bool(body.get("recovery")))}
+            await vault._tell()
+            return got
+        if what == "generate":
+            return {"value": generate(int(body.get("length") or 24), body.get("symbols", True) is not False)}
+        if what == "lock":
+            vault.lock()
+            await vault._tell()
+            return {"ok": True}
+        vault.check(request.headers.get("x-vault"))
+        if what == "reveal":
+            if hands.live:  # he'd see it on the screen
+                raise HTTPException(409, "Not while Alfred is using the computer.")
+            return {"value": vault.reveal(text("id"), text("field"), int(body.get("version") or 0), why="Copied" if body.get("copy") else "Shown")}
+        if what == "save":
+            return vault.save(body)
+        if what == "restore":
+            return vault.restore(text("id"), text("field"), int(body.get("version") or 0))
+        if what == "delete":
+            vault.delete(text("id"), bool(body.get("forever")))
+        elif what == "undelete":
+            vault.undelete(text("id"))
+        elif what == "settings":
+            vault.set_lock(int(body.get("lock") or 0))
+        elif what == "answer":
+            vault.answer(text("id"), bool(body.get("keep")), text("folder"))
+        elif what == "share":
+            await _crew_do(crew.send_secret(text("id"), text("pid")))
+        else:
+            raise HTTPException(404, "No such thing")
+        return {"ok": True}
+    except Locked as e:
+        raise HTTPException(423, str(e))
+    except (VaultError, TypeError, ValueError, KeyError) as e:
+        raise HTTPException(400, str(e) or "That didn't work.")
 
 
 # ---- event-driven automations / triggers (triggers.py) ----
