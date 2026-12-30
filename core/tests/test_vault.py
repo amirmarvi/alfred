@@ -274,6 +274,7 @@ def test_api_needs_the_windows_own_key(tmp_path, monkeypatch):
     monkeypatch.setattr(V, "N", 2 ** 10)
     x = V.Vault(tmp_path / "api")
     monkeypatch.setattr(server, "vault", x)
+    monkeypatch.setattr(server.ops, "vault", x)
     from alfredo.auth import Auth
     (tmp_path / "auth").mkdir()
     monkeypatch.setattr(server, "auth", Auth(tmp_path / "auth"))   # never the real ones of this computer

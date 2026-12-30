@@ -51,6 +51,7 @@ from .records import Records
 from .undo import UndoStack
 from .hands import ACTIONS as HAND_ACTIONS, HandsError, describe as describe_step
 from .board import BoardError
+from . import opsvault
 from .vault import KINDS as VAULT_KINDS, VaultError, generate as make_password, hide
 
 PERSONA = """
@@ -126,7 +127,8 @@ try again, call it again: things change between two tries, and what you conclude
 
 The vault: {user}'s passwords, tokens and keys, encrypted on this computer (menu: Vault). You never see a value and never
 ask for one. vault_find shows what's there, vault_run gives secrets to a command, vault_type enters one while you use the
-computer, vault_new adds one (and can make the password up). If it's locked they're asked to open it and you carry on by
+computer, vault_new adds one (and can make the password up). Items that start with OpsVault/ are in the company's OpsVault:
+name them in full; they work the same, and now and then ask for a sign-in in the browser. If it's locked they're asked to open it and you carry on by
 yourself. When a job needs a password or token, look there before asking {user}. If they write a secret to you, offer to
 put it in the vault. Never try to print, encode, save or send a value, and don't read the vault's files.
 
@@ -585,6 +587,7 @@ class Butler:
         self.triggers = None  # triggers.Triggers, set by the server (the main Butler only)
         self._skills_seen: str | None = None  # the list of skills as the persona or a later note told it
         self.board = None     # board.Board: tasks and Jira, set by the server (the main Butler only)
+        self.ops = None       # opsvault.OpsVault, likewise
         self.vault = None     # vault.Vault, set by the server (the main Butler only)
         self.hands = None     # hands.Hands, set by the server (the main Butler only)
         self.calendar = None  # calendar_sync.CalendarHub, set by the server
@@ -1969,15 +1972,25 @@ class Butler:
         jira_search = tool("jira_search", "Search all of Jira, not only the person's board: words, an issue key, or JQL.",
                            {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})(board(_jira_search))
 
+        async def vault_value(ref: str, why: str) -> str:
+            if butler.ops and opsvault.is_ref(ref):
+                return await butler.ops.use(ref, why)
+            return butler.vault.use(ref, why)
+
         @tool("vault_find", "Look in the person's vault for passwords, tokens and keys: item names and plain fields, never the secret values. "
               "Waits for the person to unlock it if it's locked.",
               {"type": "object", "properties": {"query": {"type": "string", "description": "Words to look for; empty for everything"}}})
         async def vault_find(args: dict) -> dict:
             try:
-                rows = butler.vault.find(str(args.get("query") or ""))
+                rows, note = butler.vault.find(str(args.get("query") or "")), ""
+                if butler.ops:
+                    try:
+                        rows += await butler.ops.find(str(args.get("query") or ""))
+                    except VaultError as e:
+                        note = f"\n(OpsVault couldn't be read: {e})"
             except (VaultError, AttributeError) as e:
                 return bad(str(e) if isinstance(e, VaultError) else "The vault isn't available here.")
-            return ok("\n".join(json.dumps(r, ensure_ascii=False) for r in rows[:100]) or "Nothing in the vault matches.")
+            return ok("\n".join(json.dumps(r, ensure_ascii=False) for r in rows[:100]) + note if rows else "Nothing in the vault matches." + note)
 
         @tool("vault_run", "Run a shell command that needs secrets from the vault. Each one is given to the command as an environment variable "
               "(use \"$NAME\" in the command); you never see it, and it's taken out of the output.",
@@ -1995,7 +2008,7 @@ class Butler:
                 for var, ref in wanted.items():
                     if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,60}", str(var)) or var in ("PATH", "HOME", "SHELL", "IFS", "ENV", "BASH_ENV", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH"):
                         return bad("Name the variables in capitals, like DB_PASSWORD.")
-                    env[var] = butler.vault.use(str(ref), "Used in a command")
+                    env[var] = await vault_value(str(ref), "Used in a command")
             except VaultError as e:
                 return bad(str(e))
             hidden = [v for v in env.values() if len(v) >= 3]
@@ -2026,7 +2039,10 @@ class Butler:
             if not butler.vault or not butler.hands or not butler.hands.live:
                 return bad("Start with use_computer and click the field first.")
             try:
-                value = butler.vault.use(str(args.get("item") or ""), f"Typed into {str(args.get('where') or '')[:80]}")
+                value = await vault_value(str(args.get("item") or ""), f"Typed into {str(args.get('where') or '')[:80]}")
+                if butler.ops and butler.ops.jumped:  # the sign-in page took the keyboard
+                    butler.ops.jumped = False
+                    return bad("The person had to sign in to OpsVault, so another window may have the keyboard. Nothing was typed: look at the screen, click the field again, then repeat this.")
                 if "\n" in value:
                     return bad("That one has several lines; it can't be typed.")
                 steps = [{"do": "type", "text": value}] + ([{"do": "key", "text": "enter"}, {"do": "wait", "seconds": 1.5}] if args.get("enter") else [])
@@ -2436,7 +2452,13 @@ class Butler:
                 raise VaultError("Say which items of the vault to use.")
             if why := await self._open_vault(", ".join(refs)[:120]):
                 return PermissionResultDeny(message=why)
-            items = [self.vault.named(r)[0] for r in refs]
+            items = []
+            for r in refs:
+                if self.ops and opsvault.is_ref(r):
+                    row = (await self.ops.named(r))[0]
+                    items.append(row | {"alfred": self.ops.public()["use"]})
+                else:
+                    items.append(self.vault.named(r)[0])
         except (VaultError, AttributeError, TypeError) as e:
             return PermissionResultDeny(message=str(e) or "That didn't work.")
         command = str(data.get("command") or "")

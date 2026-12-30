@@ -12,6 +12,7 @@ const SHOW_S = 20, CLIP_S = 30;
 export function makeVault({ api, toast }) {
   const root = $("vault"), rail = $("vault-rail"), main = $("vault-main"), count = $("vault-count");
   let v = null, session = "", at = { page: "all" }, q = "", shown = {}, draft = null, recovery = "", timer = 0, clip = 0, busy = false;
+  let ops = null, opsQ = "", opsItem = null, opsShown = {}, opsWhy = "";  // OpsVault: names only, until something is shown
 
   const json = async (path, opt = {}) => {
     const r = await api(path, { ...opt, headers: session ? { "X-Vault": session } : {} }).catch(() => null);
@@ -31,7 +32,7 @@ export function makeVault({ api, toast }) {
     const a = document.createElement("textarea"); a.value = text; a.style.cssText = "position:fixed;opacity:0"; document.body.append(a); a.select();
     const ok = document.execCommand("copy"); a.remove(); return ok;
   }
-  const forget = () => { shown = {}; clearInterval(timer); timer = 0; };
+  const forget = () => { shown = {}; opsShown = {}; opsItem = null; if (!session) ops = null; clearInterval(timer); timer = 0; };
   const item = (id) => [...(v?.items || []), ...(v?.trash || [])].find((i) => i.id === id);
 
   async function load() {
@@ -105,6 +106,7 @@ export function makeVault({ api, toast }) {
     rail.innerHTML = `<button class="btn cr-invite" type="button" data-new>Add an item</button>
       ${v.inbox.length ? tab("inbox", "Sent to you", v.inbox.length, true) : ""}
       ${PAGES().map(([id, w, n]) => tab(id, w, n)).join("")}
+      <h3>Company</h3>${tab("ops", "OpsVault", 0)}
       <h3>Care</h3>${tab("care", "Needs attention", care, true)}${tab("trash", "Trash", v.trash.length)}${tab("log", "What was used", 0)}${tab("settings", "Lock and settings", 0)}
       <button class="link vt-lock" type="button" data-lock>Lock now</button>`;
     rail.querySelector("[data-new]").onclick = () => { draft = { kind: "login", name: "", folder: at.page.startsWith("f:") ? at.page.slice(2) : "", alfred: "ask", fields: null }; at.item = ""; draw(); };
@@ -112,6 +114,7 @@ export function makeVault({ api, toast }) {
     rail.querySelectorAll("[data-page]").forEach((b) => (b.onclick = () => { at = { page: b.dataset.page }; draft = null; forget(); draw(); }));
     if (draft) return form();
     if (at.page === "inbox") return inbox();
+    if (at.page === "ops") return company();
     if (at.page === "log") return log();
     if (at.page === "settings") return settings();
     main.innerHTML = `<div class="vt-split ${at.item ? "has-item" : ""}"><div class="vt-list"><input id="vt-q" type="search" placeholder="Search names, addresses, usernames" aria-label="Search the vault" value="${esc(q)}"><div id="vt-items">${list()}</div></div>
@@ -204,6 +207,48 @@ export function makeVault({ api, toast }) {
       draft = null; at = { page: at.page.startsWith("f:") || at.page === "all" ? at.page : "all", item: r.id };
     }, "Saved."); };
     if (!d.name) $("vt-name").focus();
+  }
+
+  // ---------------- the company's OpsVault (core/alfredo/opsvault.py)
+  async function company(force = false) {
+    const o = v.ops;
+    if (!o.on) {
+      ops = null; opsItem = null;
+      main.innerHTML = `<div class="cr-scroll"><form class="cr-form vt-form" id="vt-form"><h2>Connect OpsVault</h2>
+        <p class="hint">You sign in with your own account in the browser. Alfred then finds what you may see there and uses it when you ask him to. He can't change anything, and OpsVault logs each secret he uses.</p>
+        <label>Address<input id="vt-ops" dir="ltr" placeholder="https://opsvault.example.com" required></label>
+        <p class="tm-msg" id="vt-msg" role="alert"></p><button class="btn amber" type="submit">Sign in</button></form></div>`;
+      $("vt-form").onsubmit = (e) => { e.preventDefault(); const p = $("vt-msg"); p.classList.remove("bad"); p.textContent = "Sign in on the page that opened in your browser…"; run(() => post("ops-connect", { url: $("vt-ops").value }), "OpsVault is connected."); };
+      return;
+    }
+    const list = () => { const w = opsQ.toLowerCase().split(/\s+/).filter(Boolean);
+      return (ops || []).filter((i) => w.every((x) => `${i.name} ${i.folder} ${i.username} ${i.url} ${i.tags.join(" ")}`.toLowerCase().includes(x))).slice(0, 300).map((i) => `<button class="vt-item" type="button" data-ops="${esc(i.id)}" ${opsItem?.id === i.id ? "aria-current=true" : ""}><b dir="auto">${esc(i.name)}</b><small>${esc(v.kinds[i.kind]?.label || i.kind)}</small><span dir="auto">${esc([i.folder, i.username].filter(Boolean).join(", "))}</span>${i.critical ? "<em>critical</em>" : ""}</button>`).join("") || `<p class="empty">${ops ? "Nothing here that you can see." : "Reading OpsVault…"}</p>`; };
+    main.innerHTML = `<div class="vt-split ${opsItem ? "has-item" : ""}"><div class="vt-list"><input id="vt-q" type="search" placeholder="Search OpsVault" aria-label="Search OpsVault" value="${esc(opsQ)}"><div id="vt-items">${list()}</div></div><div class="vt-detail" id="vt-detail"></div></div>`;
+    const bind = () => main.querySelectorAll("[data-ops]").forEach((b) => (b.onclick = async () => { opsShown = {}; opsWhy = ""; try { opsItem = { ...(await post("ops-item", { id: b.dataset.ops })), folder: ops.find((x) => x.id === b.dataset.ops)?.folder }; } catch (e) { return toast(e.message); } if (at.page === "ops") company(); }));
+    bind(); $("vt-q").oninput = (e) => { opsQ = e.target.value; $("vt-items").innerHTML = list(); bind(); };
+    opsDetail();
+    if (!ops || force) try { ops = (await post("ops-list", { force })).items; if (at.page === "ops" && $("vt-items")) { $("vt-items").innerHTML = list(); bind(); } } catch (e) { if (at.page === "ops" && $("vt-items")) $("vt-items").innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  }
+  function opsDetail() {
+    const box = $("vt-detail"), i = opsItem, o = v.ops;
+    if (!i) {
+      box.innerHTML = `<header class="vt-head"><h2>OpsVault</h2><p><span dir="ltr">${esc(o.url)}</span>${o.name ? `, signed in as ${esc(o.name)}` : ""}</p></header>
+        <label class="vt-line">May Alfred use these<select id="vt-opsuse">${Object.entries(USE).map(([k, w]) => `<option value="${k}" ${k === o.use ? "selected" : ""}>${w}</option>`).join("")}</select></label>
+        <p class="hint">Critical ones always ask. A secret needs a sign-in from the last 15 minutes; when it's older, the sign-in page opens and he carries on afterwards.</p>
+        <div class="cr-acts"><button class="btn" type="button" data-again>Read it again</button><button class="link danger" type="button" data-off>Disconnect</button></div>`;
+      $("vt-opsuse").onchange = (e) => run(() => post("ops-use", { use: e.target.value }), "Saved.");
+      box.querySelector("[data-again]").onclick = () => company(true);
+      box.querySelector("[data-off]").onclick = () => run(() => post("ops-disconnect"), "OpsVault is disconnected.");
+      return;
+    }
+    box.innerHTML = `<header class="vt-head"><button class="link vt-back vt-opsback" type="button" data-back>Back</button><h2 dir="auto">${esc(i.name)}</h2><p>${esc(v.kinds[i.kind]?.label || i.kind)}${i.folder ? ` in ${esc(i.folder)}` : ""}</p></header>
+      ${i.critical ? `<label class="vt-line">Why you need it (OpsVault asks for this)<input id="vt-why" dir="auto" value="${esc(opsWhy)}"></label>` : ""}
+      <dl class="vt-fields">${i.fields.map((f) => { const val = opsShown[f.name]; return `<div><dt>${esc(f.label || f.name)}</dt><dd><span class="${f.is_secret ? "vt-secret" : ""}" dir="ltr">${f.is_secret ? (val !== undefined ? esc(val) : DOTS) : esc(f.value) || "Empty"}</span><span class="vt-acts">${f.is_secret ? `<button class="link" type="button" data-show="${esc(f.name)}">${val !== undefined ? "Hide" : "Show"}</button>` : ""}${f.is_secret || f.value ? `<button class="link" type="button" data-copy="${esc(f.name)}">Copy</button>` : ""}</span></dd></div>`; }).join("")}</dl>
+      <p class="hint">Tell Alfred to use it by name: <span dir="auto">OpsVault/${esc(i.folder ? i.folder + "/" : "")}${esc(i.name)}</span></p>`;
+    const ask = (f, copy) => post("ops-reveal", { id: i.id, field: f, copy, reason: (opsWhy = $("vt-why")?.value || "") });
+    box.querySelector("[data-back]").onclick = () => { opsItem = null; opsShown = {}; company(); };
+    box.querySelectorAll("[data-show]").forEach((b) => (b.onclick = async () => { const k = b.dataset.show; if (opsShown[k] !== undefined) delete opsShown[k]; else { try { opsShown[k] = (await ask(k, false)).value; } catch (e) { return toast(e.message); } clearTimeout(timer); timer = setTimeout(() => { opsShown = {}; if (at.page === "ops" && !root.hidden && $("vt-detail")) opsDetail(); }, SHOW_S * 1000); } if (opsItem === i && $("vt-detail")) opsDetail(); }));
+    box.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => { const f = i.fields.find((x) => x.name === b.dataset.copy); try { const val = f.is_secret ? (await ask(f.name, true)).value : f.value; if (!(await put(val))) return toast("This window may not use the clipboard. Use Show instead."); } catch (e) { return toast(e.message); } clearTimeout(clip); if (f.is_secret) clip = setTimeout(() => put(" "), CLIP_S * 1000); toast(f.is_secret ? `Copied. Gone from the clipboard in ${CLIP_S} seconds.` : "Copied"); }));
   }
 
   function inbox() {

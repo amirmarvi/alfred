@@ -51,6 +51,7 @@ from .team import Teams
 from .triggers import Triggers
 from .undo import UndoStack
 from .vault import Locked, Vault, VaultError, generate
+from .opsvault import OpsVault
 from .voice import MAX_AUDIO, Voice, lang_of
 from .watch import Watchdog, projects
 from .machine import Machine
@@ -150,6 +151,17 @@ mcp_hub = McpHub(HOME)  # external MCP servers (~/.config/alfredo/mcp.json), exp
 butler.mcp = mcp_hub
 vault = Vault(HOME, broadcast, records.audit)  # passwords and keys (vault.py); the main conversation may use them, never read them
 butler.vault = vault
+
+
+async def _sign_in_page(url: str) -> None:
+    try:
+        await desktop.app_action("open_url", url)
+    except (RuntimeError, OSError, ValueError):
+        raise VaultError("Couldn't open the browser for the sign-in.") from None
+
+
+ops = OpsVault(vault, _sign_in_page, lambda text: butler.alert("info", text, "opsvault"))  # the company's OpsVault, read through the vault
+butler.ops = ops
 hands = Hands(HOME, broadcast)  # the mouse and keyboard, for the main conversation only (hands.py)
 butler.hands = hands
 desktop.PEEK = hands.peek
@@ -1429,7 +1441,7 @@ async def get_vault(request: Request):
         vault.check(request.headers.get("x-vault"))
     except Locked:  # open for Alfred, perhaps, but this window wasn't given the master password
         return {"exists": v["exists"], "unlocked": v["unlocked"], "session": False, "need": v["need"]}
-    return v | {"session": True, "people": [{"pid": p["pid"], "name": p["name"], "vault": bool(p.get("vault"))}
+    return v | {"session": True, "ops": ops.public(), "people": [{"pid": p["pid"], "name": p["name"], "vault": bool(p.get("vault"))}
                                             for p in crew.people.values() if p["state"] == "friend"]}
 
 
@@ -1469,6 +1481,22 @@ async def do_vault(what: str, body: dict, request: Request):
             vault.delete(text("id"), bool(body.get("forever")))
         elif what == "undelete":
             vault.undelete(text("id"))
+        elif what == "ops-connect":
+            if _device(request).get("kind") != "desktop":
+                raise HTTPException(403, "Connect it on the computer: the sign-in page opens there.")
+            return await ops.connect(text("url"))
+        elif what == "ops-disconnect":
+            await ops.disconnect()
+        elif what == "ops-use":
+            ops.set_use(text("use"))
+        elif what == "ops-list":
+            return {"items": await ops.rows(bool(body.get("force")))}
+        elif what == "ops-item":
+            return await ops.item(text("id"))
+        elif what == "ops-reveal":
+            if hands.live:
+                raise HTTPException(409, "Not while Alfred is using the computer.")
+            return {"value": await ops.value(text("id"), text("field"), "Copied in Alfred" if body.get("copy") else "Shown in Alfred", reason=text("reason"))}
         elif what == "settings":
             vault.set_lock(int(body.get("lock") or 0))
         elif what == "answer":

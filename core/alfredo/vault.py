@@ -116,6 +116,7 @@ def _name(v: Any, most: int = 200, what: str = "a name") -> str:
 class Vault:
     def __init__(self, home: Path, broadcast: Callable[[dict], Awaitable[None]] | None = None,
                  audit: Callable[..., None] | None = None):
+        self.on_forget: Callable[[], None] = lambda: None  # opsvault.py forgets with us
         self.file = home / "vault" / "vault.json"
         self.broadcast, self.audit = broadcast, audit or (lambda *a, **k: None)
         self._key: bytes | None = None
@@ -169,6 +170,7 @@ class Vault:
 
     def _forget(self) -> None:
         self._key, self._index = None, {}
+        self.on_forget()
         self._sessions.clear()
         self._open_ev.clear()
 

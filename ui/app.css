@@ -1899,3 +1899,4 @@ body:not([data-state="listening"]) .mic-btn { color: var(--lens); border-color: 
   #skills .crew-rail > * { flex: none; width: auto; margin: 0; }
   #skills .crew-rail h3, #skills .crew-rail .hint { display: none; }
 }
+@media (min-width: 900px) { .vt-opsback { display: inline-block; padding-inline-start: 0; } }
