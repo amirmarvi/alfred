@@ -48,7 +48,7 @@ find "$A/lib/alfredo" -name '__pycache__' -prune -exec rm -rf {} +
 # 4. Screens, the window, the updater, the version and the key that updates must be signed with.
 cp -a "$ROOT/ui" "$A/ui"
 mkdir -p "$A/linux" "$A/libexec"
-cp "$ROOT/linux/alfred-app" "$ROOT/linux/alfredo-window" "$A/linux/"
+cp "$ROOT/linux/alfred-app" "$ROOT/linux/alfredo-window" "$ROOT/linux/alfred-hands" "$A/linux/"
 cp "$ROOT/packaging/alfred-apply-update" "$A/libexec/"
 echo "$VERSION" > "$A/VERSION"
 if [ -n "$BUILD_ONLY" ]; then
@@ -89,7 +89,7 @@ Package: alfred
 Version: $VERSION
 Architecture: amd64
 Maintainer: Alfred <alfred@example.com>
-Depends: python3-gi, gir1.2-webkit2-4.1, sudo, systemd, libpango-1.0-0, libpangoft2-1.0-0, fonts-dejavu-core
+Depends: python3-gi, python3-pil, gir1.2-webkit2-4.1, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-pipewire, wl-clipboard, sudo, systemd, libpango-1.0-0, libpangoft2-1.0-0, fonts-dejavu-core
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$P" | cut -f1)

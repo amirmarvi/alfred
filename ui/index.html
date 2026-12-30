@@ -318,6 +318,7 @@
 
   <div class="rituals" id="rituals" role="toolbar" aria-label="Quick requests"></div>
   <form class="composer" id="composer" autocomplete="off">
+    <div class="hands-bar" id="hands-bar" hidden role="status"><i aria-hidden="true"></i><span><b id="hands-what"></b><em id="hands-goal" dir="auto"></em></span><button type="button" id="hands-stop">Stop</button></div>
     <div class="attach-tray" id="attach-tray" hidden aria-label="Attachments"></div>
     <button class="attach" id="attach" type="button" aria-label="Attach images or files" title="Attach images or files">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20.5 11.5l-8.1 8.1a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -327,7 +328,7 @@
     </button>
     <input type="file" id="file" multiple hidden>
     <textarea id="input" rows="1" dir="auto" placeholder="Ask Alfred or drop a card…" aria-label="Message"></textarea>
-    <button class="mic-btn" id="mic-btn" type="button" aria-label="Talk to Alfred" title="Talk to Alfred">
+    <button class="mic-btn" id="mic-btn" type="button" aria-label="Hold to talk to Alfred" title="Hold to talk, let go to send. Tap to talk hands-free. Space bar works too.">
       <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M9 21h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
     </button>
     <button class="send" id="send" type="submit" aria-label="Send">

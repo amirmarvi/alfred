@@ -30,6 +30,7 @@ from .crewbox import BadEnvelope
 from .gate import vpn_state
 from . import attach, desktop, skills
 from .login import Login
+from .hands import Hands
 from .mcp_hub import McpHub
 from .codex import CodexLogin
 from .release import Releases, Updater
@@ -144,6 +145,8 @@ calendar_hub = CalendarHub(HOME)
 butler.calendar = calendar_hub
 mcp_hub = McpHub(HOME)  # external MCP servers (~/.config/alfredo/mcp.json), exposed across every brain
 butler.mcp = mcp_hub
+hands = Hands(HOME, broadcast)  # the mouse and keyboard, for the main conversation only (hands.py)
+butler.hands = hands
 releases = Releases(HOME)  # what this computer hands out to installed Alfreds (release.py)
 updater = Updater(broadcast, key_file=HOME / "update.json")  # an installed Alfred's own updates; off when running from source
 claude_login = Login(butler.accounts)
@@ -1081,7 +1084,8 @@ async def get_access(request: Request):
 
 @app.put("/api/access")
 async def put_access(body: dict, request: Request):
-    _device(request)
+    if _device(request).get("kind") == "desktop" and hands.live:  # it could be Alfred's own click
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
     try:
         records.set_access(str(body.get("access")))
     except ValueError:
@@ -2109,6 +2113,8 @@ async def events(request: Request, since: int = 0, wait: int = 25):
 async def approve(body: dict, request: Request):
     dev = _device(request)
     aid, allow = str(body.get("id")), bool(body.get("allow"))
+    if allow and hands.acting and dev.get("kind") == "desktop":  # it could be Alfred's own click
+        raise HTTPException(409, "Alfred is using the mouse just now. Try again in a second.")
     butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"]) or kit.answer(aid, allow, dev["name"])
     return {"ok": True}
 
@@ -2148,7 +2154,11 @@ async def ws_endpoint(ws: WebSocket):
                 await butler.say(str(msg.get("text", "")).strip()[:8000] or _ATTACHED, msg.get("cid"), files)
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
+                if allow and hands.acting and dev.get("kind") == "desktop":  # it could be Alfred's own click
+                    continue
                 butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"]) or kit.answer(aid, allow, dev["name"])
+            elif kind == "talk":  # the talk button is held down, or let go
+                hands.talking(bool(msg.get("on")))
             elif kind == "interrupt":
                 await butler.interrupt()
             elif kind == "reset":

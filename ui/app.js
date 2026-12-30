@@ -62,7 +62,7 @@ const api = (path, opts = {}) => fetch(cfg.server.replace(/\/$/, "") + path, {
 });
 
 // ---------- the drop ----------
-const drop = new Drop($("drop"), { onTap: () => toggleListening() });
+const drop = new Drop($("drop"), { onTap: () => { if (!ptt.held && !ptt.swallow) toggleListening(); } });
 startSky($("sky"));
 // tr is defined further down: the deck asks for words only after its first reading comes back
 const deck = startDeck($("deck"), {
@@ -318,6 +318,7 @@ function handle(ev, replay = false) {
   if (ev.task && (ev.type === "turn_end" || ev.type === "file")) return;
   switch (ev.type) {
     case "hello":
+      showHands(ev.hands);
       userName = ev.user; greet(ev.user); checkVoice();
       if (ev.engine) engineName = engineOf(ev.engine);
       if (ev.watch) applyWatch(ev.watch);
@@ -416,6 +417,7 @@ function handle(ev, replay = false) {
     case "triggers_changed": panels.onTriggers(); break;
     case "focus_changed": panels.onFocus(); canvas?.refresh(); break;
     case "access": setAccess(ev.access); break;
+    case "hands": showHands(ev); break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
     case "cleared": showProgress(null); log.replaceChildren(); acts.clear(); current = null; steps = null; document.body.classList.add("is-empty"); $("jump").hidden = true; emptyState(); break;
@@ -530,6 +532,16 @@ function send(obj) {
   if (ws?.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
   note("Alfred is offline. Check the connection to your computer.", true); return false;
 }
+// Alfred at the mouse and keyboard (core hands.py): a bar on every screen, with a way to stop him.
+function showHands(ev) {
+  const bar = $("hands-bar"), on = ev && ev.state !== "off";
+  document.body.classList.toggle("hands-on", !!on);
+  bar.hidden = !on; if (!on) return;
+  bar.dataset.state = ev.state;
+  $("hands-what").textContent = { starting: "Asking this computer for the screen", paused: "You have the mouse. Say something and he goes on" }[ev.state] || "Alfred is using the computer";
+  $("hands-goal").textContent = ev.goal || "";
+}
+$("hands-stop").onclick = () => send({ type: "interrupt" });
 const MAX_ATTACH = 6;
 let tray = [];  // attachments waiting for the next message (see sendFile)
 function sayText(text, viaVoice = false) {
@@ -797,7 +809,7 @@ window.__alfredo = {
     else if (event === "level") drop.setLevel(payload);
     else if (event === "final") { endListening(); if (payload) sayText(payload, true); }
     else if (event === "end") endListening();
-    else if (event === "error") { endListening(); setState(payload || "I didn't catch that. Tap and try again."); }
+    else if (event === "error") { send({ type: "talk", on: false }); endListening(); setState(payload || "I didn't catch that. Tap and try again."); }
   },
   tts(event) {
     speaking = event === "start"; refreshState();
@@ -805,27 +817,74 @@ window.__alfredo = {
   },
   shake() { send({ type: "interrupt" }); stopSpeaking(); if (listening) (rec ? rec.cancel() : stopListening()); haptic(80); drop.ripple(0.2); setState("Stopped."); },
   listenNow() { if (!listening) startListening(); },
+  // The computer's own shortcut, held down in any window (linux/alfred-app, GlobalShortcuts).
+  ptt(on) { if (on) { ptt.global = true; pttDown(true); } else { pttUp(); ptt.global = false; } },
   lockPanel() { panels.phoneLockRefresh?.(); }, // back from Android's "Display over other apps" page
 };
+
+// ---------- push to talk: hold the microphone (or the drop, or the space bar, or the computer's own shortcut) and speak;
+// letting go sends it. A short tap still listens until you go quiet.
+const ptt = { down: false, held: false, swallow: false, timer: 0 };
+const TAP_MS = 280;
+function pttDown(now) {
+  if (ptt.down) return;
+  ptt.down = true; ptt.held = false;
+  clearTimeout(ptt.timer);
+  const go = () => {
+    if (!ptt.down) return;
+    if (speaking) stopSpeaking();
+    if (listening) { rec ? rec.cancel() : stopListening(); endListening(); }
+    ptt.held = true; document.body.classList.add("ptt");
+    send({ type: "talk", on: true });
+    startListening(true);
+  };
+  now ? go() : (ptt.timer = setTimeout(go, TAP_MS));
+}
+function pttUp(cancel) {
+  if (!ptt.down) return false;
+  ptt.down = false; clearTimeout(ptt.timer);
+  if (!ptt.held) return false;           // it was a tap
+  ptt.held = false; document.body.classList.remove("ptt");
+  ptt.swallow = true; setTimeout(() => (ptt.swallow = false), 350);  // the click that follows a hold isn't a tap
+  if (cancel) { send({ type: "talk", on: false }); rec ? rec.cancel() : stopListening(); }
+  else stopListening();
+  return true;
+}
+function pttButton(el, tap) {
+  if (!el) return;
+  el.addEventListener("pointerdown", (e) => { if (e.button) return; try { el.setPointerCapture(e.pointerId); } catch {} pttDown(); });
+  el.addEventListener("pointerup", () => pttUp());
+  el.addEventListener("pointercancel", () => pttUp(true));
+  el.addEventListener("contextmenu", (e) => { if (ptt.down || ptt.swallow) e.preventDefault(); });
+  if (tap) el.addEventListener("click", () => { if (!ptt.swallow) tap(); });
+}
+const typingIn = (t) => t?.closest?.("input, textarea, select, button, a, [contenteditable], [role=menuitemcheckbox], dialog[open]");
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && ptt.held) { e.preventDefault(); return pttUp(true); }
+  if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || typingIn(e.target)) return;
+  e.preventDefault(); if (!e.repeat) pttDown(true);
+});
+addEventListener("keyup", (e) => { if (e.code === "Space") pttUp(); });
+addEventListener("blur", () => { if (!ptt.global) pttUp(true); });
 
 function toggleListening() {
   if (speaking) return stopSpeaking();
   if (pendingApprovals.length) return;
   listening ? stopListening() : startListening();
 }
-function startListening() {
+function startListening(hold = false) {
   haptic(15);
-  listening = true; refreshState(); setState("Listening…");
-  if (useHear()) return recordForWhisper();
+  listening = true; refreshState(); setState(hold ? "Listening… let go to send" : "Listening…");
+  if (useHear()) return recordForWhisper(hold === true);
   if (native) return native.startListening(cfg.lang);
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { endListening(); return setState("Voice isn't available in this browser. Type instead."); }
   recog = new SR();
-  recog.lang = cfg.lang; recog.interimResults = true; recog.continuous = false;
+  recog.lang = cfg.lang; recog.interimResults = true; recog.continuous = hold === true;
   let finalText = "";
   recog.onresult = (e) => {
     let interim = "";
-    for (const r of e.results) (r.isFinal ? (finalText = r[0].transcript) : (interim += r[0].transcript));
+    for (const r of e.results) (r.isFinal ? (interim += r[0].transcript, finalText = interim) : (interim += r[0].transcript));
     setState(interim || finalText || "Listening…");
   };
   recog.onerror = (e) => window.__alfredo.voice("error", e.error === "no-speech" ? "I didn't hear anything. Tap and try again." : "The microphone isn't available.");
@@ -849,14 +908,20 @@ const useSpeak = (lang) => cfg.engine === "alfred" && !!local.speak?.[lang];
 
 // Record until the speaker goes quiet, then let Whisper on the PC write it down. Whisper picks the
 // language itself, so Persian and English both work without touching the EN/فا button.
-async function recordForWhisper() {
+async function recordForWhisper(hold) {
+  if (native && hold && typeof native.startHold === "function") {
+    rec = { finish() { native.finishRecording(); }, cancel() { native.cancelRecording(); } };
+    return native.startHold();
+  }
   if (native) {
     rec = { finish() { native.finishRecording(); }, cancel() { native.cancelRecording(); } };
     return native.startRecording(); // answers through __alfredo.voice("level"/"error"/"end") and __alfredo.recorded()
   }
-  let stream;
+  let stream, early = "";  // let go before the microphone was ready
+  rec = { finish() { early ||= "finish"; }, cancel() { early = "cancel"; } };
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch { return window.__alfredo.voice("error", "Alfred needs the microphone to hear you. Allow it, or type instead."); }
+  if (early) { stream.getTracks().forEach((t) => t.stop()); rec = null; return early === "cancel" ? window.__alfredo.voice("end") : window.__alfredo.voice("error", "Hold while you speak, then let go."); }
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType: type } : {});
   const chunks = [];
@@ -865,7 +930,7 @@ async function recordForWhisper() {
   const buf = new Uint8Array(an.fftSize), fbuf = new Uint8Array(an.frequencyBinCount);
   const t0 = performance.now();
   let heard = false, quietSince = t0, raf = 0, cancelled = false;
-  const cleanup = () => { cancelAnimationFrame(raf); drop.setSpectrum(null); stream.getTracks().forEach((t) => t.stop()); ac.close(); rec = null; };
+  const cleanup = () => { cancelAnimationFrame(raf); clearInterval(raf); drop.setSpectrum(null); stream.getTracks().forEach((t) => t.stop()); ac.close(); rec = null; };
   rec = {
     finish() { if (mr.state === "recording") mr.stop(); },
     cancel() { cancelled = true; this.finish(); },
@@ -878,6 +943,7 @@ async function recordForWhisper() {
     drop.setSpectrum(readBands(an, fbuf));
     const now = performance.now();
     if (level > 0.035) { heard = true; quietSince = now; }
+    if (hold) { heard ||= now - t0 > 500; if (now - t0 > 120000) rec?.finish(); return; }  // as long as it's held; on a timer, since a hidden window draws no frames
     if ((heard && now - quietSince > 1400) || (!heard && now - t0 > 8000) || now - t0 > 30000) return rec?.finish();
     raf = requestAnimationFrame(tick);
   };
@@ -889,7 +955,7 @@ async function recordForWhisper() {
     transcribe(new Blob(chunks, { type: mr.mimeType || "application/octet-stream" }));
   };
   mr.start();
-  tick();
+  if (hold) raf = setInterval(tick, 50); else tick();
 }
 async function transcribe(blob) {
   setState("Writing that down…");
@@ -1095,7 +1161,8 @@ $("hud-crew-btn")?.addEventListener("click", () => crew.open());
 $("mob-crew")?.addEventListener("click", () => crew.open());
 $("cmdk-btn")?.addEventListener("click", () => cmdk.toggle());
 $("mob-cmdk")?.addEventListener("click", () => cmdk.toggle());
-$("mic-btn")?.addEventListener("click", () => toggleListening());
+pttButton($("mic-btn"), () => toggleListening());
+pttButton($("drop"));
 document.body.append(menu); // outside the bar: its glass blur would trap a fixed menu inside it
 const menuItems = () => [...menu.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
 function openMenu(on) {

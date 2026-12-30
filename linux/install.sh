@@ -31,5 +31,5 @@ fi
 systemctl --user daemon-reload
 systemctl --user enable --now alfredo.service
 /usr/bin/python3 -c 'import gi; gi.require_version("WebKit2", "4.1")' 2>/dev/null \
-  || echo "For the native window install: sudo apt install python3-gi gir1.2-webkit2-4.1 (until then Alfred opens in Chrome)"
+  || echo "For the native window install: sudo apt install python3-gi python3-pil gir1.2-webkit2-4.1 gstreamer1.0-pipewire wl-clipboard (until then Alfred opens in Chrome)"
 echo "Alfred is running on port 47900. Open it from your app launcher, or run: $ROOT/linux/alfredo-window"

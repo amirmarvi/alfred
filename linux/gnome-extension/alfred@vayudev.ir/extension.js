@@ -23,6 +23,10 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const APP_ID = 'app.alfredo.Alfred';
 const APP_PATH = '/app/alfredo/Alfred';
+
+// Which program has the keyboard (its class, never the window's title), so that Alfred, while he uses the mouse and
+// keyboard (linux/alfred-hands), doesn't type into a terminal or into his own window.
+const FOCUS = `<node><interface name="app.alfredo.Shell"><method name="Focus"><arg type="s" direction="out"/></method></interface></node>`;
 const CONF = GLib.build_filenamev([GLib.get_user_config_dir(), 'alfredo']);
 const SETTINGS_FILE = GLib.build_filenamev([CONF, 'screensaver.json']);
 const TOKEN_FILE = GLib.build_filenamev([CONF, 'desktop.token']);
@@ -61,6 +65,9 @@ const pct = (used, total) => (total ? Math.round(used / total * 100) : 0);
 
 export default class AlfredExtension extends Extension {
     enable() {
+        this._focus = Gio.DBusExportedObject.wrapJSObject(FOCUS, {Focus: () => global.display.focus_window?.get_wm_class() ?? ''});
+        this._focus.export(Gio.DBus.session, '/app/alfredo/Shell');
+        this._focusName = Gio.bus_own_name_on_connection(Gio.DBus.session, 'app.alfredo.Shell', Gio.BusNameOwnerFlags.NONE, null, null);
         this._settings = this._readSettings();
         this._idle = global.backend.get_core_idle_monitor();
         this._watches = [];
@@ -86,6 +93,9 @@ export default class AlfredExtension extends Extension {
     }
 
     disable() {
+        Gio.bus_unown_name(this._focusName);
+        this._focus?.unexport();
+        this._focus = null;
         this._disarm();
         this._stopSaver();
         this._hidePanel();

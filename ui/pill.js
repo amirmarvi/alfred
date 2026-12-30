@@ -153,22 +153,34 @@ shotBtn.onclick = () => { withShot = !withShot; shotBtn.classList.toggle("on", w
 stopBtn.onclick = () => { ws?.readyState === 1 && ws.send(JSON.stringify({ type: "interrupt" })); };
 $("expand").onclick = () => { if (window.AlfredPill?.expand) window.AlfredPill.expand(); else location.href = "/"; };
 
-micBtn.onclick = () => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return render("Voice input isn't available in this window.", true);
-  if (listening && rec) { rec.stop(); return; }
-  rec = new SR();
-  rec.interimResults = true;
-  listening = true; micBtn.classList.add("on"); paintState();
-  rec.onresult = (e) => {
-    const res = e.results[e.results.length - 1];
-    q.value = res[0].transcript;
-    if (res.isFinal) submit(false);
+// Hold to talk, let go to send; a tap starts and a second tap sends. Alfred's own ears on the computer write it down.
+let stream = null, downAt = 0, wantStop = false;
+async function talk() {
+  if (listening) return;
+  listening = true; wantStop = false; micBtn.classList.add("on"); paintState();
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch { hush(); return render("Alfred needs the microphone to hear you.", true); }
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((x) => MediaRecorder.isTypeSupported(x)) || "";
+  const parts = [];
+  rec = new MediaRecorder(stream, type ? { mimeType: type } : {});
+  rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+  rec.onstop = async () => {
+    const blob = new Blob(parts, { type: rec?.mimeType || type || "application/octet-stream" });
+    hush();
+    try {
+      const r = await api("/api/hear", { method: "POST", body: blob, headers: { "Content-Type": blob.type } });
+      const j = r.ok ? await r.json() : {};
+      if (!j.text) return render("I didn't catch that. Hold the button while you speak.", true);
+      q.value = j.text; submit(false);
+    } catch { render("Couldn't reach Alfred's ears.", true); }
   };
-  rec.onerror = () => { listening = false; micBtn.classList.remove("on"); paintState(); };
-  rec.onend = () => { listening = false; micBtn.classList.remove("on"); paintState(); };
   rec.start();
-};
+  if (wantStop) rec.stop();
+}
+function hush() { stream?.getTracks().forEach((x) => x.stop()); stream = rec = null; listening = false; micBtn.classList.remove("on"); paintState(); }
+function talkEnd() { wantStop = true; if (rec?.state === "recording") rec.stop(); }
+micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); if (listening) { downAt = 0; return talkEnd(); } downAt = performance.now(); talk(); });
+["pointerup", "pointercancel"].forEach((n) => micBtn.addEventListener(n, () => { if (downAt && performance.now() - downAt > 350) talkEnd(); downAt = 0; }));
 
 window.__pillFocus = () => {
   q.focus(); q.select(); refreshContext();

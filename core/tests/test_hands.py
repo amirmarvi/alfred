@@ -1,0 +1,173 @@
+"""Alfred at the mouse and keyboard (hands.py): the person comes first, and nobody else can start him."""
+import asyncio
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
+from alfredo import hands as H
+from alfredo.brain import HANDS_ACT, HANDS_START, Butler, approval_text, describe_tool
+from alfredo.records import Records
+
+FAKE = Path(__file__).with_name("fake_hands.py")
+TYPE = [{"do": "click", "x": 1, "y": 2}, {"do": "type", "text": "hello"}]
+
+
+@pytest.fixture
+def made(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "PATIENCE", 0.5)
+    monkeypatch.setattr(H.Hands, "missing", lambda self: "")
+    seen = []
+
+    async def broadcast(ev):
+        seen.append(ev)
+    records = Records(tmp_path)
+    b = Butler(tmp_path, tmp_path, "sam", broadcast, records)
+    b.hands = H.Hands(tmp_path, broadcast, FAKE, sys.executable)
+    return b, seen
+
+
+def test_a_session_from_start_to_end(made, tmp_path):
+    b, seen = made
+
+    async def go():
+        got = await b.hands.start("Fill in the form")
+        assert got["image"] and b.hands.live and b.hands.screens == 2
+        pic, text = await b.hands.act(TYPE)
+        assert pic and "Did 2 of 2" in text and not b.hands.acting
+        await b.hands.stop()
+        assert not b.hands.live and b.hands.proc is None
+        with pytest.raises(H.HandsError):
+            await b.hands.act(TYPE)
+        await b.hands.start("Again")
+        await b.hands.stop()
+    asyncio.run(go())
+    assert [e["state"] for e in seen if e["type"] == "hands"][:2] == ["starting", "on"] and seen[-1]["state"] == "off"
+    assert "after-after-none" in b.hands.file.read_text()  # each answer's token is used the next time
+    assert stat.S_IMODE(b.hands.file.stat().st_mode) == 0o600
+
+
+def test_the_person_takes_over_and_says_nothing(made):
+    b, seen = made
+
+    async def go():
+        await b.hands.start("x")
+        pic, text = await b.hands.act([TYPE[0], {"do": "type", "text": "person"}])
+        assert pic is None and "after 1 of 2" in text and not b.hands.live
+    asyncio.run(go())
+    assert "paused" in [e.get("state") for e in seen]
+
+
+def test_the_person_takes_over_and_speaks(made):
+    b, _ = made
+
+    async def go():
+        await b.hands.start("x")
+        t = asyncio.create_task(b.hands.act([{"do": "type", "text": "person"}]))
+        await asyncio.sleep(0.2)
+        b.hands.talking(True)          # still holding the talk button when the pause would have run out
+        await asyncio.sleep(0.7)
+        assert not t.done()
+        b.hands.steer("the blue one, not the red")
+        pic, text = await t
+        assert pic and "the blue one" in text and b.hands.state == "on"
+        b.hands.steer("wait, scroll up first")   # said between two steps: what was planned isn't done
+        pic, text = await b.hands.act(TYPE)
+        assert pic and "Nothing was done yet" in text and "scroll up" in text and b.hands.steps == 1
+        await b.hands.stop()
+    asyncio.run(go())
+
+
+def test_stopping_the_desktops_sharing_sign_ends_it(made):
+    b, _ = made
+
+    async def go():
+        await b.hands.start("x")
+        with pytest.raises(H.HandsError, match="stopped the screen sharing"):
+            await b.hands.act([{"do": "type", "text": "sign"}])
+        await asyncio.sleep(0.2)
+        assert not b.hands.live
+    asyncio.run(go())
+
+
+def test_at_most_so_many_steps(made, monkeypatch):
+    b, _ = made
+    monkeypatch.setattr(H, "MAX_STEPS", 2)
+
+    async def go():
+        await b.hands.start("x")
+        await b.hands.act([]), await b.hands.act([])
+        pic, text = await b.hands.act([])
+        assert pic is None and "2 steps" in text and not b.hands.live
+    asyncio.run(go())
+
+
+def test_who_may_start_it_and_what_asks(made):
+    b, seen = made
+
+    async def answered(name, data, allow=True):
+        t = asyncio.create_task(b._can_use_tool(name, data, None))
+        await asyncio.sleep(0.05)
+        asked = bool(b.pending)
+        if asked:
+            b.answer(next(iter(b.pending)), allow)
+        return asked, await t
+
+    async def go():
+        for access, asks in (("ask", True), ("risky", True), ("full", False)):
+            b.records.set_access(access)
+            asked, got = await answered(HANDS_START, {"goal": "Order paper"})
+            assert asked is asks and isinstance(got, PermissionResultAllow), access
+        await b.hands.start("Order paper")
+        assert (await answered(HANDS_ACT, {"actions": TYPE}))[0] is False
+        asked, got = await answered(HANDS_ACT, {"actions": TYPE, "confirm": "Place the order"}, False)
+        assert asked and isinstance(got, PermissionResultDeny) and b.hands.state == "on"
+        b.heard_others = True    # a teammate's words are in this turn: every step asks, even with full access
+        assert (await answered(HANDS_ACT, {"actions": TYPE}))[0] is True
+        b.heard_others = False
+        await b.hands.stop()
+        b.rule = {"name": "Morning"}
+        for n in (HANDS_START, HANDS_ACT):
+            asked, got = await answered(n, {"goal": "x", "actions": []})
+            assert not asked and isinstance(got, PermissionResultDeny)
+        b.rule, b.hands = None, None   # any other conversation (team, crew) has none
+        assert isinstance((await answered(HANDS_START, {"goal": "x"}))[1], PermissionResultDeny)
+    asyncio.run(go())
+    assert approval_text(HANDS_ACT, {"actions": TYPE, "confirm": "Place the order"}) == ("Place the order", 'click, type "hello"')
+    assert describe_tool(HANDS_START, {"goal": "Order paper"}) == ("Started using the computer", "Order paper")
+
+
+def test_words_steer_him_only_while_hes_at_it(made):
+    b, seen = made
+
+    async def go():
+        await b.say("first", "c1")
+        assert b.queue.qsize() == 1
+        await b.hands.start("x")
+        b.busy = True
+        await b.say("not that one", "c1")
+        assert b.queue.qsize() == 1 and b.hands.said == ["not that one"]
+        assert [e["text"] for e in seen if e["type"] == "user"] == ["not that one"]
+        await b.interrupt()
+        assert not b.hands.live and b.hands.leftover() == ["not that one"]
+    asyncio.run(go())
+
+
+def test_his_own_click_cant_loosen_anything(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFREDO_HOME", str(tmp_path))
+    monkeypatch.setenv("ALFREDO_WORKDIR", str(tmp_path))
+    monkeypatch.setenv("ALFREDO_WATCH_CLUSTER", "off")
+    from fastapi.testclient import TestClient
+    from alfredo import server
+    monkeypatch.setattr(server, "_device", lambda r, **k: {"kind": r.headers.get("x-kind", "desktop"), "name": "x"})
+    monkeypatch.setattr(server.records, "set_access", lambda v: None)
+    c = TestClient(server.app)
+    assert c.put("/api/access", json={"access": "full"}).status_code == 200
+    monkeypatch.setattr(server.hands, "state", "on")
+    assert c.put("/api/access", json={"access": "full"}).status_code == 409
+    assert c.put("/api/access", json={"access": "full"}, headers={"x-kind": "phone"}).status_code == 200
+    monkeypatch.setattr(server.hands, "acting", True)
+    assert c.post("/api/approve", json={"id": "a", "allow": True}).status_code == 409
+    assert c.post("/api/approve", json={"id": "a", "allow": False}).status_code == 200

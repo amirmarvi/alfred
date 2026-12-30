@@ -1,0 +1,486 @@
+#!/usr/bin/python3
+"""Alfred's hands on a Linux desktop: sees the screen and works the mouse and keyboard.
+
+Started by core/alfredo/hands.py for as long as Alfred is using the computer, and spoken to in JSON lines
+(one request, one answer, plus events). It goes through the desktop's own permission system
+(xdg-desktop-portal, RemoteDesktop + ScreenCast): the first time, the desktop asks the person which screens
+Alfred may use; the answer is remembered with a token. The desktop shows its sharing sign all the while, and
+stopping it there ends this too. Any real mouse or key press by the person takes the computer back at once.
+
+Runs with the system Python (PyGObject comes from the distro). ALFREDO_HANDS_BACKEND=mutter talks to GNOME's
+compositor directly, without the question: only for the tests, inside a desktop of their own.
+"""
+import base64
+import io
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst  # noqa: E402
+from PIL import Image  # noqa: E402
+
+BUS = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+V = GLib.Variant
+PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
+MAX_WIDTH = 1280
+OURS = 0.25        # seconds after our own action in which activity still counts as ours
+BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
+KEYS = {"enter": 0xff0d, "return": 0xff0d, "tab": 0xff09, "esc": 0xff1b, "escape": 0xff1b, "backspace": 0xff08,
+        "delete": 0xffff, "home": 0xff50, "end": 0xff57, "pageup": 0xff55, "pagedown": 0xff56, "left": 0xff51,
+        "up": 0xff52, "right": 0xff53, "down": 0xff54, "insert": 0xff63, "space": 0x20, "menu": 0xff67,
+        "ctrl": 0xffe3, "control": 0xffe3, "alt": 0xffe9, "shift": 0xffe1, "super": 0xffeb, "win": 0xffeb, "cmd": 0xffeb,
+        **{f"f{n}": 0xffbd + n for n in range(1, 13)}}
+
+TERMINAL = re.compile(r"ptyxis|terminal|console|konsole|kitty|alacritty|wezterm|foot|xterm|tilix|terminator|guake|ghostty|warp|tmux", re.I)
+ALFRED = re.compile(r"alfred", re.I)
+
+out_lock = threading.Lock()
+
+
+def put(obj):
+    with out_lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+
+def call(name, path, iface, method, args, reply=None, timeout=10000):
+    return BUS.call_sync(name, path, iface, method, args, GLib.VariantType(reply) if reply else None,
+                         Gio.DBusCallFlags.NONE, timeout, None)
+
+
+class Taken(Exception):
+    """The person moved the mouse or pressed a key."""
+
+
+class Screen:
+    def __init__(self, node, size, pos, stream, fd=None):
+        self.size, self.pos, self.stream = size, pos, stream
+        self.sample, self.at = None, 0.0
+        src = Gst.ElementFactory.make("pipewiresrc")
+        src.set_property("path", str(node))
+        src.set_property("always-copy", True)
+        if fd is not None:
+            src.set_property("fd", fd)
+        conv = Gst.ElementFactory.make("videoconvert")
+        sink = Gst.ElementFactory.make("appsink")
+        sink.set_property("emit-signals", True)
+        sink.set_property("max-buffers", 1)
+        sink.set_property("drop", True)
+        sink.set_property("sync", False)
+        sink.set_property("caps", Gst.Caps.from_string("video/x-raw,format=BGRx"))
+        sink.connect("new-sample", self._new)
+        self.pipe = Gst.Pipeline()
+        for e in (src, conv, sink):
+            self.pipe.add(e)
+        src.link(conv)
+        conv.link(sink)
+        self.pipe.set_state(Gst.State.PLAYING)
+
+    def _new(self, sink):
+        s = sink.emit("pull-sample")
+        if s and s.get_buffer().get_size():
+            self.sample, self.at = s, time.monotonic()
+        return Gst.FlowReturn.OK
+
+    def frame(self):
+        end = time.monotonic() + 5
+        while self.sample is None:
+            if time.monotonic() > end:
+                raise RuntimeError("The screen isn't sending a picture.")
+            time.sleep(0.05)
+        s = self.sample
+        st, buf = s.get_caps().get_structure(0), s.get_buffer()
+        w, h = st.get_value("width"), st.get_value("height")
+        img = Image.frombuffer("RGB", (w, h), buf.extract_dup(0, w * h * 4), "raw", "BGRX", w * 4, 1)
+        if w > MAX_WIDTH:
+            img = img.resize((MAX_WIDTH, round(h * MAX_WIDTH / w)), Image.Resampling.LANCZOS)
+        jpg = io.BytesIO()
+        img.save(jpg, "JPEG", quality=82)
+        return img.width, img.height, jpg.getvalue()
+
+    def close(self):
+        self.pipe.set_state(Gst.State.NULL)
+
+
+class Portal:
+    """The normal way: the desktop asks the person."""
+    RD, SC = "org.freedesktop.portal.RemoteDesktop", "org.freedesktop.portal.ScreenCast"
+
+    def __init__(self, on_closed):
+        self.on_closed, self.session, self.n = on_closed, None, 0
+        try:  # says who is asking; older portals don't have it
+            call(*PORTAL, "org.freedesktop.host.portal.Registry", "Register", V("(sa{sv})", ("alfredo", {})))
+        except GLib.Error:
+            pass
+
+    def _ask(self, iface, method, args_type, args, opts, timeout=30):
+        self.n += 1
+        token = f"alfred{os.getpid()}_{self.n}"
+        path = f"/org/freedesktop/portal/desktop/request/{BUS.get_unique_name()[1:].replace('.', '_')}/{token}"
+        got, ev = [], threading.Event()
+
+        def answer(_c, _s, _p, _i, _sig, params):
+            got.append(params.unpack())
+            ev.set()
+        sub = BUS.signal_subscribe(PORTAL[0], "org.freedesktop.portal.Request", "Response", path, None, 0, answer)
+        try:
+            call(*PORTAL, iface, method, V(args_type, (*args, {**opts, "handle_token": V("s", token)})))
+            if not ev.wait(timeout):
+                raise RuntimeError("Nobody answered the desktop's question about sharing the screen.")
+        finally:
+            BUS.signal_unsubscribe(sub)
+        code, res = got[0]
+        if code:
+            raise RuntimeError("The person didn't allow it in the desktop's window." if code == 1 else "The desktop refused to share the screen.")
+        return res
+
+    def start(self, token):
+        r = self._ask(self.RD, "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", f"alfred{os.getpid()}")})
+        self.session = r["session_handle"]
+        BUS.signal_subscribe(PORTAL[0], "org.freedesktop.portal.Session", "Closed", self.session, None, 0, lambda *_: self.on_closed())
+        opts = {"types": V("u", 3), "persist_mode": V("u", 2)}
+        if token:
+            opts["restore_token"] = V("s", token)
+        self._ask(self.RD, "SelectDevices", "(oa{sv})", (self.session,), opts)
+        self._ask(self.SC, "SelectSources", "(oa{sv})", (self.session,),
+                  {"types": V("u", 1), "multiple": V("b", True), "cursor_mode": V("u", 2)})
+        r = self._ask(self.RD, "Start", "(osa{sv})", (self.session, ""), {}, timeout=120)
+        if int(r.get("devices", 0)) & 3 != 3:
+            raise RuntimeError("The desktop shared the screen but not the mouse and keyboard. Allow remote interaction in its window.")
+        res, fds = BUS.call_with_unix_fd_list_sync(*PORTAL, self.SC, "OpenPipeWireRemote", V("(oa{sv})", (self.session, {})),
+                                                   GLib.VariantType("(h)"), Gio.DBusCallFlags.NONE, 10000, None, None)
+        fd = fds.get(res.unpack()[0])
+        streams = r.get("streams") or []
+        if not streams:
+            raise RuntimeError("No screen was chosen in the desktop's window.")
+        return [Screen(node, p.get("size", (0, 0)), p.get("position", (0, 0)), node, os.dup(fd)) for node, p in streams], r.get("restore_token", "")
+
+    def _do(self, method, kind, *args):
+        call(*PORTAL, self.RD, method, V("(oa{sv}" + kind + ")", (self.session, {}, *args)))
+
+    def move(self, stream, x, y): self._do("NotifyPointerMotionAbsolute", "udd", stream, x, y)
+    def button(self, b, down): self._do("NotifyPointerButton", "iu", b, int(down))
+    def scroll(self, axis, n): self._do("NotifyPointerAxisDiscrete", "ui", axis, n)
+    def key(self, sym, down): self._do("NotifyKeyboardKeysym", "iu", sym, int(down))
+
+    def stop(self):
+        if self.session:
+            try:
+                call(PORTAL[0], self.session, "org.freedesktop.portal.Session", "Close", None)
+            except GLib.Error:
+                pass
+
+
+class Mutter:
+    """Straight to GNOME's compositor, no question asked. Tests only."""
+    RD, SC = "org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.ScreenCast"
+
+    def __init__(self, on_closed):
+        self.on_closed = on_closed
+
+    def start(self, _token):
+        self.path = call(self.RD, "/org/gnome/Mutter/RemoteDesktop", self.RD, "CreateSession", None, "(o)").unpack()[0]
+        sid = call(self.RD, self.path, "org.freedesktop.DBus.Properties", "Get", V("(ss)", (self.RD + ".Session", "SessionId"))).unpack()[0]
+        sc = call(self.SC, "/org/gnome/Mutter/ScreenCast", self.SC, "CreateSession", V("(a{sv})", ({"remote-desktop-session-id": V("s", sid)},))).unpack()[0]
+        self.stream = call(self.SC, sc, self.SC + ".Session", "RecordMonitor", V("(sa{sv})", ("", {"cursor-mode": V("u", 1)}))).unpack()[0]
+        node, ev = [], threading.Event()
+        BUS.signal_subscribe(self.SC, self.SC + ".Stream", "PipeWireStreamAdded", self.stream, None, 0,
+                             lambda *a: (node.append(a[5].unpack()[0]), ev.set()))
+        BUS.signal_subscribe(self.RD, self.RD + ".Session", "Closed", self.path, None, 0, lambda *_: self.on_closed())
+        self._do("Start", None)
+        if not ev.wait(5):
+            raise RuntimeError("No stream")
+        p = call(self.SC, self.stream, "org.freedesktop.DBus.Properties", "Get", V("(ss)", (self.SC + ".Stream", "Parameters"))).unpack()[0]
+        return [Screen(node[0], p.get("size", (1280, 800)), (0, 0), self.stream)], ""
+
+    def _do(self, method, args):
+        call(self.RD, self.path, self.RD + ".Session", method, args)
+
+    def move(self, stream, x, y): self._do("NotifyPointerMotionAbsolute", V("(sdd)", (stream, x, y)))
+    def button(self, b, down): self._do("NotifyPointerButton", V("(ib)", (b, down)))
+    def scroll(self, axis, n): self._do("NotifyPointerAxisDiscrete", V("(ui)", (axis, n)))
+    def key(self, sym, down): self._do("NotifyKeyboardKeysym", V("(ub)", (sym, down)))
+
+    def stop(self):
+        try:
+            self._do("Stop", None)
+        except GLib.Error:
+            pass
+
+
+class Hands:
+    def __init__(self):
+        self.back, self.screens, self.ours, self.taken, self.last = None, [], 0.0, False, (0, 0)
+        self.live, self.held = False, []
+
+    # ---- the person comes first ----
+    def _idle(self):
+        r = call("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor", "GetIdletime", None, "(t)")
+        return r.unpack()[0] / 1000
+
+    def watch(self):
+        """Several times a second: was there activity on this computer that wasn't ours?"""
+        while True:
+            time.sleep(0.08)
+            if self.live and not self.taken:
+                self.check()
+
+    def check(self):
+        if self.taken:
+            return True
+        try:
+            before = self.ours
+            last = time.monotonic() - self._idle()
+        except GLib.Error:
+            return False  # not GNOME: the sharing sign and Stop still work
+        if self.live and before == self.ours and last > before + OURS:
+            self.taken = True
+            put({"event": "taken"})
+        return self.taken
+
+    def mine(self, fn, *a):
+        if self.taken:
+            raise Taken
+        self.ours = time.monotonic()
+        fn(*a)
+        self.ours = time.monotonic()
+
+    # ---- requests ----
+    def start(self, req):
+        Gst.init(None)
+        self.back = (Mutter if os.environ.get("ALFREDO_HANDS_BACKEND") == "mutter" else Portal)(self.closed)
+        self.screens, token = self.back.start(req.get("token") or "")
+        s = self.screens[0]
+        w, h = s.size if s.size[0] else s.frame()[:2]
+        for i in (0, 1):  # a new mouse's and a new keyboard's first moments get lost: let it be these
+            self.back.move(s.stream, w / 2 + i, h / 2)
+            time.sleep(0.08)
+        for down in (True, False):
+            self.back.key(KEYS["shift"], down)
+            time.sleep(0.08)
+        self.ours, self.taken, self.live = time.monotonic() + 0.5, False, True
+        return {"token": token, "guarded": front_app() is not None, "screens": len(self.screens), **self.look(req)}
+
+    def closed(self):
+        self.live = False
+        put({"event": "closed"})
+
+    def screen(self, req):
+        n = int(req.get("screen") or 1)
+        if not 1 <= n <= len(self.screens):
+            raise ValueError(f"There are {len(self.screens)} screens.")
+        return self.screens[n - 1]
+
+    def look(self, req):
+        s = self.screen(req)
+        w, h, jpg = s.frame()
+        s.shown = (w, h)
+        return {"width": w, "height": h, "image": base64.b64encode(jpg).decode()}
+
+    def point(self, s, x, y):
+        w, h = getattr(s, "shown", None) or s.frame()[:2]
+        x, y = float(x), float(y)
+        if not (0 <= x < w and 0 <= y < h):
+            raise ValueError(f"({x:g}, {y:g}) is outside the {w}x{h} picture.")
+        sw, sh = s.size if s.size[0] else (w, h)
+        self.mine(self.back.move, s.stream, x * sw / w, y * sh / h)
+
+    def press(self, sym, down):
+        self.mine(self.back.key, sym, down)
+        (self.held.append if down else self.held.remove)(sym)
+
+    def combo(self, text):
+        if text.replace(" ", "").lower() in ("alt+f2", "f2+alt"):
+            raise ValueError("Not the desktop's command box; use your own shell tool.")
+        syms = []
+        for part in ([text] if len(text) == 1 else text.split("+")):
+            k = part.strip().lower()
+            if k in KEYS:
+                syms.append(KEYS[k])
+            elif len(k) == 1:
+                syms.append(sym_of(k))
+            else:
+                raise ValueError(f"I don't know the key {part!r}.")
+        for y in syms:
+            self.press(y, True)
+        for y in reversed(syms):
+            self.press(y, False)
+
+    def may_type(self):
+        app = front_app()
+        if app and TERMINAL.search(app):
+            raise ValueError("A terminal has the keyboard. Commands go through your own shell tool, where they're checked; don't type them here.")
+        if app and ALFRED.search(app):
+            raise ValueError("Alfred's own window has the keyboard. You don't work your own controls.")
+
+    def one(self, s, a):
+        do = a.get("do")
+        if do in ("click", "double_click", "right_click", "middle_click", "move"):
+            if a.get("x") is not None:
+                self.point(s, a["x"], a["y"])
+                time.sleep(0.06)
+            if do != "move":
+                b = BUTTONS[{"right_click": "right", "middle_click": "middle"}.get(do, "left")]
+                for i in range(2 if do == "double_click" else 1):
+                    self.mine(self.back.button, b, True)
+                    try:
+                        time.sleep(0.04)
+                    finally:
+                        self.back.button(b, False)
+                    self.ours = time.monotonic()
+                    time.sleep(0.04)
+        elif do == "drag":
+            self.point(s, a["x"], a["y"])
+            self.mine(self.back.button, BUTTONS["left"], True)
+            try:
+                for i in range(1, 13):
+                    self.point(s, a["x"] + (a["to_x"] - a["x"]) * i / 12, a["y"] + (a["to_y"] - a["y"]) * i / 12)
+                    time.sleep(0.015)
+            finally:
+                self.back.button(BUTTONS["left"], False)
+        elif do == "scroll":
+            if a.get("x") is not None:
+                self.point(s, a["x"], a["y"])
+            n = max(-30, min(30, int(a.get("amount") or 3)))
+            for _ in range(abs(n)):
+                self.mine(self.back.scroll, 1 if a.get("sideways") else 0, 1 if n > 0 else -1)
+                time.sleep(0.012)
+        elif do == "type" and (len(a.get("text") or "") > 400 or not str(a.get("text") or "").isascii()):
+            self.may_type()
+            old = clipboard()
+            clip("wl-copy", "--type", "text/plain;charset=utf-8", data=str(a["text"]).encode())  # letters the layout lacks, or a lot of them
+            self.ours = time.monotonic()
+            self.combo("ctrl+v")
+            time.sleep(0.35)
+            if old:
+                clip("wl-copy", "--type", old[0], data=old[1])
+        elif do == "type":
+            self.may_type()
+            for ch in str(a.get("text") or ""):
+                y = 0xff0d if ch == "\n" else 0xff09 if ch == "\t" else sym_of(ch)
+                self.press(y, True)
+                self.press(y, False)
+                time.sleep(0.004)
+        elif do == "key":
+            self.may_type()
+            for _ in range(max(1, min(50, int(a.get("times") or 1)))):
+                self.combo(str(a.get("text") or ""))
+                time.sleep(0.01)
+        elif do == "wait":
+            end = time.monotonic() + max(0.05, min(10.0, float(a.get("seconds") or 1)))
+            while time.monotonic() < end and not self.taken:
+                time.sleep(0.05)
+        else:
+            raise ValueError(f"I don't know how to {do!r}.")
+
+    def act(self, req):
+        s, done, err = self.screen(req), 0, ""
+        t0 = time.monotonic()
+        try:
+            for a in req.get("actions") or []:
+                if not self.live or self.check():
+                    raise Taken
+                self.one(s, a)
+                done += 1
+        except Taken:
+            err = "taken"
+        except (ValueError, KeyError, TypeError) as e:
+            err = str(e) or type(e).__name__
+        finally:
+            for y in reversed(self.held):  # never leave a key down
+                try:
+                    self.back.key(y, False)
+                except GLib.Error:
+                    pass
+            self.held.clear()
+            self.ours = time.monotonic()
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < 1.6:  # the picture after things have come to rest
+            time.sleep(0.05)
+            if time.monotonic() - max(s.at, t1) > 0.3:
+                break
+        return {"done": done, "error": err, "ms": round((time.monotonic() - t0) * 1000), **self.look(req)}
+
+    def resume(self, _req):
+        self.ours, self.taken = time.monotonic(), False
+        return {}
+
+    def stop(self, _req=None):
+        self.live = False
+        for s in self.screens:
+            s.close()
+        if self.back:
+            self.back.stop()
+        return {}
+
+
+def sym_of(ch):
+    o = ord(ch)
+    return o if 0x20 <= o <= 0x7e or 0xa0 <= o <= 0xff else 0x01000000 | o
+
+
+def front_app():
+    """The program that gets the keys, from Alfred's GNOME extension; None when it can't be told."""
+    try:
+        return call("app.alfredo.Shell", "/app/alfredo/Shell", "app.alfredo.Shell", "Focus", None, "(s)", 1500).unpack()[0]
+    except GLib.Error:
+        return None
+
+
+def clip(*cmd, data=None):
+    try:
+        r = subprocess.run(cmd, input=data, timeout=4, stderr=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE if cmd[0] == "wl-paste" else subprocess.DEVNULL)
+        return r.stdout if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def clipboard():
+    """What's in it now, to put back afterwards: (kind, bytes), or None."""
+    kinds = (clip("wl-paste", "--list-types") or b"").decode("utf-8", "replace").split("\n")
+    kind = next((k for k in kinds if k.startswith("text/plain")), next((k for k in kinds if "/" in k), ""))
+    data = clip("wl-paste", "--no-newline", "--type", kind) if kind else None
+    return (kind, data) if data else None
+
+
+def main():
+    hands, todo = Hands(), queue.Queue()
+
+    def read():
+        for ln in sys.stdin:
+            todo.put(ln)
+        todo.put(None)
+
+    def work():
+        while True:
+            ln = todo.get()
+            if ln is None:
+                break
+            req = {}
+            try:
+                req = json.loads(ln)
+                fn = {"start": hands.start, "look": hands.look, "act": hands.act,
+                      "resume": hands.resume, "stop": hands.stop}[req["cmd"]]
+                put({"id": req.get("id"), "ok": True, **fn(req)})
+            except Exception as e:
+                put({"id": req.get("id"), "ok": False, "error": getattr(e, "message", "") or str(e) or type(e).__name__})
+        hands.stop()
+        loop.quit()
+
+    loop = GLib.MainLoop()
+    for fn in (read, work, hands.watch):
+        threading.Thread(target=fn, daemon=True).start()
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

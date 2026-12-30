@@ -319,7 +319,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (code == NOTIFY_REQUEST) { AlfredoService.start(this); web.reload(); return; } // reconnect with what was allowed
         if (code != MIC_REQUEST) return;
         boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-        if (ok && pendingRecord) startRecording();
+        if (ok && pendingRecord && recHold) voice("error", JSONObject.quote("The microphone is ready. Hold to talk.")); // they let go for the question
+        else if (ok && pendingRecord) startRecording();
         else if (ok && pendingLang != null) listen(pendingLang);
         else voice("error", JSONObject.quote("Alfred needs the microphone to hear you. Allow it in Settings, or type instead."));
         pendingLang = null;
@@ -327,6 +328,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     // ---- recording for Whisper: stop after 1.4 s of quiet once speech was heard, 8 s if nothing, 30 s at most ----
+    private boolean recHold;  // push to talk: records until let go, however quiet
+
     private void startRecording() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingRecord = true;
@@ -363,6 +366,11 @@ public class MainActivity extends Activity implements SensorEventListener {
             voice("level", String.valueOf(level));
             long now = android.os.SystemClock.uptimeMillis();
             if (level > 0.12f) { recHeard = true; recQuietSince = now; }
+            if (recHold) {
+                if (now - recStart > 120000) { finishRecording(); return; }
+                recHandler.postDelayed(this, 100);
+                return;
+            }
             if ((recHeard && now - recQuietSince > 1400) || (!recHeard && now - recStart > 8000) || now - recStart > 30000) { finishRecording(); return; }
             recHandler.postDelayed(this, 100);
         }
@@ -371,7 +379,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void finishRecording() {
         if (recorder == null) return;
         recHandler.removeCallbacks(recTick);
-        boolean heard = recHeard && !recCancelled;
+        boolean heard = (recHeard || recHold && android.os.SystemClock.uptimeMillis() - recStart > 500) && !recCancelled;
         try { recorder.stop(); } catch (RuntimeException e) { heard = false; } // stop() throws if nothing was captured
         java.io.File f = recFile;
         releaseRecorder();
@@ -430,7 +438,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         @JavascriptInterface public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
         @JavascriptInterface public void startListening(String lang) { runOnUiThread(() -> listen(lang)); }
         @JavascriptInterface public void stopListening() { runOnUiThread(() -> { if (recognizer != null) recognizer.stopListening(); }); }
-        @JavascriptInterface public void startRecording() { runOnUiThread(MainActivity.this::startRecording); }
+        @JavascriptInterface public void startHold() { runOnUiThread(() -> { recHold = true; MainActivity.this.startRecording(); }); }
+        @JavascriptInterface public void startRecording() { runOnUiThread(() -> { recHold = false; MainActivity.this.startRecording(); }); }
         @JavascriptInterface public void finishRecording() { runOnUiThread(MainActivity.this::finishRecording); }
         @JavascriptInterface public void cancelRecording() { runOnUiThread(() -> { recCancelled = true; finishRecording(); }); }
 
