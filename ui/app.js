@@ -7,7 +7,6 @@ import { makeVault } from "./vault.js";
 import { makeMattermost } from "./mattermost.js";
 import { makeCrew } from "./crew.js";
 import { makeComputers } from "./computers.js";
-import { startSky } from "./sky.js";
 import { startDeck } from "./deck.js";
 import { makeCanvas, makeCmdK } from "./canvas.js";
 
@@ -67,7 +66,6 @@ const api = (path, opts = {}) => fetch(cfg.server.replace(/\/$/, "") + path, {
 
 // ---------- the drop ----------
 const drop = new Drop($("drop"), { onTap: () => { if (!ptt.held && !ptt.swallow) toggleListening(); } });
-startSky($("sky"));
 // tr is defined further down: the deck asks for words only after its first reading comes back
 const deck = startDeck($("deck"), {
   api,
