@@ -40,6 +40,12 @@ def model(monkeypatch):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": {"message": "Unrecognized request argument supplied: reasoning_effort"}}).encode())
                 return
+            if getattr(m, "no_vision", False) and any(isinstance(x.get("content"), list) for x in body["messages"]):
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": {"message": "This model does not support image input"}}).encode())
+                return
             if m.status != 200:
                 self.send_response(m.status)
                 self.send_header("Content-Type", "application/json")

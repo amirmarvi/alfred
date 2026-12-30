@@ -190,10 +190,35 @@ function md(src) {
 function stick() { const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160; return () => { if (near) log.scrollTop = log.scrollHeight; else if (!document.body.classList.contains("is-empty")) $("jump").hidden = false; }; }
 function add(el) { log.querySelector(".empty-state")?.remove(); if (!el.classList.contains("stepgroup")) foldSteps(); const s = stick(); log.append(el); if (liveP) log.append(live); document.body.classList.remove("is-empty"); s(); refreshState(); return el; }
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-function userMsg(text, ts) {
+function userMsg(text, ts, files) {
   const d = document.createElement("div"); d.className = "msg user";
-  d.innerHTML = `<p dir="auto">${esc(text)}</p>${ts ? `<time>${esc(clock(ts))}</time>` : ""}`;
+  d.innerHTML = `${files?.length ? `<div class="msg-files"></div>` : ""}<p dir="auto">${esc(text)}</p>${ts ? `<time>${esc(clock(ts))}</time>` : ""}`;
+  if (files?.length) {
+    const box = d.querySelector(".msg-files");
+    files.forEach((f) => box.append(attachThumb(f)));
+  }
   return add(d);
+}
+// An attachment in a sent message: an image's thumbnail (fetched with the device key, so a blob URL), else a name chip.
+const thumbCache = new Map();
+function attachThumb(f) {
+  const isImg = /^image\//.test(f.mime || "");
+  const el = document.createElement(isImg ? "button" : "span");
+  el.className = isImg ? "att-thumb" : "att-chip";
+  if (!isImg) { el.innerHTML = `<b>${esc((f.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase())}</b><span dir="auto">${esc(f.name)}</span>`; return el; }
+  el.type = "button"; el.title = f.name; el.setAttribute("aria-label", f.name);
+  const img = document.createElement("img"); img.alt = f.name; img.loading = "lazy"; el.append(img);
+  const url = thumbCache.get(f.file) || api(`/api/uploads/${encodeURIComponent(f.file)}`).then((r) => r.ok ? r.blob() : Promise.reject()).then((b) => URL.createObjectURL(b));
+  thumbCache.set(f.file, url);
+  url.then((u) => { img.src = u; el.onclick = () => viewImage(u, f.name); }, () => { thumbCache.delete(f.file); el.classList.add("gone"); el.title = tr("That file is no longer available"); });
+  return el;
+}
+function viewImage(url, name) {
+  const v = document.createElement("div"); v.className = "img-view"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", name);
+  v.innerHTML = `<img alt="${esc(name)}" src="${url}"><button type="button" aria-label="Close">×</button>`;
+  const close = () => { v.remove(); removeEventListener("keydown", esc_); };
+  const esc_ = (e) => { if (e.key === "Escape") close(); };
+  v.onclick = close; addEventListener("keydown", esc_); document.body.append(v);
 }
 // a short confirmation at the bottom of the screen ("Copied")
 let toastTimer = 0;
@@ -312,7 +337,7 @@ function handle(ev, replay = false) {
       current = null;
       if (ev.rule && ev.kind === "task") { const d = document.createElement("div"); d.className = "alert rule-run task-note"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">${esc(ev.rule)} finished, ${esc(ev.at)}. <button class="link" type="button">Open the task</button></p>`; d.querySelector("button").onclick = () => panels.task(ev.task); add(d); }
       else if (ev.rule) { const d = document.createElement("div"); d.className = "alert rule-run"; d.innerHTML = `<i aria-hidden="true"></i><p dir="auto">Daily rule, ${esc(ev.at)}: <b>${esc(ev.rule)}</b></p>`; add(d); }
-      else userMsg(ev.text, ev.ts);
+      else userMsg(ev.text, ev.ts, ev.files);
       break;
     case "rituals": if (!replay) renderRituals(ev.items); break;
     case "delta": {
@@ -505,10 +530,19 @@ function send(obj) {
   if (ws?.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
   note("Alfred is offline. Check the connection to your computer.", true); return false;
 }
+const MAX_ATTACH = 6;
+let tray = [];  // attachments waiting for the next message (see sendFile)
 function sayText(text, viaVoice = false) {
-  text = text.trim(); if (!text) return;
+  text = text.trim();
+  if (tray.some((a) => !a.file)) { note(tr("Still sending the attachments. A moment…"), true); return false; }
+  const files = tray.map((a) => a.file);
+  if (!text && !files.length) return false;
   voiceTurn = viaVoice;
-  if (send({ type: "say", text, cid: CID, voice: viaVoice })) { busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` }); }
+  if (send({ type: "say", text, cid: CID, voice: viaVoice, ...(files.length ? { files } : {}) })) {
+    busy = true; showProgress({ phase: "waiting", text: `Sending to ${engineName}` });
+    clearTray(); return true;
+  }
+  return false;
 }
 
 // ---------- composer ----------
@@ -522,7 +556,7 @@ addEventListener("resize", () => { if (innerHeight < lastH && document.activeEle
 const enterIsNewline = !!native || (matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches);
 if (enterIsNewline) input.setAttribute("enterkeyhint", "enter");
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !enterIsNewline) { e.preventDefault(); $("composer").requestSubmit(); } });
-$("composer").onsubmit = (e) => { e.preventDefault(); sayText(input.value); input.value = ""; input.style.height = "auto"; };
+$("composer").onsubmit = (e) => { e.preventDefault(); if (sayText(input.value) !== false) { input.value = ""; input.style.height = "auto"; } };
 $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
 
 // ---------- voice in ----------
@@ -556,7 +590,7 @@ const FA = {
   "Brief me now": "خلاصه‌ی وضعیت", "Projects": "پروژه‌ها", "Activity and cost": "فعالیت و هزینه",
   "What Alfred knows": "چیزهایی که آلفرد می‌داند", "Skills": "مهارت‌ها", "Integrations": "اتصال‌ها", "Automations": "خودکارسازی‌ها", "Calendar & Focus": "تقویم و تمرکز", "Past conversations": "گفتگوهای قبلی", "Model and effort": "مدل و میزان تلاش", "Conversation": "گفتگو", "Alfred": "آلفرد", "Access": "دسترسی", "Ask first": "اول بپرس", "Risky only": "فقط پرخطرها", "Full": "کامل", "Settings": "تنظیمات",
   "Read replies aloud": "خواندن پاسخ‌ها با صدا", "Keep listening after a reply": "گوش دادن بعد از پاسخ", "type": "نوشتن", "menu": "منو", "Latest": "تازه‌ترین",
-  "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
+  "Drop a file to send it to Alfred": "فایل را رها کنید تا برای آلفرد فرستاده شود", "Remove": "حذف", "Still sending the attachments. A moment…": "پیوست‌ها هنوز در حال ارسال‌اند. یک لحظه…", "Files up to 15 MB.": "فایل‌ها تا ۱۵ مگابایت.", "Up to 6 attachments in one message.": "حداکثر ۶ پیوست در یک پیام.", "That file is no longer available": "این فایل دیگر در دسترس نیست", "Attach images or files": "پیوست تصویر یا فایل", "Copied": "کپی شد", "What can I do for you?": "چه کاری برایتان انجام دهم؟", "Ask anything, or pick up where you left off:": "هر چه می‌خواهید بپرسید، یا از جایی که ماندید ادامه دهید:",
   "Ask anything: check the servers, find a file, write a report.": "هر چه می‌خواهید بپرسید: سرورها را بررسی کند، فایلی پیدا کند، گزارشی بنویسد.", "All past conversations": "همه‌ی گفتگوهای قبلی", "Couldn't open it. Check the connection.": "باز نشد. اتصال را بررسی کنید.", "Copy": "کپی", "Copy code": "کپی کد",
   "New conversation. The last one is in Past conversations.": "گفتگوی تازه. قبلی در گفتگوهای قبلی است.", "Couldn't change it. Check the connection.": "تغییر نکرد. اتصال را بررسی کنید.", "Setup guide": "راهنمای راه‌اندازی", "Check for updates": "بررسی به‌روزرسانی", "Devices": "دستگاه‌ها", "Desk mode": "حالت رومیزی",
   "New conversation": "گفت‌وگوی تازه", "Pair a phone": "اتصال گوشی", "Change server": "تغییر سرور",
@@ -1447,7 +1481,7 @@ addEventListener("keydown", (e) => {
   if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newConversation(); return; }
   if (e.key === "/" && !typing && !mod && $("drawer").hidden && $("sheet").hidden && !cmdk.isOpen()) { e.preventDefault(); input.focus(); }
 });
-$("file").onchange = () => { const f = $("file").files[0]; $("file").value = ""; if (f) sendFile(f); };
+$("file").onchange = () => { const fs = [...$("file").files]; $("file").value = ""; fs.forEach(sendFile); };
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
 addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $("dropzone").hidden = false; });
@@ -1455,24 +1489,47 @@ addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $("dropzone").hidden = true; } });
 addEventListener("drop", (e) => {
   if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; $("dropzone").hidden = true;
-  [...e.dataTransfer.files].slice(0, 5).forEach(sendFile);
+  [...e.dataTransfer.files].forEach(sendFile);
 });
 input.addEventListener("paste", (e) => {
-  const f = [...(e.clipboardData?.files || [])][0]; if (!f) return;
-  e.preventDefault(); sendFile(f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}.png`, { type: f.type }));
+  const fs = [...(e.clipboardData?.files || [])]; if (!fs.length) return;
+  e.preventDefault();
+  fs.forEach((f, i) => sendFile(f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}-${i}.png`, { type: f.type })));
 });
+// Attachments wait in the tray above the message box (uploaded at once) and go with the next message,
+// the way Claude and Codex take them: several at a time, removable, the prompt written after.
+function renderTray() {
+  const t = $("attach-tray");
+  t.hidden = !tray.length; t.innerHTML = "";
+  tray.forEach((a) => {
+    const c = document.createElement("div");
+    c.className = "tray-item" + (a.file ? "" : " loading");
+    c.innerHTML = a.url ? `<img alt="">` : `<b>${esc((a.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase())}</b>`;
+    if (a.url) c.querySelector("img").src = a.url;
+    c.title = a.name;
+    const x = document.createElement("button"); x.type = "button"; x.className = "tray-x"; x.textContent = "×";
+    x.setAttribute("aria-label", `${tr("Remove")} ${a.name}`);
+    x.onclick = () => { tray = tray.filter((o) => o !== a); if (a.url) URL.revokeObjectURL(a.url); renderTray(); input.focus(); };
+    c.append(x); t.append(c);
+  });
+}
+function clearTray() { tray.forEach((a) => a.url && URL.revokeObjectURL(a.url)); tray = []; renderTray(); }  // the sent message's thumbnails load from the computer
 async function sendFile(f) {
-  if (f.size > 15 * 1024 * 1024) return note("Files up to 15 MB.", true);
-  const n = note(`Sending ${f.name}…`);
+  if (f.size > 15 * 1024 * 1024) return note(tr("Files up to 15 MB."), true);
+  if (tray.length >= MAX_ATTACH) return note(tr("Up to 6 attachments in one message."), true);
+  const a = { name: f.name, mime: f.type, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "", file: "" };
+  tray.push(a); renderTray();
   try {
     const r = await api("/api/upload", { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(f.name) } });
     if (!r.ok) throw 0;
-    const j = await r.json();
-    n.textContent = `Sent ${f.name}.`;
-    const ask = input.value.trim(); input.value = "";
-    sayText(`I've sent you a file: ${j.path}. ${ask || (f.type.startsWith("image/") ? "Look at it and tell me what matters." : "Have a look and summarise it.")}`);
-  } catch { n.textContent = `Couldn't send ${f.name}. Check the connection.`; n.classList.add("err"); }
-};
+    a.file = (await r.json()).file;
+    if (!tray.includes(a)) return;  // removed while it was uploading
+    renderTray(); input.focus();
+  } catch {
+    tray = tray.filter((o) => o !== a); renderTray();
+    note(`Couldn't send ${f.name}. Check the connection.`, true);
+  }
+}
 
 // ---------- the world's health, in the drop ----------
 let watch = null;

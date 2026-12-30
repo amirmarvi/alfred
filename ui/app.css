@@ -1682,3 +1682,37 @@ body[data-state="attention"] .mic-btn { color: var(--amber); border-color: rgba(
   }
   .mob-nav button[aria-pressed="true"] { color: var(--ink); background: rgba(129, 140, 248, .18); }
 }
+
+/* ---- attachments: the tray above the message box, and thumbnails in sent messages ---- */
+.composer { flex-wrap: wrap; }
+.attach-tray { flex: 1 0 100%; order: -1; display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 2px 6px; }
+.attach-tray[hidden] { display: none; }
+.tray-item { position: relative; width: 58px; height: 58px; border-radius: 10px; overflow: hidden; background: var(--solid, #181B23); border: 1px solid #2A2F3D; display: grid; place-items: center; flex: none; }
+.tray-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tray-item b { font-size: 11px; letter-spacing: .04em; color: var(--mute); }
+.tray-item.loading::after { content: ""; position: absolute; inset: 0; background: rgba(17, 19, 24, .55) linear-gradient(90deg, transparent, rgba(129, 140, 248, .35), transparent) 0 0 / 200% 100%; animation: tray-load 1.1s linear infinite; }
+@keyframes tray-load { to { background-position: -200% 0; } }
+.tray-x { position: absolute; top: 3px; inset-inline-end: 3px; width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0; background: rgba(17, 19, 24, .85); color: #F1F5F9; font-size: 14px; line-height: 20px; cursor: pointer; z-index: 1; }
+.tray-x:hover { background: var(--bad, #F87171); }
+.msg-files { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: min(420px, 85%); }
+.att-thumb { padding: 0; border: 1px solid #2A2F3D; border-radius: 12px; overflow: hidden; background: var(--solid, #181B23); width: 132px; height: 132px; cursor: zoom-in; }
+.msg-files .att-thumb:only-child { width: auto; height: auto; max-width: 280px; max-height: 280px; }
+.att-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.msg-files .att-thumb:only-child img { max-width: 280px; max-height: 280px; object-fit: contain; }
+.att-thumb.gone { cursor: default; opacity: .45; }
+.att-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px; border: 1px solid #2A2F3D; border-radius: 10px; background: var(--solid, #181B23); font-size: 13px; max-width: 260px; }
+.att-chip b { font-size: 10.5px; color: var(--lens, #818CF8); }
+.att-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-view { position: fixed; inset: 0; z-index: 1000; background: rgba(5, 6, 9, .88); display: grid; place-items: center; cursor: zoom-out; padding: 24px; }
+.img-view img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+.img-view button { position: absolute; top: 14px; inset-inline-end: 16px; width: 38px; height: 38px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .1); color: #F1F5F9; font-size: 22px; cursor: pointer; }
+
+/* ---- phone top bar: the old design hid the wordmark on the phone and gave the computer chip cut corners,
+   which left an empty capsule on the left and a border drawn off the chip's box ---- */
+body.is-native .wordmark { display: inline-flex !important; visibility: visible !important; }
+body.is-native .pc-chip { clip-path: none; border-radius: 10px; border-color: #2D3343; background: rgba(255, 255, 255, .04); }
+body.is-native .pc-chip:hover { background: rgba(255, 255, 255, .07); }
+@media (max-width: 360px) { body.is-native .hud-left { display: none; } }
+@media (max-width: 899px) {  /* the old room for the drop in the bar's corner; the drop isn't there in canvas/focus modes */
+  body.mode-canvas:not(.is-empty):not(.desk-mode) .bar, body.mode-focus:not(.is-empty):not(.desk-mode) .bar { padding-inline-start: 12px; }
+}

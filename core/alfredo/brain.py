@@ -42,7 +42,7 @@ from claude_agent_sdk import (
 from .accounts import Accounts, describe_limit, label
 from .antigravity import AntigravityEngine
 from .api_engine import ApiEngine, ApiError
-from . import brains, desktop, devops, documents, skills
+from . import attach, brains, desktop, devops, documents, skills
 from .codex import CodexEngine, limit_info
 from .conversations import Conversations
 from .guard import assess
@@ -816,12 +816,26 @@ class Butler:
         return got
 
     # ---- talking ----
-    async def say(self, text: str, cid: str | None) -> None:
-        await self.queue.put((text, cid, None))
+    async def say(self, text: str, cid: str | None, files: list | None = None) -> None:
+        """A request from a screen; `files` are paths of uploads attached to it (attach.resolve checks them)."""
+        await self.queue.put((text, cid, None, attach.resolve(files, self.uploads)))
+
+    def _claude_prompt(self, prompt: str, files: list):
+        """The prompt for the Claude SDK: plain text, or one user message with the attached images as image blocks."""
+        images = [a for a in files if a.image]
+        if not images:
+            return prompt
+        blocks = [{"type": "image", "source": {"type": "base64", "media_type": a.mime, "data": a.b64()}} for a in images]
+        self.media_bytes += sum(len(b["source"]["data"]) for b in blocks)  # counts toward the next compact
+
+        async def one():
+            yield {"type": "user", "message": {"role": "user", "content": [*blocks, {"type": "text", "text": prompt}]},
+                   "parent_tool_use_id": None}
+        return one()
 
     async def run_rule(self, rule: dict) -> None:
         """A daily rule's time has come: queue it like a request, but as a read-only turn."""
-        await self.queue.put((rule["prompt"], None, rule))
+        await self.queue.put((rule["prompt"], None, rule, []))
 
     async def interrupt(self) -> None:
         if self.api and self.busy:
@@ -843,7 +857,7 @@ class Butler:
 
     async def notice(self, text: str, rule: dict) -> None:
         """Something Alfred should hear and pass on (a handed-over task finished): a short, read-only turn."""
-        await self.queue.put((text, None, rule))
+        await self.queue.put((text, None, rule, []))
 
     async def _progress(self, phase: str, text: str) -> None:
         """Tell every screen what's happening now: sending, thinking, writing, running a step, retrying."""
@@ -881,8 +895,8 @@ class Butler:
 
     async def _run(self) -> None:
         while True:
-            text, cid, rule = await self.queue.get()
-            shown = {"type": "user", "text": text, **({"rule": rule["name"], "at": rule["at"], "kind": rule.get("kind", "rule"),
+            text, cid, rule, files = await self.queue.get()
+            shown = {"type": "user", "text": text, **({"files": [a.public() for a in files]} if files else {}), **({"rule": rule["name"], "at": rule["at"], "kind": rule.get("kind", "rule"),
                                                        **({"task": rule["task"]} if rule.get("task") else {})} if rule else {})}
             if self.records.over_cap():
                 await self._emit(shown)
@@ -898,7 +912,7 @@ class Butler:
             await self._progress("waiting", f"Sending to {self.engine_label}")
             stall = asyncio.create_task(self._watch_stall())
             final = ""
-            prompt = text
+            prompt = text + attach.note(files)
             if rule and rule.get("kind") == "task":
                 prompt = text  # the note already says what happened and what to do
             elif rule and rule.get("kind") == "trigger":
@@ -923,23 +937,23 @@ class Butler:
                 if self.engine == "api":
                     if not self.api:
                         await self._connect(quiet=False)
-                    final = await self.api.turn(prompt)
+                    final = await self.api.turn(prompt, files)
                 elif self.engine == "antigravity":
                     if not self.agy:
                         await self._connect(quiet=False)
-                    final = await self.agy.turn(prompt)
+                    final = await self.agy.turn(prompt, files)
                     if self.agy.session_id:
                         self.codex_threads[self.accounts.active()] = self.agy.session_id
                 elif self.engine == "codex":
                     if not self.codex:
                         await self._connect(quiet=False)
-                    final = await self.codex.turn(prompt)
+                    final = await self.codex.turn(prompt, files)
                     if self.codex.thread_id:
                         self.codex_threads[self.accounts.active()] = self.codex.thread_id
                 else:
                     if not self.client:
                         await self._connect()
-                    await self.client.query(prompt)
+                    await self.client.query(self._claude_prompt(prompt, files))
                     async for msg in self.client.receive_response():
                         final = await self._on_message(msg) or final
                 if handoff and self.handoff == handoff:

@@ -318,13 +318,14 @@ class CodexEngine:
         if self._done and not self._done.done():
             self._done.set_result(None)
 
-    async def turn(self, prompt: str) -> str:
-        """Run one turn to the end; returns the final words."""
+    async def turn(self, prompt: str, files: list | None = None) -> str:
+        """Run one turn to the end; returns the final words. Attached images go in as `localImage` inputs."""
         await self.ensure()
         self._final, self._error, self._items = "", "", {}
         self._usage = {"input_tokens": 0, "output_tokens": 0}
         self._done = asyncio.get_running_loop().create_future()
-        res = await self.srv.request("turn/start", {"threadId": self.thread_id, "input": [{"type": "text", "text": prompt}],
+        items = [{"type": "text", "text": prompt}] + [{"type": "localImage", "path": str(a.path)} for a in files or [] if a.image]
+        res = await self.srv.request("turn/start", {"threadId": self.thread_id, "input": items,
                                                     **({"model": self.model} if self.model else {}),
                                                     **({"effort": self.effort} if self.effort else {})})
         self.turn_id = (res or {}).get("turn", {}).get("id")

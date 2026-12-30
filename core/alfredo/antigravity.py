@@ -361,7 +361,9 @@ class AntigravityEngine:
         self.bridge = ToolBridge(self.butler)
         await self.bridge.start()
         self.srv = AcpServer({}, self._notify, self._request)
-        await self.srv.start()
+        init = await self.srv.start()
+        # ACP: the agent says whether a prompt may carry image blocks; without it, attachments go by path only
+        self.images = bool(((init or {}).get("agentCapabilities") or {}).get("promptCapabilities", {}).get("image"))
         res = None
         if self.session_id:
             try:
@@ -410,14 +412,17 @@ class AntigravityEngine:
             await self.bridge.close()
             self.bridge = None
 
-    async def turn(self, prompt: str) -> str:
-        """Run one turn to the end; returns the final words."""
+    async def turn(self, prompt: str, files: list | None = None) -> str:
+        """Run one turn to the end; returns the final words. Attached images go in as ACP image blocks if allowed."""
         await self.ensure()
+        blocks = [{"type": "text", "text": prompt}]
+        if getattr(self, "images", False):
+            blocks += [{"type": "image", "mimeType": a.mime, "data": a.b64()} for a in files or [] if a.image]
         self._buf, self._final, self._seen, self._done = [], "", set(), set()
         self._busy = True
         try:
             res = await self.srv.request("session/prompt", {"sessionId": self.session_id,
-                                                            "prompt": [{"type": "text", "text": prompt}]}, timeout=None)
+                                                            "prompt": blocks}, timeout=None)
         finally:
             self._busy = False
         await self._flush()

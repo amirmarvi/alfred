@@ -30,6 +30,7 @@ import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -66,6 +67,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     private long lastShake;
     private static final String HOST = "alfredo.local";
     private static final int MIC_REQUEST = 7;
+    private static final int FILE_REQUEST = 9;
+    private ValueCallback<Uri[]> filePick;  // the page's <input type=file> waiting for the chooser's answer
 
     private WebView web;
     private SpeechRecognizer recognizer;
@@ -108,7 +111,24 @@ public class MainActivity extends Activity implements SensorEventListener {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.addJavascriptInterface(new Bridge(), "AlfredoNative");
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            // The composer's paperclip: Android's own chooser (photos, camera apps, files), several at once.
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePick != null) filePick.onReceiveValue(null);
+                filePick = callback;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(Intent.createChooser(pick, null), FILE_REQUEST);
+                } catch (ActivityNotFoundException e) {
+                    filePick = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
@@ -274,6 +294,24 @@ public class MainActivity extends Activity implements SensorEventListener {
         i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L);
         recognizer.startListening(i);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != FILE_REQUEST || filePick == null) return;
+        Uri[] got = null;
+        if (result == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                int n = data.getClipData().getItemCount();
+                got = new Uri[n];
+                for (int i = 0; i < n; i++) got[i] = data.getClipData().getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                got = new Uri[]{data.getData()};
+            }
+        }
+        filePick.onReceiveValue(got);  // null = cancelled; the page's input must always hear back
+        filePick = null;
     }
 
     @Override

@@ -13,7 +13,9 @@ tool output is cut before it's kept.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -33,6 +35,7 @@ TOOL_PREFIX = "mcp__alfred__"
 MAX_STEPS = 30            # model calls in one turn before Alfred stops and says so
 KEEP_OUTPUT = 3000        # characters of a step's output the model gets (the screens get up to 4000)
 REPLY_TOKENS = 2048       # room kept for the answer
+IMAGE_TOKENS = 1600       # room kept per attached image (services count roughly 1-2K tokens each)
 CHARS_PER_TOKEN = 3.0     # a cautious estimate: no tokenizer here, and Persian runs denser than English
 
 API_NOTE = """
@@ -117,6 +120,7 @@ class ApiEngine:
     def __init__(self, butler, name: str, conf: dict, instructions: str):
         self.butler = butler
         self.name = name
+        self.no_vision = False  # set when the service refuses images; attachments then go by path only
         self.url = conf["url"].rstrip("/")
         self.key = conf.get("key", "")
         self.model = conf.get("model") or "default"
@@ -172,14 +176,42 @@ class ApiEngine:
                   for t in self.tools.values()]
         return own + alfred
 
+    def _pending_images(self) -> int:
+        last = next((m for m in reversed(self.history) if m.get("role") == "user"), {})
+        return 0 if self.no_vision else len(last.get("images") or [])
+
+    def _wire(self, msgs: list[dict]) -> list[dict]:
+        """Messages as the service takes them: no private keys; the newest user message's images as image_url parts."""
+        last = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+        out = []
+        for i, m in enumerate(msgs):
+            m = {k: v for k, v in m.items() if k != "images"}
+            if isinstance(m.get("content"), list):  # already wired (asked again without images)
+                m["content"] = next((p["text"] for p in m["content"] if p.get("type") == "text"), "")
+            imgs = msgs[i].get("images") if i == last and not self.no_vision else None
+            if imgs:
+                parts = [{"type": "text", "text": m["content"]}]
+                for p in imgs:
+                    try:
+                        data = base64.b64encode(Path(p).read_bytes()).decode()
+                    except OSError:
+                        continue
+                    mime = mimetypes.guess_type(p)[0] or "image/png"
+                    parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+                m["content"] = parts
+            out.append(m)
+        return out
+
     # ---- one turn ----
-    async def turn(self, prompt: str) -> str:
+    async def turn(self, prompt: str, files: list | None = None) -> str:
         b = self.butler
         if not self.key:
             raise ApiError(self.missing_key or "This account has no key yet.")
         self._stop.clear()
         self.lang = language(prompt.rsplit(")\n\n", 1)[-1])  # the person's own words, after any note Alfred put first
-        self.history.append({"role": "user", "content": prompt})
+        images = [str(a.path) for a in files or [] if a.image]
+        # the images ride along by path; _wire() turns the latest message's into image_url parts for the call
+        self.history.append({"role": "user", "content": prompt, **({"images": images} if images else {})})
         final = ""
         usage = {"input_tokens": 0, "output_tokens": 0}
         try:
@@ -216,7 +248,7 @@ class ApiEngine:
         b = self.butler
         system = {"role": "system", "content": self.instructions + f"\nThe person's latest message is in {self.lang}: write your reply in {self.lang}."}
         tools = self.tool_schemas()
-        msgs = fit(system, self.history, self.context - REPLY_TOKENS - tokens(tools))
+        msgs = self._wire(fit(system, self.history, self.context - REPLY_TOKENS - tokens(tools) - IMAGE_TOKENS * self._pending_images()))
         body = {"model": self.model, "messages": msgs, "tools": tools, "stream": True,
                 "stream_options": {"include_usage": True}}
         if self.cap_reply:  # the free brain's small window; other services pick their own (OpenAI's newer models refuse max_tokens)
@@ -236,6 +268,16 @@ class ApiEngine:
                 self.effort = ""
                 await b._emit({"type": "alert", "level": "warn", "kind": "account",
                                "text": f"{self.label} doesn't take an effort setting for {self.model}; carrying on without it."})
+                threading.Thread(target=self._stream, args=(body, loop, events), daemon=True).start()
+                continue
+            if (kind == "error" and getattr(data, "status", 0) in (400, 415, 422) and not self.no_vision
+                    and any(isinstance(m.get("content"), list) for m in body["messages"])
+                    and re.search(r"image|vision|multimodal|content|unsupported", str(data), re.I)):
+                # this model can't take images: ask again with the attachments named by path only
+                self.no_vision = True
+                body["messages"] = self._wire(body["messages"])
+                await b._emit({"type": "alert", "level": "warn", "kind": "account",
+                               "text": f"{self.model} can't look at images; it got the file paths instead."})
                 threading.Thread(target=self._stream, args=(body, loop, events), daemon=True).start()
                 continue
             if kind == "error":

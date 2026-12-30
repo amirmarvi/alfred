@@ -28,7 +28,7 @@ from .crewjobs import Jobs
 from .crewkit import Kit
 from .crewbox import BadEnvelope
 from .gate import vpn_state
-from . import desktop, skills
+from . import attach, desktop, skills
 from .login import Login
 from .mcp_hub import McpHub
 from .codex import CodexLogin
@@ -2011,7 +2011,21 @@ async def upload(request: Request):
     path = butler.uploads / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
     path.write_bytes(data)
     os.chmod(path, 0o600)
-    return {"path": str(path), "name": name, "size": len(data)}
+    return {"path": str(path), "file": path.name, "name": name, "size": len(data)}
+
+
+_ATTACHED = "Have a look at what I've attached and tell me what matters."  # a prompt that is only attachments
+
+
+@app.get("/api/uploads/{name}")
+async def upload_file(name: str, request: Request):
+    """An attachment sent with a prompt, for its thumbnail in the conversation (paired screens only)."""
+    _device(request)
+    found = attach.resolve([name], butler.uploads)
+    if not found or "/" in name:
+        raise HTTPException(404, "That file is no longer available")
+    a = found[0]
+    return FileResponse(a.path, media_type=a.mime, headers={"Cache-Control": "private, max-age=86400"})
 
 
 # ---- Alfred's own ears and voice (Whisper, Piper), on this PC ----
@@ -2102,9 +2116,9 @@ async def approve(body: dict, request: Request):
 @app.post("/api/say")
 async def say(body: dict, request: Request):
     _device(request)
-    text = str(body.get("text", "")).strip()
-    if text:
-        await butler.say(text[:8000], body.get("cid"))
+    text, files = str(body.get("text", "")).strip(), body.get("files") if isinstance(body.get("files"), list) else []
+    if text or files:
+        await butler.say(text[:8000] or _ATTACHED, body.get("cid"), files)
     return {"ok": True}
 
 
@@ -2129,8 +2143,9 @@ async def ws_endpoint(ws: WebSocket):
         while True:
             msg = json.loads(await ws.receive_text())
             kind = msg.get("type")
-            if kind == "say" and str(msg.get("text", "")).strip():
-                await butler.say(str(msg["text"])[:8000], msg.get("cid"))
+            files = msg.get("files") if isinstance(msg.get("files"), list) else []
+            if kind == "say" and (str(msg.get("text", "")).strip() or files):
+                await butler.say(str(msg.get("text", "")).strip()[:8000] or _ATTACHED, msg.get("cid"), files)
             elif kind == "approve":
                 aid, allow = str(msg.get("id")), bool(msg.get("allow"))
                 butler.answer(aid, allow, dev["name"]) or agents.answer(aid, allow, dev["name"]) or teams.answer(aid, allow, dev["name"]) or crew_jobs.answer(aid, allow, dev["name"]) or kit.answer(aid, allow, dev["name"])
