@@ -47,6 +47,9 @@ If the file has a mistake, Alfred closes all five features and says why, instead
 before rolling it out. This also tries each address and its certificate:
 
 ```
+# an installed Alfred on Linux
+PYTHONPATH=/opt/alfred/lib /opt/alfred/python/bin/python3 -m alfredo.company company.json
+# from the source, in core/
 python -m alfredo.company company.json
 ```
 
