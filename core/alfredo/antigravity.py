@@ -163,7 +163,7 @@ class AcpServer(AppServer):
         self._keep(self._drain_stderr())
         return await self.request("initialize", {
             "protocolVersion": 1, "clientInfo": CLIENT,
-            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, timeout=90)
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, timeout=45)
 
     async def _send(self, obj: dict) -> None:
         await super()._send({"jsonrpc": "2.0", **obj})
@@ -181,6 +181,7 @@ class ToolBridge:
         self.secret = secrets.token_urlsafe(24)
         self.server: asyncio.base_events.Server | None = None
         self.port = 0
+        self.inflight = 0
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -258,13 +259,31 @@ class ToolBridge:
         t = self.tools.get(name)
         if not t:
             return {"content": [{"type": "text", "text": f"No tool called {name}."}], "isError": True}
+        self.butler._heard = time.monotonic()
         res = await self.butler._can_use_tool(TOOL_PREFIX + name, args, None)
         if not isinstance(res, PermissionResultAllow):
             return {"content": [{"type": "text", "text": getattr(res, "message", "") or "Not allowed."}], "isError": True}
+        self.inflight += 1
+        stop_beat = asyncio.Event()
+
+        async def _beat() -> None:
+            while not stop_beat.is_set():
+                self.butler._heard = time.monotonic()
+                try:
+                    await asyncio.wait_for(stop_beat.wait(), 5.0)
+                except asyncio.TimeoutError:
+                    pass
+
+        beat_task = asyncio.create_task(_beat())
         try:
             out = await t.handler(args) or {}
         except Exception as e:
             return {"content": [{"type": "text", "text": f"{name} failed: {e}"}], "isError": True}
+        finally:
+            stop_beat.set()
+            beat_task.cancel()
+            self.inflight = max(0, self.inflight - 1)
+            self.butler._heard = time.monotonic()
         content = [c for c in out.get("content") or [] if isinstance(c, dict)] or [{"type": "text", "text": "Done."}]
         return {"content": content, "isError": bool(out.get("is_error"))}
 
@@ -352,6 +371,8 @@ class AntigravityEngine:
         self._final = ""
         self._seen: set[str] = set()
         self._done: set[str] = set()
+        self._saved_effort: str | None = None
+        self._idle_flush_task: asyncio.Task | None = None
 
     def _session_params(self) -> dict:
         return {"cwd": str(self.butler.workdir), "mcpServers": [self.bridge.spec()],
@@ -361,17 +382,20 @@ class AntigravityEngine:
         self.bridge = ToolBridge(self.butler)
         await self.bridge.start()
         self.srv = AcpServer({}, self._notify, self._request)
+        self.butler._heard = time.monotonic()
         init = await self.srv.start()
         # ACP: the agent says whether a prompt may carry image blocks; without it, attachments go by path only
         self.images = bool(((init or {}).get("agentCapabilities") or {}).get("promptCapabilities", {}).get("image"))
         res = None
         if self.session_id:
             try:
-                res = await self.srv.request("session/resume", {"sessionId": self.session_id, **self._session_params()}, timeout=120)
-            except (AppServerError, asyncio.TimeoutError):  # gone (cleaned up, or another sign-in): start afresh
+                self.butler._heard = time.monotonic()
+                res = await self.srv.request("session/resume", {"sessionId": self.session_id, **self._session_params()}, timeout=25)
+            except (AppServerError, asyncio.TimeoutError):  # gone, bloated, or another sign-in: start afresh fast
                 res = None
         if res is None:
-            res = await self.srv.request("session/new", self._session_params(), timeout=120)
+            self.butler._heard = time.monotonic()
+            res = await self.srv.request("session/new", self._session_params(), timeout=45)
             self.session_id = res["sessionId"]
         self.options = (res or {}).get("configOptions") or self.options
         await self.apply(self.model, self.effort)
@@ -399,12 +423,39 @@ class AntigravityEngine:
             if pick and pick != self._option("thought_level").get("currentValue"):
                 await self._set("thought_level", pick)
 
+    async def set_fast_gui(self, on: bool) -> None:
+        """Drop thinking level to 'low' during interactive GUI control so clicks take ~2-5s instead of 40-100s."""
+        if not self.srv or not self.srv.alive or not self.session_id:
+            return
+        opt = self._option("thought_level")
+        levels = [o.get("value") for o in opt.get("options") or []]
+        cur = opt.get("currentValue") or ""
+        if not levels:
+            return
+        try:
+            if on:
+                if "low" in levels and cur != "low":
+                    if self._saved_effort is None:
+                        self._saved_effort = cur
+                    await self._set("thought_level", "low")
+            elif self._saved_effort is not None:
+                restore = self.effort or self._saved_effort
+                self._saved_effort = None
+                pick = closest(restore, levels) if restore else None
+                if pick and pick != cur:
+                    await self._set("thought_level", pick)
+        except Exception:
+            pass
+
     async def ensure(self) -> None:
         if not self.srv or not self.srv.alive:
             await self.close()
             await self.connect()
 
     async def close(self) -> None:
+        if self._idle_flush_task and not self._idle_flush_task.done():
+            self._idle_flush_task.cancel()
+        self._idle_flush_task = None
         if self.srv:
             await self.srv.close()
             self.srv = None
@@ -420,10 +471,34 @@ class AntigravityEngine:
             blocks += [{"type": "image", "mimeType": a.mime, "data": a.b64()} for a in files or [] if a.image]
         self._buf, self._final, self._seen, self._done = [], "", set(), set()
         self._busy = True
+        self.butler._heard = time.monotonic()
+        req = asyncio.create_task(self.srv.request("session/prompt", {"sessionId": self.session_id, "prompt": blocks}, timeout=None))
+        # Guard against a permanently wedged `agy acp` RPC: if it sends zero chunks/thoughts/tools for 180s
+        # while no approval, human mouse pause, or local tool call is active, tear down and recover cleanly.
+        stall_limit = float(os.environ.get("ALFREDO_AGY_STALL_SECONDS", "180") or "180")
         try:
-            res = await self.srv.request("session/prompt", {"sessionId": self.session_id,
-                                                            "prompt": blocks}, timeout=None)
+            while not req.done():
+                try:
+                    res = await asyncio.wait_for(asyncio.shield(req), 5.0)
+                    break
+                except asyncio.TimeoutError:
+                    active_local = (
+                        bool(self.butler.pending)
+                        or bool(self.bridge and self.bridge.inflight > 0)
+                        or bool(self.butler.hands and self.butler.hands.state in ("paused", "waiting"))
+                    )
+                    if active_local:
+                        self.butler._heard = time.monotonic()
+                        continue
+                    if stall_limit > 0 and time.monotonic() - self.butler._heard >= stall_limit:
+                        req.cancel()
+                        await self.close()
+                        raise AppServerError("Antigravity stopped responding for 3 minutes, so Alfred reset the connection. Send your message again.")
+            else:
+                res = req.result()
         finally:
+            if not req.done():
+                req.cancel()
             self._busy = False
         await self._flush()
         u = (res or {}).get("usage") or {}
@@ -465,6 +540,22 @@ class AntigravityEngine:
                     await b._progress("writing", "Writing")
                 self._buf.append(c["text"])
                 await b.broadcast({"type": "delta", "text": c["text"]})
+                if not self._busy:
+                    # Unsolicited background-task update from agy while idle: flush once the burst settles.
+                    if self._idle_flush_task and not self._idle_flush_task.done():
+                        self._idle_flush_task.cancel()
+
+                    async def _flush_idle() -> None:
+                        try:
+                            await asyncio.sleep(1.0)
+                            if not self._busy and self._buf:
+                                await self._flush()
+                                await b._emit({"type": "turn_end", "text": self._final, "cid": None}, keep=False)
+                                b._save()
+                        except asyncio.CancelledError:
+                            pass
+
+                    self._idle_flush_task = asyncio.create_task(_flush_idle())
         elif kind == "agent_thought_chunk":
             b._heard = time.monotonic()
             if b.progress and b.progress["phase"] not in ("thinking", "running"):
@@ -481,10 +572,14 @@ class AntigravityEngine:
         b, tid = self.butler, str(up.get("toolCallId") or "")
         if not tid:
             return
+        b._heard = time.monotonic()
         status = up.get("status")
-        if tid not in self._seen and up.get("kind") == "read" and "/antigravity-cli/mcp/" in _path_of(up):
-            self._seen.add(tid)  # Antigravity reading its own copy of a tool's description: not a step worth showing
+        path = _path_of(up)
+        if tid not in self._seen and up.get("kind") == "read" and ("/antigravity-cli/mcp/" in path or "/.system_generated/steps/" in path):
+            self._seen.add(tid)  # Antigravity reading its own internal MCP schema or offloaded media file
             self._done.add(tid)
+            if "/.system_generated/steps/" in path:
+                await b._progress("thinking", "Inspecting screen")
             return
         if tid in self._done:
             return

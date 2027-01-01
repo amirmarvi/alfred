@@ -27,6 +27,13 @@ from .brain import Butler, is_read_only_command
 from .board import Board, BoardError, Choose
 from .atlas import Atlas
 from .coach import Coach
+from .radar import Radar, RadarError
+from .recall import Recall, RecallError
+from .workhub import WorkHub, WorkHubError
+from .meetings import Meetings, MeetingError
+from .nightshift import NightShift, NightShiftError
+from .media import MediaStudio, MediaError
+from .autopilot import Autopilot, AutopilotError
 from .company import company
 from .mattermost import ChatError, Mattermost
 from .calendar_sync import CalendarHub
@@ -34,10 +41,12 @@ from .crew import MAX_ENVELOPE, MAX_FILE, Crew
 from .crewjobs import Jobs
 from .crewkit import Kit
 from .crewbox import BadEnvelope
-from .gate import vpn_state
+from .gate import Gate, GateError, status_file
 from . import attach, desktop, skills
 from .login import Login
-from .hands import Hands
+from .hands import Hands, HandsError
+from .continuity import Continuity, ContinuityError
+from .remotelock import RemoteLock, RemoteLockError
 from .mcp_hub import McpHub
 from .codex import CodexLogin
 from .release import Releases, Updater
@@ -71,6 +80,7 @@ MAX_UPLOAD = 15 * 1024 * 1024
 HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
 auth = Auth(HOME)
 records = Records(HOME)
+gate = Gate(HOME, records.audit, is_readonly_cmd=is_read_only_command, status_path=status_file())
 sockets: dict[WebSocket, str] = {}  # socket -> device id
 hidden: set[WebSocket] = set()  # screens that said they're out of sight (the iPhone app in the background)
 outbox: dict[WebSocket, asyncio.Queue] = {}  # socket -> what's waiting to go out to it (see broadcast)
@@ -168,7 +178,20 @@ async def _sign_in_page(url: str) -> None:
 ops = OpsVault(vault, _sign_in_page, lambda text: butler.alert("info", text, "opsvault"))  # the company's OpsVault, read through the vault
 butler.ops = ops
 hands = Hands(HOME, broadcast)  # the mouse and keyboard, for the main conversation only (hands.py)
+remotelock = RemoteLock(HOME, records.audit)  # remote unlock & auto-relock across macOS/Linux/Windows (remotelock.py)
+
+
+async def _relock_after_hands() -> None:
+    try:
+        msg = await remotelock.lock()
+        await butler.alert("info", msg, "hands")
+    except (RemoteLockError, OSError) as e:
+        await butler.alert("warn", f"Couldn't re-lock automatically: {e}", "hands")
+
+
+hands.on_relock = _relock_after_hands
 butler.hands = hands
+butler.remotelock = remotelock
 desktop.PEEK = hands.peek
 releases = Releases(HOME)  # what this computer hands out to installed Alfreds (release.py)
 updater = Updater(broadcast, key_file=HOME / "update.json")  # an installed Alfred's own updates; off when running from source
@@ -181,7 +204,7 @@ watchdog = Watchdog(WORKDIR, butler.alert)
 machine = Machine(WORKDIR)  # the desktop's motion deck: this computer and the cluster in numbers
 scheduler = Scheduler(HOME, records, butler.run_rule, lambda items: broadcast({"type": "rituals", "items": items}))
 triggers = Triggers(HOME, WORKDIR, butler.alert, butler.run_rule, broadcast,
-                    allowed=lambda: vpn_state()["ok"], over_cap=records.over_cap)
+                    allowed=lambda: gate.state()["ok"], over_cap=records.over_cap)
 butler.triggers = triggers
 voice = Voice()
 reminders_rev = 0  # counts every change to the reminder list; phones refetch it when this moves
@@ -204,7 +227,7 @@ async def _calendar_loop() -> None:
     await asyncio.sleep(5)
     while True:
         try:
-            if vpn_state()["ok"] and (calendar_hub.feeds or calendar_hub.use_macos):
+            if gate.state()["ok"] and (calendar_hub.feeds or calendar_hub.use_macos):
                 await calendar_hub.refresh(days=7)
         except asyncio.CancelledError:
             raise
@@ -224,6 +247,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(scheduler.loop()),
         asyncio.create_task(triggers.loop()),
         asyncio.create_task(_calendar_loop()),
+        asyncio.create_task(gate.loop()),
         asyncio.create_task(_gate_loop()),
         asyncio.create_task(_usage_loop()),
         asyncio.create_task(voice.tidy()),
@@ -239,6 +263,9 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(mattermost.loop()),
         asyncio.create_task(atlas.loop(lambda: butler.busy or records.over_cap())),
         asyncio.create_task(coach.loop()),
+        asyncio.create_task(radar.loop(lambda: butler.busy or records.over_cap())),
+        asyncio.create_task(workhub.loop()),
+        asyncio.create_task(nightshift.loop(lambda: butler.busy or records.over_cap())),
         asyncio.create_task(crew.own_loop(agents._call)),
     ]
     yield
@@ -247,6 +274,10 @@ async def lifespan(_app: FastAPI):
     claude_login.cancel()
     codex_login.cancel()
     await atlas.shutdown()
+    await radar.shutdown()
+    await recall.shutdown()
+    await meetings.shutdown()
+    await nightshift.shutdown()
     await agents.shutdown()
     await crew_jobs.shutdown()
     await kit.shutdown()
@@ -275,8 +306,8 @@ def _company_says(method: str, path: str) -> str:
 async def vpn_gate(request: Request, call_next):
     if no := _company_says(request.method, request.url.path):
         return JSONResponse({"detail": no}, 403)
-    if request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        st = vpn_state()
+    if request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/gate", "/api/gate/test"):
+        st = gate.state()
         if not st["ok"]:
             return JSONResponse({"detail": st["why"], "vpn": st}, status_code=503)
     return await call_next(request)
@@ -319,7 +350,7 @@ async def _usage_loop() -> None:
     await asyncio.sleep(20)
     while True:
         try:
-            if vpn_state()["ok"]:
+            if gate.state()["ok"]:
                 view = await usage_view(force=True)
                 await broadcast({"type": "usage", **view})
                 reports = {a["name"]: a["usage"] for a in view["accounts"]}
@@ -347,17 +378,18 @@ async def _usage_loop() -> None:
 
 
 async def _gate_loop() -> None:
-    """When the VPN drops: stop whatever Alfred is doing and close every screen."""
+    """When the configured network/startup guard drops: stop whatever Alfred is doing and close every screen."""
     was_ok = True
     while True:
-        ok = vpn_state()["ok"]
+        st = gate.state()
+        ok = st["ok"]
         if was_ok and not ok:
             try:
                 await butler.interrupt()
             except Exception:
                 pass
             try:
-                await teams.stop_all("Stopped: the VPN dropped")
+                await teams.stop_all(f"Stopped: {st.get('why') or 'network guard blocked'}")
             except Exception:
                 pass
             for ws in list(sockets):
@@ -435,9 +467,11 @@ def _agent_info() -> dict:
 
 agents = Agents(HOME, peers, broadcast, _make_task_butler, butler, _agent_info)
 butler.agents = agents
+continuity = Continuity(HOME, reminders.me["name"], peers, broadcast, records.audit)  # cross-OS clipboard & AirDrop (continuity.py)
+butler.continuity = continuity
 # Teammates' Alfreds (crew.py): sealed envelopes only, over the VPN or through the hub. No teammate gets a key to this computer.
 crew = Crew(HOME, peers, reminders, broadcast, USER, hub_key=lambda: updater.key, hub_url=hub_url, addresses=_addresses,
-            allowed=lambda: vpn_state()["ok"])
+            allowed=lambda: gate.state()["ok"])
 
 
 def _crew_presence_status() -> dict:
@@ -499,10 +533,43 @@ async def _set_focus(minutes: int, reason: str, clear: bool) -> dict:
 # what our gate sees of the brain's own file and web tools: all of it with Claude; with a chat API the files only
 atlas = Atlas(HOME, WORKDIR, USER.title(), broadcast, records.audit, _side_turn, board,
               deep=lambda: butler.engine in ("claude", "api"), web=lambda: butler.engine == "claude", why_off=lambda: company.why_off("scout"))
-coach = Coach(HOME, board, atlas, _set_focus, butler.alert, broadcast)
-atlas.alert, butler.atlas, butler.coach = butler.alert, atlas, coach
+coach = Coach(HOME, board, atlas, _set_focus, butler.alert, broadcast, calendar=calendar_hub, reminders=reminders)
+radar = Radar(HOME, USER.title(), atlas, board, coach, broadcast, records.audit, _side_turn,
+              web=lambda: butler.engine == "claude", why_off=lambda: company.why_off("scout"))
+coach.radar = radar
+radar.alert = butler.alert
+atlas.alert, butler.atlas, butler.coach, butler.radar = butler.alert, atlas, coach, radar
 mattermost = Mattermost(HOME, broadcast, records.audit)  # the team chat (mattermost.py)
 butler.chat = mattermost
+workhub = WorkHub(HOME, broadcast, records.audit)  # GitHub/GitLab PR & CI + IMAP Mail drafts (workhub.py)
+recall = Recall(
+    HOME, USER.title(), broadcast, records.audit,
+    conversations=butler.conversations, atlas=atlas, board=board, coach=coach, radar=radar,
+    crew=crew, mattermost=mattermost, reminders=reminders, calendar=calendar_hub,
+    records=records, voice=voice, turn=_side_turn, state_fn=lambda: {"history": butler.history},
+    workhub=workhub,
+)
+meetings = Meetings(
+    HOME, USER.title(), broadcast, records.audit,
+    voice=voice, turn=_side_turn, board=board, coach=coach, reminders=reminders, radar=radar, recall=recall,
+)
+recall.meetings = meetings
+recall.alert = butler.alert
+meetings.alert = butler.alert
+butler.recall = recall
+butler.workhub = workhub
+butler.meetings = meetings
+nightshift = NightShift(
+    HOME, USER.title(), broadcast, records.audit,
+    atlas=atlas, coach=coach, radar=radar, recall=recall, workhub=workhub,
+    focus_fn=_set_focus, turn=_side_turn, is_readonly_cmd=is_read_only_command, over_cap=records.over_cap,
+)
+nightshift.alert = butler.alert
+butler.nightshift = nightshift
+media = MediaStudio(HOME, WORKDIR, butler.documents / "media", voice=voice, audit=records.audit)
+autopilot = Autopilot(HOME, butler.accounts, broadcast, records.audit)
+butler.media = media
+butler.autopilot = autopilot
 crew.vault = vault
 def _make_crew_butler(task: dict, state_file: Path, emit) -> Butler:
     w = task.get("worker")
@@ -517,7 +584,7 @@ Butler.keys = kit
 
 
 def _more_brief() -> str:
-    return " ".join(p for p in (calendar_hub.brief(), board.brief(), mattermost.brief(), kit.brief(mark=True), atlas.brief(), coach.brief()) if p)
+    return " ".join(p for p in (calendar_hub.brief(), board.brief(), workhub.brief(), mattermost.brief(), kit.brief(mark=True), atlas.brief(), radar.brief(), coach.brief()) if p)
 
 
 watchdog.on_issues, watchdog.more_brief = kit.issues, _more_brief
@@ -564,7 +631,7 @@ usage.in_use = teams.accounts_in_use
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "name": "Alfred", "host": socket.gethostname().split(".")[0], "busy": butler.busy, "vpn": vpn_state(),
+    return {"ok": True, "name": "Alfred", "host": socket.gethostname().split(".")[0], "busy": butler.busy, "vpn": gate.state(),
             "computer": reminders.me["id"]}
 
 
@@ -801,6 +868,7 @@ async def revoke(device_id: str, request: Request):
     _device(request, desktop=True)
     if not auth.revoke(device_id):
         raise HTTPException(404, "No such phone")
+    vault.bio_revoke(device_id)
     await asyncio.to_thread(push.unsubscribe, device_id)
     for ws, dev_id in list(sockets.items()):
         if dev_id == device_id:
@@ -1358,6 +1426,9 @@ async def _mcp_reload() -> None:
     await broadcast({"type": "mcp_changed"})
 
 
+mcp_hub.on_change = _mcp_reload
+
+
 @app.get("/api/mcp")
 async def get_mcp(request: Request):
     dev = _device(request)
@@ -1450,6 +1521,145 @@ async def take_desktop_screenshot(request: Request):
         raise HTTPException(400, str(e))
     records.audit("screen_capture", got["path"], "auto", "auto")
     return {k: got[k] for k in ("path", "name", "size", "app", "title")}
+
+
+# ---- remote unlock & auto-relock (remotelock.py) ----
+@app.get("/api/remotelock")
+async def get_remotelock(request: Request):
+    _device(request)
+    st = await remotelock.status()
+    vault_ready = False
+    if vault.unlocked:
+        try:
+            vault.named(remotelock.vault_item)
+            vault_ready = True
+        except VaultError:
+            vault_ready = False
+    return {**st, "vault_exists": vault.exists, "vault_unlocked": vault.unlocked, "vault_ready": vault_ready}
+
+
+@app.put("/api/remotelock")
+async def put_remotelock(body: dict, request: Request):
+    dev = _device(request)
+    if dev.get("kind") == "desktop" and hands.live:  # never let Alfred's own click change remote-unlock settings
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        out = remotelock.update(body if isinstance(body, dict) else {})
+    except RemoteLockError as e:
+        raise HTTPException(400, str(e))
+    records.audit("remotelock_settings", f"enabled={out['enabled']} auto_relock={out['auto_relock']} method={out['method']}", "normal", "ok")
+    return out
+
+
+@app.post("/api/remotelock/lock")
+async def post_remotelock_lock(request: Request):
+    _device(request)
+    try:
+        msg = await remotelock.lock()
+    except (RemoteLockError, OSError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "message": msg}
+
+
+# ---- live Watch & Point screen preview for phone/screens (hands.py) ----
+@app.get("/api/hands/frame")
+async def get_hands_frame(request: Request, screen: int = 1):
+    _device(request)
+    try:
+        return await hands.latest_frame(screen=screen)
+    except (HandsError, OSError):
+        # Fallback to one-shot desktop screenshot when hands helper isn't active
+        try:
+            got = await desktop.capture_screen(HOME, display=screen)
+            raw = Path(got["path"]).read_bytes()
+            import base64
+            return {"image": base64.b64encode(raw).decode("ascii"), "width": 1280, "height": 800,
+                    "screen": screen, "screens": max(1, hands.screens), "state": hands.state, "at": time.time()}
+        except Exception as e:
+            raise HTTPException(400, str(e) or "Couldn't capture screen frame.")
+
+
+@app.post("/api/hands/point")
+async def post_hands_point(body: dict, request: Request):
+    _device(request)
+    try:
+        rx = float(body.get("rx", 0.5))
+        ry = float(body.get("ry", 0.5))
+        scr = int(body.get("screen") or 1)
+        note = str(body.get("note") or "")
+        return hands.point_steer(rx, ry, screen=scr, note=note)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- cross-OS Continuity: Universal Clipboard & Instant File Drop (continuity.py) ----
+@app.get("/api/continuity")
+async def get_continuity(request: Request):
+    _device(request)
+    return continuity.view()
+
+
+@app.get("/api/continuity/clipboard")
+async def get_continuity_clipboard(request: Request):
+    _device(request)
+    try:
+        return await continuity.clipboard_pull()
+    except ContinuityError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/continuity/clipboard")
+async def post_continuity_clipboard(body: dict, request: Request):
+    dev = _device(request)
+    try:
+        return await continuity.clipboard_push(
+            str(body.get("text") or ""), sender=dev.get("name") or "device", target=str(body.get("target") or ""),
+        )
+    except ContinuityError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/continuity/drop")
+async def post_continuity_drop(request: Request):
+    dev = _device(request)
+    name = urllib.parse.unquote(request.headers.get("x-filename", "file"))
+    note = urllib.parse.unquote(request.headers.get("x-note", ""))
+    target = urllib.parse.unquote(request.headers.get("x-target", ""))
+    data = await request.body()
+    try:
+        return await continuity.save_drop(name, data, sender=dev.get("name") or "device", note=note, target=target)
+    except ContinuityError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/continuity/drop/{did}")
+async def get_continuity_drop_file(did: str, request: Request):
+    _device(request)
+    try:
+        p = continuity.drop_path(did)
+    except ContinuityError as e:
+        raise HTTPException(404, str(e))
+    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream", filename=p.name)
+
+
+@app.delete("/api/continuity/drop/{did}")
+async def delete_continuity_drop(did: str, request: Request):
+    _device(request)
+    try:
+        await continuity.delete_drop(did)
+        return {"ok": True}
+    except ContinuityError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/peer/continuity/receive")
+async def peer_continuity_receive(body: dict, request: Request):
+    """Another of this person's linked computers beams a clipboard or file drop here. Linked-computer keys only."""
+    dev = _device(request, peer=True)
+    try:
+        return await continuity.receive_from_peer(body if isinstance(body, dict) else {}, dev.get("name") or "linked computer")
+    except ContinuityError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/company")
@@ -1561,13 +1771,468 @@ async def get_coach(request: Request):
 async def do_coach(what: str, body: dict, request: Request):
     _device(request)
     iid = str(body.get("id") or "")
-    do = {"plan": lambda: coach.plan(body.get("items") if isinstance(body.get("items"), list) else []), "done": lambda: coach.done(iid, body.get("on") is not False),
-          "focus": lambda: coach.start(iid, body.get("minutes") or 45), "stop": coach.stop, "settle": lambda: coach.settle(iid, str(body.get("say") or "")),
-          "review": lambda: coach.review(body.get("choices") if isinstance(body.get("choices"), dict) else {}),
-          "settings": lambda: coach.settings(**{k: body[k] for k in ("on", "evening", "weekday") if k in body})}.get(what)
+    do = {
+        "plan": lambda: coach.plan(body.get("items") if isinstance(body.get("items"), list) else []),
+        "add": lambda: coach.add_item(iid, str(body.get("title") or ""), str(body.get("why") or "")),
+        "remove": lambda: coach.remove_item(iid),
+        "promote": lambda: coach.promote(iid),
+        "done": lambda: coach.done(iid, body.get("on") is not False),
+        "focus": lambda: coach.start(iid, body.get("minutes") or 45),
+        "extend": lambda: coach.extend(body.get("minutes") or 15),
+        "pause": coach.pause,
+        "finish_focus": lambda: coach.finish_focus(body.get("mark_done") is not False),
+        "stop": coach.stop,
+        "settle": lambda: coach.settle(iid, str(body.get("say") or "")),
+        "review": lambda: coach.review(body.get("choices") if isinstance(body.get("choices"), dict) else {}),
+        "settings": lambda: coach.settings(**{k: body[k] for k in ("on", "evening", "weekday") if k in body}),
+    }.get(what)
     if not do:
         raise HTTPException(404, "No such thing")
     return await _board_do(do())
+
+
+# ---- personal profile, sparks inbox & World R&D Radar (radar.py) ----
+@app.get("/api/radar")
+async def get_radar(request: Request):
+    _device(request)
+    return radar.view()
+
+
+@app.post("/api/radar/{what}")
+async def do_radar(what: str, body: dict, request: Request):
+    _device(request)
+    sid = str(body.get("id") or "")
+    some = lambda *keys: {k: body[k] for k in keys if k in body}  # noqa: E731
+
+    async def start_research():
+        return radar.start_research(sid, tell=bool(body.get("tell")), lang=str(body.get("lang") or "English"))
+
+    async def start_scan():
+        return radar.start_scan(tell=bool(body.get("tell")), lang=str(body.get("lang") or "English"), focus_topic=str(body.get("topic") or ""))
+
+    do = {
+        "profile": lambda: radar.update_profile(**some("bio", "interests", "capabilities", "goals", "tools", "avoid", "style", "merge")),
+        "settings": lambda: radar.update_settings(**some("auto_scan", "cadence", "auto_capture", "max_per_scan", "daily_limit")),
+        "capture": lambda: radar.capture(
+            title=str(body.get("title") or ""), raw=str(body.get("raw") or ""), origin=str(body.get("origin") or "you"),
+            project=str(body.get("project") or ""), tags=body.get("tags"), fit_why=str(body.get("fit_why") or ""),
+            against=str(body.get("against") or ""), effort=str(body.get("effort") or "medium"),
+            url=str(body.get("url") or ""), source=str(body.get("source") or ""),
+        ),
+        "judge": lambda: radar.judge_spark(sid, str(body.get("say") or ""), str(body.get("why") or "")),
+        "promote": lambda: radar.promote(sid, str(body.get("to") or ""), str(body.get("project") or "")),
+        "research": start_research,
+        "scan": start_scan,
+    }.get(what)
+    if not do:
+        raise HTTPException(404, "No such thing")
+    try:
+        return await do()
+    except (RadarError, ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e) or "That didn't work.")
+
+
+# ---- unified local Recall & Personal Library (recall.py) ----
+@app.get("/api/recall")
+async def get_recall(request: Request, q: str = "", kind: str = "", since_days: int = 0, limit: int = 25):
+    _device(request)
+    if q.strip():
+        res = await asyncio.to_thread(recall.search, q, kind, since_days, limit)
+        stats = await asyncio.to_thread(recall.stats)
+        return {"stats": stats, "results": res, "kinds": list(recall.view("", "")["kinds"])}
+    return await asyncio.to_thread(recall.view, "", kind)
+
+
+@app.get("/api/recall/item/{lid}")
+async def get_recall_item(lid: str, request: Request):
+    _device(request)
+    try:
+        return recall.get_item(lid)
+    except RecallError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/recall/file/{lid}")
+async def get_recall_file(lid: str, request: Request):
+    _device(request)
+    try:
+        p = recall.file_path(lid)
+    except RecallError as e:
+        raise HTTPException(404, str(e))
+    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream", filename=p.name)
+
+
+@app.post("/api/recall/url")
+async def post_recall_url(body: dict, request: Request):
+    _device(request)
+    try:
+        return await recall.add_url(
+            str(body.get("url") or ""), str(body.get("title") or ""),
+            body.get("tags"), str(body.get("note") or ""), str(body.get("project") or ""),
+        )
+    except RecallError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/recall/note")
+async def post_recall_note(body: dict, request: Request):
+    _device(request)
+    try:
+        return await recall.add_note(
+            str(body.get("title") or ""), str(body.get("content") or body.get("note") or ""),
+            body.get("tags"), str(body.get("project") or ""),
+        )
+    except RecallError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/recall/upload")
+async def post_recall_upload(request: Request):
+    _device(request)
+    name = urllib.parse.unquote(request.headers.get("x-filename", "item"))
+    title = urllib.parse.unquote(request.headers.get("x-title", ""))
+    tags = urllib.parse.unquote(request.headers.get("x-tags", ""))
+    note = urllib.parse.unquote(request.headers.get("x-note", ""))
+    project = urllib.parse.unquote(request.headers.get("x-project", ""))
+    mime = request.headers.get("content-type", "")
+    data = await request.body()
+    try:
+        return await recall.add_file(name, data, title=title, tags=tags, note=note, project=project, mime=mime)
+    except RecallError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/recall/summarize")
+async def post_recall_summarize(body: dict, request: Request):
+    _device(request)
+    try:
+        return recall.start_summarize(
+            str(body.get("id") or ""),
+            extract_sparks=body.get("extract_sparks") is not False,
+            tell=bool(body.get("tell")),
+            lang=str(body.get("lang") or "English"),
+        )
+    except RecallError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/recall/sync")
+async def post_recall_sync(request: Request):
+    _device(request)
+    return await asyncio.to_thread(recall.sync, True)
+
+
+@app.delete("/api/recall/item/{lid}")
+async def delete_recall_item(lid: str, request: Request):
+    _device(request)
+    try:
+        await recall.delete_item(lid)
+        return {"ok": True}
+    except RecallError as e:
+        raise HTTPException(404, str(e))
+
+
+# ---- work channels: GitHub/GitLab PR & CI + IMAP Mail drafts (workhub.py) ----
+@app.get("/api/workhub")
+async def get_workhub(request: Request):
+    _device(request)
+    return workhub.view()
+
+
+@app.put("/api/workhub/git")
+async def put_workhub_git(body: dict, request: Request):
+    if _device(request).get("kind") == "desktop" and hands.live:
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        cfg = workhub.configure_git(body if isinstance(body, dict) else {})
+        if cfg["git"]["enabled"]:
+            await workhub.refresh_git(force=True)
+        return workhub.view()
+    except WorkHubError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/workhub/mail")
+async def put_workhub_mail(body: dict, request: Request):
+    if _device(request).get("kind") == "desktop" and hands.live:
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        cfg = workhub.configure_mail(body if isinstance(body, dict) else {})
+        if cfg["mail"]["enabled"]:
+            await workhub.refresh_mail(force=True)
+        return workhub.view()
+    except WorkHubError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/workhub/refresh")
+async def post_workhub_refresh(request: Request):
+    _device(request)
+    await asyncio.gather(workhub.refresh_git(force=True), workhub.refresh_mail(force=True))
+    return workhub.view()
+
+
+@app.get("/api/workhub/mail/{uid}")
+async def get_workhub_mail_msg(uid: str, request: Request):
+    _device(request)
+    msg = next((x for x in (workhub.mail_cache.get("messages") or []) if str(x.get("uid")) == uid), None)
+    if not msg:
+        raise HTTPException(404, "Message not found in cache; refresh Mail first.")
+    return msg
+
+
+@app.post("/api/workhub/mail/draft")
+async def post_workhub_mail_draft(body: dict, request: Request):
+    _device(request)
+    try:
+        return await workhub.save_draft(
+            str(body.get("to") or ""), str(body.get("subject") or ""),
+            str(body.get("body") or ""), str(body.get("reply_to") or ""),
+        )
+    except WorkHubError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- Meeting & Voice-Memo Co-Pilot (meetings.py) ----
+@app.get("/api/meetings")
+async def get_meetings(request: Request):
+    _device(request)
+    return meetings.view()
+
+
+@app.get("/api/meetings/{mid}")
+async def get_meeting_item(mid: str, request: Request):
+    _device(request)
+    try:
+        return meetings.public_item(meetings.one(mid), full=True)
+    except MeetingError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/meetings/notes")
+async def post_meeting_notes(body: dict, request: Request):
+    _device(request)
+    try:
+        return await meetings.create_from_text(
+            str(body.get("transcript") or body.get("notes") or ""),
+            title=str(body.get("title") or ""),
+            lang=str(body.get("lang") or "English"),
+            analyze=body.get("analyze") is not False,
+        )
+    except MeetingError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/meetings/audio")
+async def post_meeting_audio(request: Request):
+    _device(request)
+    title = urllib.parse.unquote(request.headers.get("x-title", ""))
+    lang = urllib.parse.unquote(request.headers.get("x-lang", "English"))
+    data = await request.body()
+    try:
+        return await meetings.create_from_audio(data, title=title, lang=lang, analyze=True)
+    except MeetingError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/meetings/{mid}/analyze")
+async def post_meeting_analyze(mid: str, body: dict, request: Request):
+    _device(request)
+    try:
+        return meetings.start_analyze(mid, tell=bool(body.get("tell")), lang=str(body.get("lang") or ""))
+    except MeetingError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/meetings/{mid}/promote")
+async def post_meeting_promote(mid: str, body: dict, request: Request):
+    _device(request)
+    try:
+        return await meetings.promote_action(
+            mid, str(body.get("action_id") or ""), str(body.get("to") or "task"), str(body.get("when") or ""),
+        )
+    except MeetingError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/meetings/{mid}/spark")
+async def post_meeting_spark(mid: str, body: dict, request: Request):
+    _device(request)
+    try:
+        return await meetings.save_spark(mid, str(body.get("spark_id") or ""))
+    except MeetingError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/meetings/{mid}")
+async def delete_meeting_item(mid: str, request: Request):
+    _device(request)
+    try:
+        await meetings.delete(mid)
+        return {"ok": True}
+    except MeetingError as e:
+        raise HTTPException(404, str(e))
+
+
+# ---- Night Shift Queue, Morning Newspaper & Workspace Modes (nightshift.py) ----
+@app.get("/api/nightshift")
+async def get_nightshift(request: Request):
+    _device(request)
+    return nightshift.view()
+
+
+@app.get("/api/nightshift/newspaper")
+async def get_nightshift_newspaper(request: Request):
+    _device(request)
+    return nightshift.newspaper()
+
+
+@app.post("/api/nightshift/enqueue")
+async def post_nightshift_enqueue(body: dict, request: Request):
+    _device(request)
+    try:
+        return await nightshift.enqueue(
+            str(body.get("kind") or "draft"), str(body.get("title") or ""),
+            str(body.get("prompt") or ""), str(body.get("project") or ""), str(body.get("lang") or "English"),
+        )
+    except NightShiftError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/nightshift/job/{jid}")
+async def delete_nightshift_job(jid: str, request: Request):
+    _device(request)
+    return await nightshift.remove_job(jid)
+
+
+@app.post("/api/nightshift/run")
+async def post_nightshift_run(request: Request):
+    _device(request)
+    try:
+        return nightshift.start_run(manual=True)
+    except NightShiftError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/nightshift/settings")
+async def put_nightshift_settings(body: dict, request: Request):
+    _device(request)
+    return await nightshift.update_settings(body if isinstance(body, dict) else {})
+
+
+@app.post("/api/modes")
+async def post_mode(body: dict, request: Request):
+    _device(request)
+    try:
+        row = nightshift.save_mode(body if isinstance(body, dict) else {})
+        await broadcast({"type": "nightshift"})
+        return row
+    except NightShiftError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/modes/{mid}/activate")
+async def post_mode_activate(mid: str, request: Request):
+    _device(request)
+    try:
+        return await nightshift.activate_mode(mid)
+    except NightShiftError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/modes/{mid}")
+async def delete_mode(mid: str, request: Request):
+    _device(request)
+    try:
+        return await nightshift.delete_mode(mid)
+    except NightShiftError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- Media Studio (media.py) & Smart Model Autopilot / Offline Local LLM (autopilot.py) ----
+@app.get("/api/media/status")
+async def get_media_status(request: Request):
+    _device(request)
+    return media.status()
+
+
+@app.post("/api/media/run")
+async def post_media_run(body: dict, request: Request):
+    _device(request)
+    do = str(body.get("do") or "")
+    path = str(body.get("path") or "")
+    try:
+        if do == "probe":
+            return await media.probe(path)
+        if do == "trim":
+            return await media.trim(path, float(body.get("start") or 0), float(body.get("end") or 0))
+        if do == "cut_silences":
+            return await media.cut_silences(path, float(body.get("threshold_db") or -32), float(body.get("min_silence") or 0.6))
+        if do == "subtitles":
+            return await media.subtitles(path, burn=bool(body.get("burn")))
+        if do == "compress":
+            return await media.compress(path, str(body.get("preset") or "phone"))
+        if do == "thumbnail":
+            return await media.thumbnail(path, body.get("at_sec"))
+        raise MediaError("Unknown media action.")
+    except (MediaError, ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/autopilot")
+async def get_autopilot(request: Request):
+    _device(request)
+    local = await autopilot.discover_local()
+    return {**autopilot.view(), "local_runtimes": local}
+
+
+@app.put("/api/autopilot")
+async def put_autopilot(body: dict, request: Request):
+    if _device(request).get("kind") == "desktop" and hands.live:
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        return await autopilot.update(body if isinstance(body, dict) else {})
+    except AutopilotError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/autopilot/attach")
+async def post_autopilot_attach(body: dict, request: Request):
+    if _device(request).get("kind") == "desktop" and hands.live:
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        return await autopilot.attach_local(
+            str(body.get("runtime") or "ollama"), str(body.get("model") or ""),
+            str(body.get("name") or ""), body.get("offline_fallback") is not False,
+        )
+    except AutopilotError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/gate")
+async def get_gate(request: Request, discover: bool = True):
+    _device(request)
+    await gate.refresh()
+    return await asyncio.to_thread(gate.public, discover)
+
+
+@app.put("/api/gate")
+async def put_gate(body: dict, request: Request):
+    if _device(request).get("kind") == "desktop" and hands.live:
+        raise HTTPException(409, "Alfred is using this computer. Change this when he's done, or from your phone.")
+    try:
+        return await asyncio.to_thread(gate.configure, body if isinstance(body, dict) else {})
+    except GateError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/gate/test")
+async def test_gate(body: dict, request: Request):
+    _device(request)
+    try:
+        return await asyncio.to_thread(gate.test_candidate, body if isinstance(body, dict) else {})
+    except GateError as e:
+        raise HTTPException(400, str(e))
 
 
 # ---- the task board, with Jira (board.py) ----
@@ -1623,6 +2288,79 @@ def _vault_device(request: Request) -> None:
     dev = _device(request)
     if dev.get("kind") != "desktop" and request.url.scheme != "https":
         raise HTTPException(403, "Open the vault on the computer: this connection isn't encrypted.")
+
+
+@app.get("/api/vault/bio-status")
+async def get_vault_bio_status(request: Request):
+    """Works on any paired device (even LAN HTTP): returns biometric enrollment state & ephemeral P-256 transport key."""
+    dev = _device(request)
+    return vault.bio_status(dev["id"])
+
+
+@app.post("/api/vault/bio-enroll")
+async def post_vault_bio_enroll(body: dict, request: Request):
+    """Enroll this paired device's hardware-protected biometric key. Accepts ECDH-sealed envelope (works over LAN HTTP or HTTPS)."""
+    dev = _device(request)
+    if hands.acting:
+        raise HTTPException(409, "Alfred is typing just now. Try again in a moment.")
+    try:
+        if isinstance(body.get("sealed"), dict):
+            payload = vault.open_bio_envelope(dev["id"], body["sealed"])
+        elif dev.get("kind") == "desktop" or request.url.scheme == "https":
+            payload = body
+        else:
+            raise HTTPException(403, "Biometric enrollment over HTTP must be ECDH-sealed.")
+        sess = vault.bio_enroll(
+            dev["id"],
+            dev.get("name") or dev.get("kind") or "Phone",
+            str(payload.get("bio_key") or ""),
+            password=str(payload.get("password") or ""),
+            session=request.headers.get("x-vault") or "",
+        )
+        await vault._tell()
+        out: dict[str, Any] = {"ok": True, "enrolled": True, "devices": vault.bio_devices()}
+        if dev.get("kind") == "desktop" or request.url.scheme == "https":
+            out["session"] = sess
+        return out
+    except Locked as e:
+        raise HTTPException(423, str(e))
+    except VaultError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/vault/bio-unlock")
+async def post_vault_bio_unlock(body: dict, request: Request):
+    """Unlock the vault from an enrolled phone using Fingerprint / Face ID. Works over HTTPS AND end-to-end sealed LAN HTTP."""
+    dev = _device(request)
+    if hands.acting:
+        raise HTTPException(409, "Alfred is typing just now. Try again in a moment.")
+    try:
+        if isinstance(body.get("sealed"), dict):
+            payload = vault.open_bio_envelope(dev["id"], body["sealed"])
+        elif dev.get("kind") == "desktop" or request.url.scheme == "https":
+            payload = body
+        else:
+            raise HTTPException(403, "Biometric unlock over HTTP must be ECDH-sealed.")
+        sess = vault.bio_unlock(dev["id"], str(payload.get("bio_key") or ""))
+        await vault._tell()
+        out: dict[str, Any] = {"ok": True, "unlocked": True}
+        if dev.get("kind") == "desktop" or request.url.scheme == "https":
+            out["session"] = sess
+        return out
+    except VaultError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/vault/bio-revoke")
+async def post_vault_bio_revoke(body: dict, request: Request):
+    """Revoke biometric unlock for this device (or any device from desktop with an active vault session)."""
+    dev = _device(request)
+    target = str((body or {}).get("device_id") or "").strip() or dev["id"]
+    if target != dev["id"]:
+        _vault_device(request)
+        vault.check(request.headers.get("x-vault"))
+    removed = vault.bio_revoke(target)
+    return {"ok": True, "removed": removed, "devices": vault.bio_devices()}
 
 
 @app.get("/api/vault")
@@ -2591,7 +3329,7 @@ async def ws_endpoint(ws: WebSocket):
     if not dev or dev.get("kind") == "computer":
         await ws.close(code=4401)
         return
-    if not vpn_state()["ok"]:
+    if not gate.state()["ok"]:
         await ws.close(code=4503)
         return
     hello = butler.snapshot() | {"watch": watchdog.state(), "device": dev["kind"]}

@@ -575,6 +575,36 @@ public class MainActivity extends Activity implements SensorEventListener {
             Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
             if (v != null && v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(Math.max(5, Math.min(ms, 200)), ms > 25 ? 200 : 90));
         }
+
+        // Hardware Fingerprint / Face unlock for Alfred's Vault (VaultBio.java).
+        private String currentPcId() {
+            try { return AlfredoService.config(MainActivity.this).optString("id", "default"); }
+            catch (Exception e) { return "default"; }
+        }
+
+        @JavascriptInterface public String bioStatus() {
+            return VaultBio.statusJson(MainActivity.this, currentPcId());
+        }
+
+        @JavascriptInterface public void bioEnroll(String serverPub, String challenge, String password) {
+            final String pcId = currentPcId();
+            runOnUiThread(() -> VaultBio.enroll(MainActivity.this, pcId, serverPub, challenge, password, (ok, sealed, err) -> {
+                js("window.__alfredo && window.__alfredo.bioDone && window.__alfredo.bioDone('enroll'," + ok + ","
+                        + JSONObject.quote(sealed == null ? "" : sealed) + "," + JSONObject.quote(err == null ? "" : err) + ")");
+            }));
+        }
+
+        @JavascriptInterface public void bioUnlock(String serverPub, String challenge, String reason) {
+            final String pcId = currentPcId();
+            runOnUiThread(() -> VaultBio.unlock(MainActivity.this, pcId, serverPub, challenge, reason, (ok, sealed, err) -> {
+                js("window.__alfredo && window.__alfredo.bioDone && window.__alfredo.bioDone('unlock'," + ok + ","
+                        + JSONObject.quote(sealed == null ? "" : sealed) + "," + JSONObject.quote(err == null ? "" : err) + ")");
+            }));
+        }
+
+        @JavascriptInterface public void bioClear() {
+            VaultBio.clear(MainActivity.this, currentPcId());
+        }
     }
 
     @Override

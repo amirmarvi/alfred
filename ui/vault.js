@@ -8,11 +8,191 @@ const LOCK = { 15: "15 minutes", 60: "1 hour", 240: "4 hours", 720: "12 hours", 
 const USE = { ask: "He asks me first", free: "He uses it without asking", never: "He never uses or sees it" };
 const STRONG = ["Very weak", "Weak", "Fair", "Good", "Strong"];
 const SHOW_S = 20, CLIP_S = 30;
+const nativeBio = () => (window.AlfredoNative && typeof window.AlfredoNative.bioStatus === "function" ? window.AlfredoNative : null);
+const isApple = () => /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent || "");
+const isIpHost = (h) => /^(\d{1,3}\.){3}\d{1,3}$/.test(h) || h.includes(":");
+const b64Enc = (buf) => {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = ""; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+};
+const b64Dec = (str) => {
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+const bioStoreKey = () => `alfred-vault-bio:${location.origin}`;
+
+async function sealWebEnvelope(serverPubB64, challengeB64, plainObj) {
+  const srvRaw = b64Dec(serverPubB64);
+  const chBytes = b64Dec(challengeB64);
+  const srvKey = await crypto.subtle.importKey("raw", srvRaw, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const cli = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: srvKey }, cli.privateKey, 256);
+  const hkdfKey = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: chBytes, info: new TextEncoder().encode("alfred-vault-bio-v1") },
+    hkdfKey, { name: "AES-GCM", length: 256 }, false, ["encrypt"]
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: chBytes },
+    aesKey, new TextEncoder().encode(JSON.stringify(plainObj))
+  );
+  const cliRaw = await crypto.subtle.exportKey("raw", cli.publicKey);
+  return { challenge: challengeB64, pub: b64Enc(cliRaw), iv: b64Enc(iv), ct: b64Enc(ct) };
+}
+
+function webBioCapable() {
+  return Boolean(window.PublicKeyCredential && window.crypto?.subtle && window.isSecureContext && location.hostname && !isIpHost(location.hostname));
+}
+function loadWebBio() {
+  try { const raw = JSON.parse(localStorage.getItem(bioStoreKey()) || "null"); return raw && raw.credId && raw.ct ? raw : null; }
+  catch { return null; }
+}
+async function webPrfKey(credIdBytes, prfSaltBytes, create = false) {
+  let prfOut = null, credId = credIdBytes;
+  if (create) {
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        rp: { name: "Alfred Vault", id: location.hostname },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "alfred-vault", displayName: "Alfred Vault" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        extensions: { prf: { eval: { first: prfSaltBytes } } },
+      },
+    });
+    if (!cred) throw new Error("Cancelled.");
+    credId = new Uint8Array(cred.rawId);
+    const ext = cred.getClientExtensionResults?.()?.prf;
+    if (ext?.results?.first) prfOut = new Uint8Array(ext.results.first);
+    else if (ext?.enabled) {
+      const a = await navigator.credentials.get({
+        publicKey: {
+          rpId: location.hostname,
+          allowCredentials: [{ type: "public-key", id: credId }],
+          userVerification: "required",
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          extensions: { prf: { eval: { first: prfSaltBytes } } },
+        },
+      });
+      const r = a?.getClientExtensionResults?.()?.prf?.results?.first;
+      if (r) prfOut = new Uint8Array(r);
+    }
+    if (!prfOut) throw new Error("This browser doesn't support Face ID / Touch ID key derivation (WebAuthn PRF) yet. You can still use iOS Passwords AutoFill.");
+  } else {
+    const a = await navigator.credentials.get({
+      publicKey: {
+        rpId: location.hostname,
+        allowCredentials: [{ type: "public-key", id: credIdBytes }],
+        userVerification: "required",
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        extensions: { prf: { eval: { first: prfSaltBytes } } },
+      },
+    });
+    const r = a?.getClientExtensionResults?.()?.prf?.results?.first;
+    if (!r) throw new Error("Biometric check didn't return a key. Try again or unlock with your master password.");
+    prfOut = new Uint8Array(r);
+  }
+  const aes = await crypto.subtle.importKey("raw", prfOut, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  return { credId, aes };
+}
 
 export function makeVault({ api, toast }) {
   const root = $("vault"), rail = $("vault-rail"), main = $("vault-main"), count = $("vault-count");
-  let v = null, session = "", at = { page: "all" }, q = "", shown = {}, draft = null, recovery = "", timer = 0, clip = 0, busy = false;
+  let v = null, bioSrv = null, bioOnly = false, session = "", at = { page: "all" }, q = "", shown = {}, draft = null, recovery = "", timer = 0, clip = 0, busy = false;
   let ops = null, opsQ = "", opsItem = null, opsShown = {}, opsWhy = "";  // OpsVault: names only, until something is shown
+  let pendingBio = null;
+
+  function localBioInfo() {
+    const nb = nativeBio();
+    if (nb) {
+      try {
+        const j = JSON.parse(nb.bioStatus() || "{}");
+        return { kind: "android", supported: !!j.supported, enrolled: !!j.enrolled, label: j.label || "Fingerprint / Face" };
+      } catch { return { kind: "android", supported: false, enrolled: false, label: "Fingerprint / Face" }; }
+    }
+    const sup = webBioCapable();
+    return { kind: "web", supported: sup, enrolled: sup && !!loadWebBio(), label: isApple() ? "Face ID / Touch ID" : "Biometric Passkey" };
+  }
+  function waitNativeBio(fn) {
+    return new Promise((resolve, reject) => {
+      pendingBio = { resolve, reject };
+      fn();
+    });
+  }
+  async function bioEnrollFlow(password = "") {
+    const stRes = await api("/api/vault/bio-status").catch(() => null);
+    if (!stRes || !stRes.ok) throw new Error("Couldn't reach Alfred for biometric setup.");
+    const st = await stRes.json();
+    const loc = localBioInfo();
+    if (!loc.supported) throw new Error(`${loc.label} isn't available on this connection.`);
+    let sealed = null;
+    if (loc.kind === "android") {
+      const raw = await waitNativeBio(() => nativeBio().bioEnroll(st.transport_pub, st.challenge, password || ""));
+      sealed = JSON.parse(raw);
+    } else {
+      const prfSalt = crypto.getRandomValues(new Uint8Array(32));
+      const { credId, aes } = await webPrfKey(null, prfSalt, true);
+      const bioKey = crypto.getRandomValues(new Uint8Array(32));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, bioKey);
+      localStorage.setItem(bioStoreKey(), JSON.stringify({ credId: b64Enc(credId), prfSalt: b64Enc(prfSalt), iv: b64Enc(iv), ct: b64Enc(ct) }));
+      const plain = { bio_key: b64Enc(bioKey), ...(password ? { password } : {}) };
+      sealed = await sealWebEnvelope(st.transport_pub, st.challenge, plain);
+    }
+    const r = await api("/api/vault/bio-enroll", {
+      method: "POST",
+      headers: session ? { "X-Vault": session } : {},
+      body: JSON.stringify({ sealed }),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (!r || !r.ok) {
+      if (loc.kind === "android") nativeBio()?.bioClear?.(); else localStorage.removeItem(bioStoreKey());
+      throw new Error(typeof j.detail === "string" ? j.detail : "Couldn't enable biometric unlock.");
+    }
+    if (j.session) session = j.session;
+    return j;
+  }
+  async function bioUnlockFlow(reason = "") {
+    const stRes = await api("/api/vault/bio-status").catch(() => null);
+    if (!stRes || !stRes.ok) throw new Error("Couldn't reach Alfred.");
+    const st = await stRes.json();
+    if (!st.enrolled) throw new Error("Biometric unlock isn't enrolled for this device yet.");
+    const loc = localBioInfo();
+    let sealed = null;
+    if (loc.kind === "android") {
+      const raw = await waitNativeBio(() => nativeBio().bioUnlock(st.transport_pub, st.challenge, reason || st.need || "Unlock Alfred Vault"));
+      sealed = JSON.parse(raw);
+    } else {
+      const saved = loadWebBio();
+      if (!saved) throw new Error("Biometric key not found on this phone. Re-enable it in Vault.");
+      const { aes } = await webPrfKey(b64Dec(saved.credId), b64Dec(saved.prfSalt), false);
+      const bioKey = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64Dec(saved.iv) }, aes, b64Dec(saved.ct)));
+      sealed = await sealWebEnvelope(st.transport_pub, st.challenge, { bio_key: b64Enc(bioKey) });
+    }
+    const r = await api("/api/vault/bio-unlock", { method: "POST", body: JSON.stringify({ sealed }) }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (!r || !r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Biometric unlock failed.");
+    if (j.session) session = j.session;
+    return j;
+  }
+  async function bioRevokeFlow(deviceId = "") {
+    const r = await api("/api/vault/bio-revoke", {
+      method: "POST",
+      headers: session ? { "X-Vault": session } : {},
+      body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+    }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (!r || !r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Couldn't remove biometric unlock.");
+    if (!deviceId) {
+      if (nativeBio()) nativeBio().bioClear();
+      else localStorage.removeItem(bioStoreKey());
+    }
+    return j;
+  }
 
   const json = async (path, opt = {}) => {
     const r = await api(path, { ...opt, headers: session ? { "X-Vault": session } : {} }).catch(() => null);
@@ -36,7 +216,23 @@ export function makeVault({ api, toast }) {
   const item = (id) => [...(v?.items || []), ...(v?.trash || [])].find((i) => i.id === id);
 
   async function load() {
-    v = await json("/api/vault");
+    bioOnly = false;
+    const [vr, br] = await Promise.all([
+      api("/api/vault", { headers: session ? { "X-Vault": session } : {} }).catch(() => null),
+      api("/api/vault/bio-status").catch(() => null),
+    ]);
+    bioSrv = br && br.ok ? await br.json().catch(() => null) : null;
+    if (vr && vr.status === 423) { session = ""; forget(); }
+    if (vr && vr.ok) {
+      v = await vr.json();
+    } else if (vr && vr.status === 403 && bioSrv) {
+      // Phone over LAN/VPN HTTP: full secret browsing stays HTTPS-only, while end-to-end sealed Fingerprint / Face unlock works seamlessly!
+      bioOnly = true;
+      v = { exists: bioSrv.exists, unlocked: bioSrv.unlocked, session: false, need: bioSrv.need, inbox: [], bio_devices: bioSrv.devices || [] };
+    } else {
+      const j = vr ? await vr.json().catch(() => ({})) : {};
+      throw new Error(typeof j.detail === "string" ? j.detail : "Couldn't reach the computer. Check the connection and try again.");
+    }
     count.hidden = !(v.need || v.inbox?.length); count.textContent = v.need ? "!" : v.inbox?.length || "";
     if (!root.hidden) draw();
   }
@@ -56,29 +252,101 @@ export function makeVault({ api, toast }) {
       return;
     }
     const code = at.page === "recover", make = !v.exists;
-    main.innerHTML = `<form class="vt-gate" id="vt-form" autocomplete="off">
+    const locBio = localBioInfo();
+    const bioReady = !make && !code && locBio.supported && locBio.enrolled && bioSrv?.enrolled;
+    const bioCanSetup = !make && !code && locBio.supported && !bioReady;
+    const isPhone = !!nativeBio() || /iPhone|iPad|Android/i.test(navigator.userAgent || "");
+
+    // Android / phone on plain LAN HTTP: show dedicated end-to-end encrypted Fingerprint / Face unlock & setup!
+    if (bioOnly) {
+      if (!v.exists) {
+        main.innerHTML = `<div class="vt-gate"><h2>Vault</h2><p>Create your vault once on your computer (or over HTTPS), then you can unlock it from this phone with ${esc(locBio.label)}.</p></div>`;
+        return;
+      }
+      if (v.unlocked && !v.need) {
+        main.innerHTML = `<div class="vt-gate"><h2>Vault is unlocked</h2>
+          <p>Alfred can use your Vault right now (for unlocking your computer and saved logins).${bioReady ? ` ${esc(locBio.label)} is ready on this phone.` : ""}</p>
+          <p class="tm-msg" id="vt-msg" role="alert"></p>
+          ${bioReady ? `<button class="link danger" type="button" id="vt-biorev">Remove ${esc(locBio.label)} from this phone</button>`
+            : locBio.supported ? `<form id="vt-bioform" autocomplete="off"><label>Master password (sent end-to-end encrypted, once)<input id="vt-pw" type="password" dir="ltr" autocomplete="current-password" required></label>
+              <button class="btn amber" type="submit">Enable ${esc(locBio.label)}</button></form>` : `<p class="hint">Connect over HTTPS (Relay or iPhone certificate) to manage Vault items from this phone.</p>`}
+        </div>`;
+        $("vt-biorev")?.addEventListener("click", () => run(() => bioRevokeFlow(), `${locBio.label} removed.`));
+        $("vt-bioform")?.addEventListener("submit", (e) => {
+          e.preventDefault();
+          run(() => bioEnrollFlow($("vt-pw").value), `${locBio.label} enabled!`);
+        });
+        return;
+      }
+      main.innerHTML = `<div class="vt-gate"><h2>${v.need ? "Unlock Vault for Alfred" : "Vault"}</h2>
+        <p>${v.need ? `Alfred is waiting for you: <b>${esc(v.need)}</b>` : `Unlock Alfred's Vault from your phone using ${esc(locBio.label)}.`}</p>
+        <p class="tm-msg" id="vt-msg" role="alert"></p>
+        ${bioReady
+          ? `<button class="btn amber" type="button" id="vt-biogo">Unlock with ${esc(locBio.label)}</button>
+             <button class="link" type="button" id="vt-biorev">Reset ${esc(locBio.label)} on this phone</button>`
+          : locBio.supported
+            ? `<form id="vt-bioform" autocomplete="off"><p class="hint">Type your master password once (encrypted end-to-end with P-256 ECDH) to enroll ${esc(locBio.label)} and unlock now:</p>
+               <label>Master password<input id="vt-pw" type="password" dir="ltr" autocomplete="current-password" required></label>
+               <button class="btn amber" type="submit">Enable ${esc(locBio.label)} &amp; Unlock</button></form>`
+            : `<p class="hint">Biometrics aren't set up on this phone. Enable Fingerprint/Face in phone settings, or connect over HTTPS (Relay) to unlock with your password.</p>`}
+      </div>`;
+      $("vt-biogo")?.addEventListener("click", () => run(async () => {
+        const waiting = v.need;
+        await bioUnlockFlow(v.need || "Unlock Alfred Vault");
+        toast(waiting ? "Vault unlocked — Alfred carries on." : "Vault unlocked.");
+        if (waiting) close();
+      }));
+      $("vt-biorev")?.addEventListener("click", () => run(() => bioRevokeFlow(), "Cleared. Enter your master password to re-enable."));
+      $("vt-bioform")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        run(async () => {
+          const waiting = v.need;
+          await bioEnrollFlow($("vt-pw").value);
+          toast(waiting ? `${locBio.label} enabled — Alfred carries on.` : `${locBio.label} enabled & Vault unlocked.`);
+          if (waiting) close();
+        });
+      });
+      return;
+    }
+
+    main.innerHTML = `<form class="vt-gate" id="vt-form" autocomplete="on">
       <h2>${make ? "Make your vault" : code ? "Open with the recovery code" : "Vault"}</h2>
-      <p>${make ? "Passwords, tokens and keys, encrypted on this computer. Choose one master password for all of them; Alfred never keeps it." : v.need && !code ? `Alfred is waiting for you: ${esc(v.need)}` : code ? "Then choose a new master password." : "Type your master password."}</p>
-      ${make ? "" : `<label>${code ? "Recovery code" : "Master password"}<input id="vt-pw" type="${code ? "text" : "password"}" dir="ltr" autocomplete="off" required></label>`}
+      <p>${make ? "Passwords, tokens and keys, encrypted on this computer. Choose one master password for all of them; Alfred never keeps it." : v.need && !code ? `Alfred is waiting for you: ${esc(v.need)}` : code ? "Then choose a new master password." : bioReady ? `Use ${esc(locBio.label)} or type your master password.` : "Type your master password."}</p>
+      ${bioReady ? `<button class="btn amber" type="button" id="vt-biogo">Unlock with ${esc(locBio.label)}</button>` : ""}
+      ${make ? "" : `<input type="text" name="username" value="Alfred Vault" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none">
+        <label>${code ? "Recovery code" : "Master password"}<input id="vt-pw" type="${code ? "text" : "password"}" dir="ltr" autocomplete="${code ? "off" : "current-password"}" required></label>`}
       ${make || code ? `<label>New master password<input id="vt-new" type="password" dir="ltr" autocomplete="new-password" required></label>
         <label>The same again<input id="vt-new2" type="password" dir="ltr" autocomplete="new-password" required></label>
         <p class="hint">At least 10 characters. Four or five unrelated words work well.</p>` : ""}
+      ${bioCanSetup ? `<label class="vt-check"><input type="checkbox" id="vt-bio-opt" ${isPhone ? "checked" : ""}> Enable ${esc(locBio.label)} on this device</label>` : ""}
+      ${!make && !code && isApple() && isIpHost(location.hostname) ? `<p class="hint">Tip: Save the password in iOS Passwords for 1-tap Face ID AutoFill, or turn on Relay (HTTPS domain) for direct Face ID passkey unlock.</p>` : ""}
       <p class="tm-msg" id="vt-msg" role="alert"></p>
-      <button class="btn amber" type="submit">${make ? "Make the vault" : "Unlock"}</button>
+      <button class="btn ${bioReady ? "" : "amber"}" type="submit">${make ? "Make the vault" : "Unlock"}</button>
       ${make ? "" : `<button class="link" type="button" id="vt-alt">${code ? "Use the master password" : "I forgot the master password"}</button>`}</form>`;
     if (!make) $("vt-alt").onclick = () => { at.page = code ? "all" : "recover"; draw(); };
+    $("vt-biogo")?.addEventListener("click", () => run(async () => {
+      const waiting = v.need;
+      await bioUnlockFlow(v.need || "Unlock Alfred Vault");
+      at.page = "all";
+      if (waiting) { toast("Unlocked — Alfred carries on."); close(); }
+    }));
     $("vt-form").onsubmit = (e) => {
       e.preventDefault();
       const pw = $("vt-pw")?.value, fresh = $("vt-new")?.value;
       if (fresh !== undefined && fresh !== $("vt-new2").value) { $("vt-msg").textContent = "The two passwords aren't the same."; $("vt-msg").classList.add("bad"); return; }
+      const wantBio = Boolean($("vt-bio-opt")?.checked);
       run(async () => {
         const waiting = v.need;
         const r = make ? await post("create", { password: fresh }) : code ? await post("master", { password: pw, master: fresh, recovery: true }) : await post("unlock", { password: pw });
         session = r.session; recovery = r.recovery || ""; at.page = "all";
+        if (wantBio && !make && !code) {
+          try { await bioEnrollFlow(""); toast(`${locBio.label} enabled!`); }
+          catch (be) { toast(be.message); }
+        }
         if (waiting) { toast("Thank you. Alfred carries on."); close(); }
       });
     };
-    main.querySelector("input")?.focus();
+    if (!bioReady) main.querySelector("input:not([aria-hidden])")?.focus();
   }
 
   // ---------------- the list
@@ -262,15 +530,33 @@ export function makeVault({ api, toast }) {
     main.innerHTML = `<div class="cr-scroll"><h2>What was used</h2><ul class="rows">${v.log.map((e) => `<li class="row"><span class="what" dir="auto">${esc(e.what)}${e.item ? `: ${esc(e.item)}` : ""}${e.field ? ` <small>${esc(e.field)}</small>` : ""}</span><span class="how">${e.by === "Alfred" ? "Alfred" : "You"}, ${esc(day(e.at))}</span></li>`).join("")}</ul></div>`;
   }
   function settings() {
+    const locBio = localBioInfo();
+    const enrolledHere = locBio.supported && locBio.enrolled && bioSrv?.enrolled;
+    const devs = v.bio_devices || bioSrv?.devices || [];
     main.innerHTML = `<div class="cr-scroll"><h2>Lock and settings</h2>
       <label class="vt-line">Lock when unused for<select id="vt-after">${Object.entries(LOCK).sort((a, b) => (+a[0] || 1e9) - (+b[0] || 1e9)).map(([k, w]) => `<option value="${k}" ${+k === v.lock ? "selected" : ""}>${w}</option>`).join("")}</select></label>
       <p class="hint">Alfred can use the vault while it's open. When it's locked, he asks you to open it and carries on by himself.</p>
+      <section style="margin:18px 0;padding:12px 14px;border-radius:12px;border:1px solid var(--hair);background:rgba(255,255,255,.025)">
+        <h3 style="margin:0 0 6px">Phone biometric unlock (Fingerprint / Face ID)</h3>
+        <p class="hint" style="margin:0 0 10px">Unlock Alfred's Vault from your phone with Fingerprint or Face ID when you're away—so Alfred can unlock your computer or use saved passwords without touching the desktop.</p>
+        ${locBio.supported
+          ? `<div class="cr-acts">${enrolledHere
+              ? `<button class="btn" type="button" id="vt-bio-off">Disable ${esc(locBio.label)} on this device</button>`
+              : `<button class="btn amber" type="button" id="vt-bio-on">Enable ${esc(locBio.label)} on this device</button>`}</div>`
+          : `<p class="hint">${isApple() && isIpHost(location.hostname)
+              ? "Direct Face ID passkey unlock requires an HTTPS domain (enable Relay in Devices). On a LAN IP you can still save the master password in iOS Passwords for 1-tap Face ID AutoFill."
+              : "Open Alfred on your Android or iPhone to enroll Fingerprint / Face ID."}</p>`}
+        ${devs.length ? `<ul class="rows" style="margin-top:10px">${devs.map((d) => `<li class="row"><span class="what" dir="auto">${esc(d.name)}</span><span class="how">${d.created ? esc(day(d.created)) : ""}</span><button class="link danger" type="button" data-biorem="${esc(d.id)}">Remove</button></li>`).join("")}</ul>` : ""}
+      </section>
       <form class="cr-form vt-form" id="vt-form"><h3>Change the master password</h3>
         <label>The one you have<input id="vt-pw" type="password" dir="ltr" autocomplete="off" required></label>
         <label>The new one<input id="vt-new" type="password" dir="ltr" autocomplete="new-password" required></label>
         <label>The new one again<input id="vt-new2" type="password" dir="ltr" autocomplete="new-password" required></label>
         <p class="tm-msg" id="vt-msg" role="alert"></p><div class="cr-acts"><button class="btn" type="submit">Change it</button></div></form></div>`;
     $("vt-after").onchange = (e) => run(() => post("settings", { lock: +e.target.value }), "Saved.");
+    $("vt-bio-on")?.addEventListener("click", () => run(() => bioEnrollFlow(""), `${locBio.label} enabled on this device.`));
+    $("vt-bio-off")?.addEventListener("click", () => run(() => bioRevokeFlow(""), `${locBio.label} disabled on this device.`));
+    main.querySelectorAll("[data-biorem]").forEach((b) => (b.onclick = () => run(() => bioRevokeFlow(b.dataset.biorem), "Removed biometric access.")));
     $("vt-form").onsubmit = (e) => { e.preventDefault();
       if ($("vt-new").value !== $("vt-new2").value) { $("vt-msg").textContent = "The two new passwords aren't the same."; $("vt-msg").classList.add("bad"); return; }
       run(async () => { session = (await post("master", { password: $("vt-pw").value, master: $("vt-new").value })).session; }, "The master password is changed."); };
@@ -282,7 +568,24 @@ export function makeVault({ api, toast }) {
   return {
     async open() { root.hidden = false; at = { page: "all" }; q = ""; main.innerHTML = `<p class="empty" style="padding:22px">Opening…</p>`; try { await load(); } catch (e) { main.innerHTML = `<p class="empty" style="padding:22px">${esc(e.message)}</p>`; } if (session) $("vault-close").focus({ preventScroll: true }); },
     close,
+    onBioDone(_action, ok, sealed, err) {
+      const p = pendingBio; pendingBio = null;
+      if (!p) return;
+      if (ok && sealed) p.resolve(sealed);
+      else p.reject(new Error(err || "Biometric cancelled."));
+    },
     /** The core says it was locked or opened, or Alfred is waiting for it. */
-    async on(ev) { count.hidden = !ev.need; count.textContent = "!"; if (ev.need && root.hidden && document.visibilityState === "visible" && (await load().then(() => true, () => false))) return this.open(); if (!root.hidden && !draft && !busy) await load().catch(() => {}); },
+    async on(ev) {
+      count.hidden = !ev.need; count.textContent = "!";
+      if (ev.need && root.hidden && document.visibilityState === "visible" && (await load().then(() => true, () => false))) {
+        await this.open();
+        // On native Android where biometrics are already enrolled, trigger the Fingerprint/Face prompt immediately!
+        if (nativeBio() && localBioInfo().enrolled && bioSrv?.enrolled) {
+          setTimeout(() => $("vt-biogo")?.click(), 200);
+        }
+        return;
+      }
+      if (!root.hidden && !draft && !busy) await load().catch(() => {});
+    },
   };
 }

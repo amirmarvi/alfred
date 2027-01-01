@@ -12,6 +12,7 @@ import WebKit
 let port = ProcessInfo.processInfo.environment["ALFREDO_PORT"] ?? "47900"
 let base = "http://127.0.0.1:\(port)"
 let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/desktop.token")
+let gateFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/gate.json")
 let vpnFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/vpn.json")
 let saverFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/alfredo/screensaver.json")
 
@@ -228,17 +229,30 @@ final class LockPanel {
     }
 }
 
-/// Same rule as core/alfredo/gate.py: fresh and "up", or Alfred stays shut. nil means open.
-func vpnBlocked() -> String? {
+/// Reads the user's optional Network & Startup Guard (~/.config/alfredo/gate.json) + status (vpn.json).
+/// OFF by default: if gate.json is missing or enabled != true, returns nil (Alfred opens freely).
+func vpnBlocked() -> (why: String, app: String)? {
+    guard let gdata = try? Data(contentsOf: gateFile),
+          let g = try? JSONSerialization.jsonObject(with: gdata) as? [String: Any],
+          (g["enabled"] as? Bool) == true,
+          let kind = g["kind"] as? String, kind != "none" else {
+        return nil
+    }
+    let configuredApp = (g["app"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard let data = try? Data(contentsOf: vpnFile),
           let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        return "The VPN guard isn't running.\nRun macos/install.sh again."
+        return ("Starting your network guard check…", configuredApp)
     }
-    let host = s["host"] as? String ?? "the live server"
+    if (s["enabled"] as? Bool) == false { return nil }
+    let app = ((s["app"] as? String) ?? configuredApp).trimmingCharacters(in: .whitespacesAndNewlines)
     guard let checked = s["checked"] as? Double, Date().timeIntervalSince1970 - checked <= 20 else {
-        return "The VPN guard has stopped reporting."
+        return ("Alfred's guard has stopped reporting.", app)
     }
-    return (s["up"] as? Bool) == true ? nil : "OpenVPN isn't connected to \(host).\nAlfred opens again as soon as it is."
+    if (s["up"] as? Bool) == true { return nil }
+    let why = (s["why"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallback = (s["host"] as? String).flatMap { $0.isEmpty ? nil : "Required connection (\($0)) isn't ready." }
+        ?? "Your required network or app check isn't ready."
+    return ((why?.isEmpty == false ? why! : fallback) + "\nAlfred opens again as soon as it is ready.", app)
 }
 
 // The page's SpeechRecognition, answered by Listener below.
@@ -493,6 +507,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     let listener = Listener()
     var shield: NSView!
     var shieldText: NSTextField!
+    var shieldOpenBtn: NSButton!
+    var shieldApp: String = ""
     var blocked: String? = "starting"
     var saver: Saver!
     var lockPanel: LockPanel!
@@ -608,41 +624,57 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         }.resume()
     }
 
-    // The VPN gate: without the tunnel to the live server, Alfred's page is unloaded and covered.
+    // The optional Network & Startup Guard: when enabled and not ready, Alfred's page is paused and covered.
     func buildShield(in root: NSView) {
         shield = NSView(frame: root.bounds)
         shield.autoresizingMask = [.width, .height]
         shield.wantsLayer = true
         shield.layer?.backgroundColor = NSColor(red: 0x0D / 255, green: 0x17 / 255, blue: 0x26 / 255, alpha: 1).cgColor
-        let title = NSTextField(labelWithString: "ALFRED IS CLOSED")
+        let title = NSTextField(labelWithString: "ALFRED IS PAUSED")
         title.font = .systemFont(ofSize: 22, weight: .semibold)
         title.textColor = NSColor(red: 0xF4 / 255, green: 0xC4 / 255, blue: 0x30 / 255, alpha: 1)
         shieldText = NSTextField(wrappingLabelWithString: "")
         shieldText.alignment = .center
         shieldText.font = .systemFont(ofSize: 15)
         shieldText.textColor = NSColor(red: 0xE3 / 255, green: 0xF5 / 255, blue: 0xFF / 255, alpha: 1)
-        let button = NSButton(title: "Open OpenVPN Connect", target: self, action: #selector(openVPN))
-        button.bezelStyle = .rounded
-        let stack = NSStackView(views: [title, shieldText, button])
+        shieldOpenBtn = NSButton(title: "Open App", target: self, action: #selector(openGuardedApp))
+        shieldOpenBtn.bezelStyle = .rounded
+        shieldOpenBtn.isHidden = true
+        let offBtn = NSButton(title: "Turn off guard", target: self, action: #selector(turnOffGuard))
+        offBtn.bezelStyle = .rounded
+        let actions = NSStackView(views: [shieldOpenBtn, offBtn])
+        actions.orientation = .horizontal
+        actions.spacing = 12
+        let stack = NSStackView(views: [title, shieldText, actions])
         stack.orientation = .vertical
+        stack.alignment = .centerX
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         shield.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: shield.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: shield.centerYAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
         ])
         root.addSubview(shield)
     }
 
     func gate() {
-        let why = vpnBlocked()
-        if why == blocked { return }
+        let state = vpnBlocked()
+        let why = state?.why
+        let app = state?.app ?? ""
+        if why == blocked && app == shieldApp { return }
         let wasBlocked = blocked != nil
         blocked = why
+        shieldApp = app
         if let why {
             shieldText.stringValue = why
+            if app.isEmpty {
+                shieldOpenBtn.isHidden = true
+            } else {
+                shieldOpenBtn.title = "Open \(app)"
+                shieldOpenBtn.isHidden = false
+            }
             shield.isHidden = false
             listener.handle(["cmd": "abort"])
             quick?.unload()
@@ -653,8 +685,43 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         }
     }
 
-    @objc func openVPN() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/OpenVPN Connect/OpenVPN Connect.app"))
+    @objc func openGuardedApp() {
+        guard !shieldApp.isEmpty else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-a", shieldApp]
+        try? p.run()
+    }
+
+    @objc func turnOffGuard() {
+        var cfg: [String: Any] = [:]
+        if let data = try? Data(contentsOf: gateFile),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            cfg = obj
+        }
+        cfg["enabled"] = false
+        if cfg["kind"] == nil { cfg["kind"] = "none" }
+        try? FileManager.default.createDirectory(at: gateFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let out = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted]) {
+            try? out.write(to: gateFile, options: .atomic)
+        }
+        let openStatus: [String: Any] = ["enabled": false, "up": true, "kind": "none", "host": "", "why": "", "checked": Date().timeIntervalSince1970]
+        if let sdata = try? JSONSerialization.data(withJSONObject: openStatus) {
+            try? sdata.write(to: vpnFile, options: .atomic)
+        }
+        // Also notify core immediately so API/WebSocket unblock without waiting for the 5s refresh loop.
+        if let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !token.isEmpty,
+           let url = URL(string: base + "/api/gate"),
+           let body = try? JSONSerialization.data(withJSONObject: cfg) {
+            var req = URLRequest(url: url)
+            req.httpMethod = "PUT"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            URLSession.shared.dataTask(with: req).resume()
+        }
+        gate()
     }
 
     func load() {

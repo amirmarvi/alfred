@@ -62,6 +62,8 @@ find "$S/lib/alfredo" -name '__pycache__' -prune -exec rm -rf {} +
 # 4. Screens, launcher, icon, version, the update key and where updates come from.
 cp -a "$ROOT/ui" "$S/ui"
 cp "$ROOT/windows/alfred.pyw" "$S/"
+mkdir -p "$S/windows"
+cp "$ROOT/windows/alfred-hands.py" "$S/windows/"
 python$PYV - "$ROOT/ui/icons/icon-512.png" "$S/alfred.ico" <<'PY'
 import sys
 from PIL import Image

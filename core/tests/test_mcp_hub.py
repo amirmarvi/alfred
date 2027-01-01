@@ -72,13 +72,13 @@ def test_real_stdio_server_connect_call_disable_and_test_config(tmp_path):
             # Test unsaved config without persisting
             probe = await hub.test_config(_stdio_cfg())
             assert probe["ok"] is True
-            assert [t["name"] for t in probe["tools"]] == ["read_status", "create_item", "drop_table"]
+            assert [t["name"] for t in probe["tools"]] == ["read_status", "create_item", "drop_table", "slow_task"]
             assert hub.servers == {}
 
             # Add & connect for real
             srv = await hub.add(_stdio_cfg())
             assert srv["state"] == "connected"
-            assert srv["active_tools"] == 3
+            assert srv["active_tools"] == 4
             tools_by_name = {t["name"]: t for t in srv["tools"]}
             assert tools_by_name["read_status"]["readOnly"] is True
             assert tools_by_name["drop_table"]["destructive"] is True
@@ -97,7 +97,7 @@ def test_real_stdio_server_connect_call_disable_and_test_config(tmp_path):
             # Disable one tool: vanishes from sdk_tools & blocked on direct call
             await hub.update("demo-service", {"disabled_tools": ["drop_table"]})
             sdk_names = [t.name for t in hub.sdk_tools()]
-            assert len(sdk_names) == 2
+            assert len(sdk_names) == 3
             assert not any("drop_table" in n for n in sdk_names)
             blocked = await hub.call("demo-service", "drop_table", {"table": "users"})
             assert blocked["is_error"] is True
@@ -284,7 +284,7 @@ def test_mcp_http_api_auth_and_crud(tmp_path, monkeypatch):
         # Desktop can test, add, toggle, update, and delete
         r = client.post("/api/mcp/test", json=_stdio_cfg(), headers=desktop_h)
         assert r.status_code == 200
-        assert len(r.json()["tools"]) == 3
+        assert len(r.json()["tools"]) == 4
 
         r = client.post("/api/mcp", json=_stdio_cfg(), headers=desktop_h)
         assert r.status_code == 200
@@ -307,3 +307,35 @@ def test_mcp_http_api_auth_and_crud(tmp_path, monkeypatch):
     finally:
         asyncio.run(hub.close())
         srv_mod.auth.revoke_token(phone_tok)
+
+
+def test_timeout_does_not_wedge_subsequent_mcp_calls(tmp_path, monkeypatch):
+    """A single timed-out MCP tool call must return a clear timeout message and NEVER wedge later calls."""
+    monkeypatch.setattr(mcp_hub, "CALL_TIMEOUT", 0.25)
+
+    async def go():
+        hub = mcp_hub.McpHub(tmp_path)
+        try:
+            srv = await hub.add(_stdio_cfg(trust="readonly_free"))
+            assert srv["state"] == "connected"
+
+            # 1) Trigger a timeout on slow_task (sleeps 1.5s > 0.25s timeout)
+            timed = await hub.call("demo-service", "slow_task", {"seconds": 1.5})
+            assert timed["is_error"] is True
+            msg = timed["content"][0]["text"]
+            assert "Timed out" in msg and not msg.rstrip().endswith("failed:")
+
+            # 2) Immediately call read_status on the SAME live connection — must succeed fast, never wedge!
+            fast = await asyncio.wait_for(hub.call("demo-service", "read_status", {"label": "after-timeout"}), 2.0)
+            assert fast["is_error"] is False
+            assert fast["content"][0]["text"] == "ok:after-timeout:s3cr3t-value"
+
+            # 3) timeout_s validation works
+            await hub.update("demo-service", {"timeout_s": 600})
+            assert hub.servers["demo-service"]["timeout_s"] == 600.0
+            with pytest.raises(ValueError):
+                await hub.update("demo-service", {"timeout_s": 5})
+        finally:
+            await hub.close()
+
+    asyncio.run(go())

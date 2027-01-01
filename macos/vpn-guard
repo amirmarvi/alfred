@@ -1,76 +1,124 @@
 #!/usr/bin/env bash
-# Keeps OpenVPN Connect on the live server, and tells Alfred whether it is.
-#   vpn-guard check   exit 0 if the tunnel to the live server is up right now
-#   vpn-guard watch   run forever (launchd agent com.alfredo.vpn): keeps the Mac awake,
-#                     writes ~/.config/alfredo/vpn.json every few seconds, and brings
-#                     OpenVPN Connect back (it connects the latest profile) when the tunnel drops.
-# Alfred's core and Alfred.app read vpn.json and refuse to work unless it is fresh and "up".
+# macOS companion helper (launchd agent com.alfredo.vpn):
+# - Always keeps the Mac awake while the screen is off or locked (`caffeinate`), so Alfred stays reachable.
+# - Respects the user's Network & Startup Guard config in ~/.config/alfredo/gate.json (OFF by default!).
+# - Never forces or auto-launches OpenVPN Connect unless the user explicitly enabled
+#   `kind: "openvpn"` with `auto_launch: true` in Settings -> Network & Startup Guard.
 set -uo pipefail
-HOST="${ALFREDO_VPN_HOST:-live.vayudev.ir}"
-PORT="${ALFREDO_VPN_PORT:-1209}"
 STATE="$HOME/.config/alfredo"
+GATE="$STATE/gate.json"
 STATUS="$STATE/vpn.json"
 IPCACHE="$STATE/vpn-ips"
+DEFAULT_HOST="${ALFREDO_VPN_HOST:-live.vayudev.ir}"
+DEFAULT_PORT="${ALFREDO_VPN_PORT:-1209}"
 OVPN_APP="OpenVPN Connect"
 OVPN_BIN="/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"
 EVERY=5          # seconds between checks
 GRACE=60         # down this long (Connect retries by itself first) before we restart it
 COOLDOWN=180     # at most one restart per this many seconds
 
+read_gate() {
+  # Prints: enabled<TAB>kind<TAB>auto_launch<TAB>host<TAB>port<TAB>app
+  python3 - "$GATE" "$DEFAULT_HOST" "$DEFAULT_PORT" <<'PY' 2>/dev/null || printf '0\tnone\t0\t\t0\t\n'
+import json, sys
+path, dhost, dport = sys.argv[1], sys.argv[2], int(sys.argv[3] or 1209)
+try:
+    d = json.load(open(path))
+except Exception:
+    print("0\tnone\t0\t\t0\t")
+    raise SystemExit(0)
+enabled = 1 if d.get("enabled") is True else 0
+kind = str(d.get("kind") or "none").strip().lower()
+auto = 1 if d.get("auto_launch") is True else 0
+host = str(d.get("host") or (dhost if kind == "openvpn" else "")).strip()
+port = int(d.get("port") or (dport if (kind == "openvpn" and host) else 0))
+app = str(d.get("app") or "OpenVPN Connect").strip()
+print(f"{enabled}\t{kind}\t{auto}\t{host}\t{port}\t{app}")
+PY
+}
+
 server_ips() {
-  local ips
-  ips=$(dig +short +time=2 +tries=1 "$HOST" A 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$')
+  local host="$1" ips
+  ips=$(dig +short +time=2 +tries=1 "$host" A 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$')
   if [ -n "$ips" ]; then echo "$ips" > "$IPCACHE"; echo "$ips"; else cat "$IPCACHE" 2>/dev/null; fi
 }
 
-check() {
-  # 1. OpenVPN Connect holds a live connection to the live server ...
-  local ip up=1
-  for ip in $(server_ips); do
-    lsof -nP -a -c OpenVPN -iTCP@"$ip":"$PORT" -sTCP:ESTABLISHED >/dev/null 2>&1 && { up=0; break; }
-  done
-  [ $up -eq 0 ] || return 1
-  # 2. ... and traffic actually goes through the tunnel.
+check_openvpn() {
+  local host="${1:-$DEFAULT_HOST}" port="${2:-$DEFAULT_PORT}"
+  if [ -n "$host" ] && [ "${port:-0}" -gt 0 ] 2>/dev/null; then
+    local ip up=1
+    for ip in $(server_ips "$host"); do
+      lsof -nP -a -c OpenVPN -iTCP@"$ip":"$port" -sTCP:ESTABLISHED >/dev/null 2>&1 && { up=0; break; }
+    done
+    [ $up -eq 0 ] || return 1
+  else
+    pgrep -iq "openvpn" || return 1
+  fi
   route -n get 1.1.1.1 2>/dev/null | grep -q 'interface: utun' || return 1
   return 0
 }
 
-write_status() {  # atomic, so readers never see half a file
+write_open_status() {
   mkdir -p "$STATE"
-  printf '{"up": %s, "host": "%s", "checked": %s}\n' "$1" "$HOST" "$(date +%s)" > "$STATUS.tmp" && mv "$STATUS.tmp" "$STATUS"
+  printf '{"enabled": false, "up": true, "kind": "none", "host": "", "why": "", "checked": %s}\n' "$(date +%s)" > "$STATUS.tmp" && mv "$STATUS.tmp" "$STATUS"
 }
 
 restart_connect() {
-  echo "$(date '+%F %T') tunnel to $HOST down; restarting $OVPN_APP"
-  if pgrep -xq "$OVPN_APP"; then "$OVPN_BIN" --quit >/dev/null 2>&1; sleep 4; fi
-  open -g -a "$OVPN_APP" --args --minimize   # launch-options=connect-latest reconnects
+  local host="$1" app="${2:-$OVPN_APP}"
+  echo "$(date '+%F %T') tunnel to ${host:-OpenVPN} down; restarting $app"
+  if [ "$app" = "$OVPN_APP" ] && pgrep -xq "$OVPN_APP" && [ -x "$OVPN_BIN" ]; then
+    "$OVPN_BIN" --quit >/dev/null 2>&1
+    sleep 4
+    open -g -a "$OVPN_APP" --args --minimize
+  else
+    open -g -a "$app" >/dev/null 2>&1 || true
+  fi
 }
 
 watch() {
-  # Keep the Mac awake while the screen is off or locked (on battery too), so the tunnel and Alfred stay up.
+  # Keep the Mac awake while the screen is off or locked (on battery too), so Alfred stays reachable.
   caffeinate -i -m -s -w $$ &
   local down_since=0 last_restart=0 was=""
   while :; do
-    now=$(date +%s)
-    if check; then
-      write_status true; down_since=0
-      [ "$was" = up ] || echo "$(date '+%F %T') tunnel to $HOST is up"; was=up
-    else
-      write_status false
-      [ "$was" = down ] || echo "$(date '+%F %T') tunnel to $HOST is DOWN"; was=down
-      [ $down_since -gt 0 ] || down_since=$now
-      if ! pgrep -xq "$OVPN_APP"; then
-        open -g -a "$OVPN_APP" --args --minimize; last_restart=$now
-      elif [ $((now - down_since)) -ge $GRACE ] && [ $((now - last_restart)) -ge $COOLDOWN ]; then
-        restart_connect; last_restart=$now
+    IFS=$'\t' read -r enabled kind auto_launch host port app < <(read_gate)
+    if [ "${enabled:-0}" != "1" ] || [ "${kind:-none}" = "none" ]; then
+      # Guard is OFF: keep vpn.json marked disabled/open and never touch OpenVPN Connect.
+      write_open_status
+      down_since=0
+      [ "$was" = "off" ] || echo "$(date '+%F %T') network guard is off"
+      was="off"
+    elif [ "$kind" = "openvpn" ] && [ "${auto_launch:-0}" = "1" ]; then
+      # User explicitly opted into OpenVPN Connect auto-relaunch.
+      now=$(date +%s)
+      if check_openvpn "$host" "$port"; then
+        down_since=0
+        [ "$was" = "up" ] || echo "$(date '+%F %T') OpenVPN tunnel is up"
+        was="up"
+      else
+        [ "$was" = "down" ] || echo "$(date '+%F %T') OpenVPN tunnel is DOWN"
+        was="down"
+        [ $down_since -gt 0 ] || down_since=$now
+        if ! pgrep -iq "$app"; then
+          open -g -a "$app" --args --minimize >/dev/null 2>&1 || open -g -a "$app" >/dev/null 2>&1 || true
+          last_restart=$now
+        elif [ $((now - down_since)) -ge $GRACE ] && [ $((now - last_restart)) -ge $COOLDOWN ]; then
+          restart_connect "$host" "$app"
+          last_restart=$now
+        fi
       fi
+    else
+      # Any other guard mode (any_vpn, app, host_port, wifi, command, or openvpn without auto_launch):
+      # Alfred's core evaluates the guard and writes vpn.json every 5s. We stay hands-off.
+      down_since=0
+      [ "$was" = "core:$kind" ] || echo "$(date '+%F %T') guard managed by core ($kind)"
+      was="core:$kind"
     fi
     sleep $EVERY
   done
 }
 
 case "${1:-check}" in
-  check) check ;;
+  check) check_openvpn "$DEFAULT_HOST" "$DEFAULT_PORT" ;;
   watch) watch ;;
   *) echo "usage: $0 check|watch" >&2; exit 2 ;;
 esac

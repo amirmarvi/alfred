@@ -77,9 +77,10 @@ async def _codex(butler, name: str) -> list[dict]:
 
 
 async def _agy(_butler, _name: str) -> list[dict]:
-    from .antigravity import models
+    from .antigravity import LEVELS, models
     got = await models()
-    return [{"id": "", "label": "Default", "note": "Antigravity's own choice", "efforts": [], "default_effort": ""},
+    eff = [lv for lv in LEVELS if any(lv in (m.get("efforts") or []) for m in got)] or ["low", "medium", "high"]
+    return [{"id": "", "label": "Default", "note": "Antigravity's own choice", "efforts": eff, "default_effort": ""},
             *({**m, "note": ""} for m in got)]
 
 

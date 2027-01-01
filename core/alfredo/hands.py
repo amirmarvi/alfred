@@ -1,7 +1,7 @@
 """Alfred uses this computer: sees the screen and works the mouse and keyboard, for as long as one turn needs it.
 
-The work on the desktop is done by a helper of its own (`linux/alfred-hands`, system Python), which goes through the
-desktop's permission system. This side keeps the rules:
+The work on the desktop is done by a helper of its own (`linux/alfred-hands` on Linux, compiled `macos/AlfredHands.swift`
+on macOS), which goes through the desktop's permission system. This side keeps the rules:
 - only the person's own conversation can start it, never a daily rule, an automation or a teammate's task;
 - the person comes first: a real mouse move or key press pauses it. Once they've let go, or said
   something, it looks again and goes on, however often that happens; how soon depends on what they did (`_let_go`);
@@ -16,22 +16,34 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 HELPER = Path(__file__).resolve().parents[2] / "linux" / "alfred-hands"
-PATIENCE = 4.0        # the person let go of the mouse and keyboard this long ago: he goes on
-BUMP = 1.5            # the same after a mere touch (all of it within a second)
-PICKED = 2.0          # and after something that made the screen a different one (a profile chosen, a page opened)
+MAC_SRC = Path(__file__).resolve().parents[2] / "macos" / "AlfredHands.swift"
+MAC_HELPERS = (
+    Path.home() / "Applications" / "Alfred.app" / "Contents" / "MacOS" / "alfred-hands",
+    Path("/Applications/Alfred.app/Contents/MacOS/alfred-hands"),
+    Path(__file__).resolve().parents[2] / "macos" / "alfred-hands",
+)
+WIN_HELPERS = (
+    Path(__file__).resolve().parents[2] / "windows" / "alfred-hands.py",
+    Path(sys.executable).resolve().parents[1] / "windows" / "alfred-hands.py",
+    Path(sys.executable).resolve().parents[1] / "alfred-hands.py",
+)
+PATIENCE = 2.0        # the person let go of the mouse and keyboard this long ago: he goes on
+BUMP = 0.7            # the same after a mere touch (all of it within a second)
+PICKED = 1.1          # and after something that made the screen a different one (a profile chosen, a page opened)
 HOLD = 3600.0         # the longest he waits for the person to let go
 WAIT = 540.0          # the longest single wait for the person
-DONE = 2.5            # they've done something and the screen is a different one: this quiet is enough
-UNSURE = 12.0         # they've done something but the screen is much the same: they may still be reading
+DONE = 1.5            # they've done something and the screen is a different one: this quiet is enough
+UNSURE = 8.0          # they've done something but the screen is much the same: they may still be reading
 CHANGED = 0.12        # how much of the screen must differ to call it a different one (a notification is less)
 TALKING = 60.0        # and while they're holding the talk button
-TICK = 0.4            # between two looks at whether they are done
+TICK = 0.15           # between two looks at whether they are done
 MAX_STEPS = 80        # looks and moves in one go
 MAX_ACTIONS = 25      # in one step
 ACTIONS = ("click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "type", "key", "wait")
@@ -54,6 +66,8 @@ def _let_go(seen: dict, gone: float) -> bool:
     idle = gone if seen.get("idle") is None else seen["idle"]
     if seen.get("changed", 0) >= CHANGED:
         return idle >= PICKED
+    if seen.get("idle") is None:
+        return idle >= PATIENCE
     return idle >= (BUMP if gone - idle < 1 else PATIENCE)
 
 
@@ -72,14 +86,47 @@ def describe(actions: Any) -> str:
     return ", ".join(out)[:400] or "look"
 
 
+def _mac_helper_candidates(home: Path | None = None) -> list[Path]:
+    out = list(MAC_HELPERS)
+    if home is not None:
+        out.append(home / "alfred-hands")
+    return out
+
+
+def default_helper(home: Path | None = None) -> tuple[Path, str]:
+    if sys.platform == "darwin":
+        for p in _mac_helper_candidates(home):
+            if p.is_file() and os.access(p, os.X_OK):
+                return p, ""
+        return MAC_HELPERS[0], ""
+    if sys.platform.startswith("win"):
+        for p in WIN_HELPERS:
+            if p.is_file():
+                return p, sys.executable
+        return WIN_HELPERS[0], sys.executable
+    return HELPER, "/usr/bin/python3"
+
+
 class Hands:
-    def __init__(self, home: Path, broadcast: Callable[[dict], Awaitable[None]], helper: Path = HELPER, python: str = "/usr/bin/python3"):
-        self.file, self.broadcast, self.helper, self.python = home / "hands.json", broadcast, helper, python
+    def __init__(self, home: Path, broadcast: Callable[[dict], Awaitable[None]], helper: Path | None = None, python: str | None = None):
+        self.file, self.broadcast = home / "hands.json", broadcast
+        if helper is None:
+            self.helper, default_py = default_helper(home)
+            self._custom_helper = False
+            self.python = default_py if python is None else python
+        else:
+            self.helper = helper
+            self._custom_helper = True
+            default_py = "/usr/bin/python3" if sys.platform.startswith("linux") else (sys.executable if sys.platform.startswith("win") else "")
+            self.python = default_py if python is None else python
         self.proc: asyncio.subprocess.Process | None = None
         self.goal, self.steps, self.screens = "", 0, 1
         self.state = "off"      # off, starting, on, paused
         self.acting = False     # the mouse and keyboard are being moved right now
         self.ended = ""         # why it stopped by itself
+        self.relock = False     # lock the computer automatically when this session ends
+        self.on_relock: Callable[[], Awaitable[None]] | None = None
+        self._frames: dict[int, dict] = {}  # screen -> {image, width, height, at} for live phone preview
         self.said: list[str] = []
         self._word = asyncio.Event()
         self._talk = 0.0        # the person has been holding the talk button since
@@ -95,18 +142,97 @@ class Hands:
     def live(self) -> bool:
         return self.state != "off"
 
+    def _resolve_mac_helper(self) -> Path | None:
+        if self._custom_helper:
+            return self.helper if self.helper.is_file() else None
+        for p in [self.helper, *_mac_helper_candidates(self.file.parent)]:
+            if p.is_file() and os.access(p, os.X_OK):
+                self.helper = p
+                self.python = ""
+                return p
+        return None
+
+    def _resolve_win_helper(self) -> Path | None:
+        if self._custom_helper:
+            return self.helper if self.helper.is_file() else None
+        for p in [self.helper, *WIN_HELPERS]:
+            if p.is_file():
+                self.helper = p
+                self.python = self.python or sys.executable
+                return p
+        return None
+
     def missing(self) -> str:
         """Why it can't be used on this computer; "" when it can."""
-        if not sys.platform.startswith("linux"):
-            return "Using the mouse and keyboard works on Linux only for now."
-        if not self.helper.is_file():
+        if sys.platform == "darwin":
+            if self._resolve_mac_helper():
+                return ""
+            if not self._custom_helper and MAC_SRC.is_file() and shutil.which("swiftc"):
+                return ""
+            return "The part that works the mouse and keyboard isn't built yet. Run: bash macos/install.sh"
+        if sys.platform.startswith("win"):
+            if self._resolve_win_helper():
+                return ""
             return "The part that works the mouse and keyboard isn't installed."
-        if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-            return "Nobody is logged in to a desktop on this computer."
-        return ""
+        if sys.platform.startswith("linux"):
+            if not self.helper.is_file():
+                return "The part that works the mouse and keyboard isn't installed."
+            if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+                return "Nobody is logged in to a desktop on this computer."
+            return ""
+        return "Using the mouse and keyboard works on Linux, macOS, and Windows."
 
     def public(self) -> dict:
-        return {"type": "hands", "state": self.state, "goal": self.goal, "steps": self.steps, "need": self.need}
+        return {"type": "hands", "state": self.state, "goal": self.goal, "steps": self.steps, "need": self.need, "relock": self.relock, "screens": self.screens}
+
+    def _remember_frame(self, got: dict, screen: int = 1) -> None:
+        if isinstance(got, dict) and got.get("image"):
+            self._frames[screen] = {
+                "image": got["image"], "width": int(got.get("width") or 1280),
+                "height": int(got.get("height") or 800), "screen": screen, "at": time.time(),
+            }
+            for idx, more in enumerate(got.get("more") or [], 2):
+                if isinstance(more, dict) and more.get("image"):
+                    self._frames[idx] = {
+                        "image": more["image"], "width": int(more.get("width") or 1280),
+                        "height": int(more.get("height") or 800), "screen": idx, "at": time.time(),
+                    }
+
+    async def latest_frame(self, screen: int = 1, max_age: float = 0.45) -> dict:
+        """Fast live preview frame for phone/screen viewers: serves fresh cache while acting, else grabs a quick look."""
+        scr = max(1, min(int(screen or 1), max(1, self.screens)))
+        cached = self._frames.get(scr)
+        if cached and (self.acting or time.time() - cached["at"] < max_age):
+            return {**cached, "state": self.state, "screens": self.screens}
+        if self.live and self.proc and not self._lock.locked():
+            try:
+                got = await self._ask("look", timeout=8, screen=scr)
+                self._remember_frame(got, scr)
+                return {**self._frames[scr], "state": self.state, "screens": self.screens}
+            except HandsError:
+                if cached:
+                    return {**cached, "state": self.state, "screens": self.screens}
+                raise
+        if cached:
+            return {**cached, "state": self.state, "screens": self.screens}
+        # Not live: allow one-shot peek for live preview
+        got = await self.peek()
+        self._remember_frame(got, 1)
+        return {**self._frames[1], "state": self.state, "screens": int(got.get("screens") or 1)}
+
+    def point_steer(self, rx: float, ry: float, screen: int = 1, note: str = "") -> dict:
+        """Convert a normalized (0..1) tap on the phone's live preview into exact screen coordinates and steer Alfred."""
+        scr = max(1, min(int(screen or 1), max(1, self.screens)))
+        f = self._frames.get(scr) or {"width": 1280, "height": 800}
+        rx = max(0.0, min(1.0, float(rx)))
+        ry = max(0.0, min(1.0, float(ry)))
+        px = int(round(rx * (f["width"] - 1)))
+        py = int(round(ry * (f["height"] - 1)))
+        extra = " ".join(str(note or "").split())[:200]
+        msg = f"Pointed at ({px}, {py}) on screen {scr}" + (f": {extra}" if extra else " — click or focus right there.")
+        if self.live:
+            self.steer(msg)
+        return {"x": px, "y": py, "screen": scr, "width": f["width"], "height": f["height"], "message": msg}
 
     async def _set(self, state: str) -> None:
         if state != self.state:
@@ -264,6 +390,33 @@ class Hands:
             json.dump({"token": token}, f)
         tmp.replace(self.file)
 
+    async def _ensure_mac_binary(self) -> None:
+        if sys.platform != "darwin" or self._custom_helper:
+            return
+        if self._resolve_mac_helper():
+            return
+        if not MAC_SRC.is_file() or not shutil.which("swiftc"):
+            raise HandsError("The part that works the mouse and keyboard isn't built yet. Run: bash macos/install.sh")
+        out = self.file.parent / "alfred-hands"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        p = await asyncio.create_subprocess_exec(
+            "swiftc", "-O", "-o", str(tmp), str(MAC_SRC),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await p.communicate()
+        if p.returncode != 0 or not tmp.is_file():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            detail = (err or b"").decode("utf-8", "replace").strip()[:200]
+            raise HandsError(f"Couldn't build the macOS mouse and keyboard helper ({detail or 'swiftc failed'}). Run: bash macos/install.sh")
+        tmp.chmod(0o755)
+        tmp.replace(out)
+        self.helper = out
+        self.python = ""
+
     async def start(self, goal: str, view: bool = False) -> dict:
         if why := self.missing():
             raise HandsError(why)
@@ -271,11 +424,13 @@ class Hands:
             if self.live:
                 self.goal = goal
                 return await self._ask("look")
+            await self._ensure_mac_binary()
             self.goal, self.steps, self.ended, self._taken = goal, 0, "", False
             self.need = ""
             env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+            cmd = [self.python, str(self.helper)] if self.python else [str(self.helper)]
             self.proc = await asyncio.create_subprocess_exec(
-                self.python, str(self.helper), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=env, limit=32 * 1024 * 1024)
             self._reader = asyncio.create_task(self._read(self.proc))
             await self._set("starting")
@@ -285,6 +440,7 @@ class Hands:
                 await self._end()
                 raise
             self.screens, self._taken = int(got.get("screens") or 1), False
+            self._remember_frame(got, 1)
             await self._set("on")
             return got
 
@@ -314,7 +470,9 @@ class Hands:
                 if said is None:
                     await self._end()
                     return None, TOOK
-                return await self._ask("look", screen=screen), f"The person used the computer for a moment; nothing of this step was done. {said or LET_GO}"
+                got = await self._ask("look", screen=screen)
+                self._remember_frame(got, screen)
+                return got, f"The person used the computer for a moment; nothing of this step was done. {said or LET_GO}"
             self.steps += 1
             if self.steps > MAX_STEPS:
                 await self._end()
@@ -322,6 +480,7 @@ class Hands:
             self.acting = True
             try:
                 got = await self._ask("act", timeout=120, actions=actions[:MAX_ACTIONS], screen=screen)
+                self._remember_frame(got, screen)
             finally:
                 self.acting = False
             await self.broadcast(self.public())
@@ -332,7 +491,9 @@ class Hands:
                 if said is None:
                     await self._end()
                     return None, f"After {got['done']} of {n} actions: {TOOK}"
-                return await self._ask("look", screen=screen), f"The person used the computer after {got['done']} of {n} actions. {said or LET_GO}"
+                fresh = await self._ask("look", screen=screen)
+                self._remember_frame(fresh, screen)
+                return fresh, f"The person used the computer after {got['done']} of {n} actions. {said or LET_GO}"
             note = f"Did {got['done']} of {n}." + (f" Then: {got['error']}" if got.get("error") else "")
             return got, note + (f"\n{h}" if (h := self._heard()) else "")
 
@@ -352,9 +513,16 @@ class Hands:
 
     async def stop(self, why: str = "") -> None:
         self.ended = self.ended or why
+        should_relock = self.relock
+        self.relock = False
         if self.live or self.proc:
             self._word.set()
             await self._end()
+        if should_relock and self.on_relock:
+            try:
+                await self.on_relock()
+            except Exception:
+                pass
 
     def leftover(self) -> list[str]:
         """Said too late for him to hear while at it: these become ordinary messages."""

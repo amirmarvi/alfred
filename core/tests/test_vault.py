@@ -328,3 +328,94 @@ def test_a_secret_travels_sealed_to_a_teammate(tmp_path, monkeypatch):
         b.vault.answer(m["id"], True)
         assert b.vault.use("Jira/password", "x") == "s3cret-Value!42"
     asyncio.run(go())
+
+
+def test_phone_biometric_ecdh_enroll_unlock_replay_and_revoke(tmp_path, monkeypatch):
+    """Phone Fingerprint / Face ID unlock works over plain HTTP via ECDH P-256 + HKDF + AES-GCM,
+    rejects replays and wrong keys, wakes vault.wait_open(), and revokes cleanly."""
+    import os
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from fastapi.testclient import TestClient
+    from alfredo import server
+    from alfredo.auth import Auth
+
+    monkeypatch.setattr(V, "N", 2 ** 10)
+    x = V.Vault(tmp_path / "bio")
+    monkeypatch.setattr(server, "vault", x)
+    monkeypatch.setattr(server.ops, "vault", x)
+    (tmp_path / "auth").mkdir()
+    monkeypatch.setattr(server, "auth", Auth(tmp_path / "auth"))
+    monkeypatch.setattr(server.crew, "ping", lambda *a, **k: None)
+
+    def seal_for_server(pub_b64: str, ch_b64: str, plain_obj: dict) -> dict:
+        srv_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), V.unb64(pub_b64))
+        c_priv = ec.generate_private_key(ec.SECP256R1())
+        shared = c_priv.exchange(ec.ECDH(), srv_pub)
+        ch_bytes = V.unb64(ch_b64)
+        aes_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=ch_bytes, info=b"alfred-vault-bio-v1").derive(shared)
+        iv = os.urandom(12)
+        ct = AESGCM(aes_key).encrypt(iv, json.dumps(plain_obj).encode(), ch_bytes)
+        c_pub = c_priv.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        return {"challenge": ch_b64, "pub": V.b64(c_pub), "iv": V.b64(iv), "ct": V.b64(ct)}
+
+    c = TestClient(server.app)
+    desk = {"Authorization": "Bearer " + server.auth.desktop_token}
+    c.post("/api/vault/create", json={"password": MASTER}, headers=desk)
+    c.post("/api/vault/lock", json={}, headers=desk)
+    assert not x.unlocked
+
+    phone_tok = server.auth.issue("phone", "Amir Phone")
+    phone = {"Authorization": "Bearer " + phone_tok}
+
+    # 1) Plain GET /api/vault still requires HTTPS, while /api/vault/bio-status works on HTTP
+    assert c.get("/api/vault", headers=phone).status_code == 403
+    st = c.get("/api/vault/bio-status", headers=phone).json()
+    assert st["exists"] is True and st["unlocked"] is False and st["enrolled"] is False
+
+    # 2) Unsealed HTTP enroll is refused
+    bio_key = V.b64(os.urandom(32))
+    assert c.post("/api/vault/bio-enroll", json={"bio_key": bio_key, "password": MASTER}, headers=phone).status_code == 403
+
+    # 3) ECDH-sealed HTTP enroll succeeds and unlocks the vault (without leaking session over HTTP)
+    env = seal_for_server(st["transport_pub"], st["challenge"], {"bio_key": bio_key, "password": MASTER})
+    r = c.post("/api/vault/bio-enroll", json={"sealed": env}, headers=phone)
+    assert r.status_code == 200 and r.json()["enrolled"] is True and "session" not in r.json()
+    assert x.unlocked
+
+    # Replaying the exact same envelope fails (one-time challenge consumed)
+    assert c.post("/api/vault/bio-enroll", json={"sealed": env}, headers=phone).status_code == 400
+
+    # 4) Lock the vault, then unlock remotely from phone over plain HTTP with Fingerprint/Face ID
+    c.post("/api/vault/lock", json={}, headers=desk)
+    assert not x.unlocked
+    st2 = c.get("/api/vault/bio-status", headers=phone).json()
+    assert st2["enrolled"] is True
+    # Wrong bio_key rejected
+    bad_env = seal_for_server(st2["transport_pub"], st2["challenge"], {"bio_key": V.b64(os.urandom(32))})
+    assert c.post("/api/vault/bio-unlock", json={"sealed": bad_env}, headers=phone).status_code == 400
+    assert not x.unlocked
+
+    # Real bio_key unlocks vault cleanly!
+    st3 = c.get("/api/vault/bio-status", headers=phone).json()
+    good_env = seal_for_server(st3["transport_pub"], st3["challenge"], {"bio_key": bio_key})
+    r2 = c.post("/api/vault/bio-unlock", json={"sealed": good_env}, headers=phone)
+    assert r2.status_code == 200 and r2.json()["unlocked"] is True and "session" not in r2.json()
+    assert x.unlocked
+
+    # Over HTTPS, bio-unlock also returns a vault session for opening the Vault drawer
+    c.post("/api/vault/lock", json={}, headers=desk)
+    st4 = c.get("https://testserver/api/vault/bio-status", headers=phone).json()
+    good_https = seal_for_server(st4["transport_pub"], st4["challenge"], {"bio_key": bio_key})
+    r3 = c.post("https://testserver/api/vault/bio-unlock", json={"sealed": good_https}, headers=phone)
+    assert r3.status_code == 200 and r3.json().get("session")
+
+    # 5) Revoking removes biometric access
+    assert c.post("/api/vault/bio-revoke", json={}, headers=phone).status_code == 200
+    c.post("/api/vault/lock", json={}, headers=desk)
+    st5 = c.get("/api/vault/bio-status", headers=phone).json()
+    assert st5["enrolled"] is False
+    env5 = seal_for_server(st5["transport_pub"], st5["challenge"], {"bio_key": bio_key})
+    assert c.post("/api/vault/bio-unlock", json={"sealed": env5}, headers=phone).status_code == 400

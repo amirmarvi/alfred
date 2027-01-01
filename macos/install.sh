@@ -27,14 +27,7 @@ fi
 # PDFs (make_document) need Pango: brew install pango. Without it Alfred still runs; it says PDFs aren't available.
 command -v brew >/dev/null && for f in pango brightness; do brew list "$f" >/dev/null 2>&1 || brew install -q "$f" >/dev/null 2>&1 || true; done
 
-# OpenVPN Connect: connect the latest profile (live) whenever it starts, and never give up retrying.
-OVPN="/Applications/OpenVPN Connect/OpenVPN Connect.app/Contents/MacOS/OpenVPN Connect"
-if [ -x "$OVPN" ]; then
-  "$OVPN" --set-setting=launch-options --value=connect-latest >/dev/null 2>&1 || true
-  "$OVPN" --set-setting=timeout --value=0 >/dev/null 2>&1 || true
-else
-  echo "Warning: OpenVPN Connect isn't installed; Alfred will stay closed until the VPN is up."
-fi
+# Optional Network & Startup Guard is OFF by default and configurable in Menu -> Network & Startup Guard.
 
 # A packaged install (from the hub: VERSION and release.pub beside core/) updates itself from the hub;
 # a git checkout leaves these empty and is updated with git.
@@ -44,8 +37,8 @@ if [ -f "$ROOT/VERSION" ] && [ -f "$ROOT/release.pub" ]; then
   UPDATE_URL="$(cat "$ROOT/update.url" 2>/dev/null || echo https://alfred.vayudev.ir)"
 fi
 
-# Two agents, started at login and kept alive: the VPN guard (keeps the Mac awake and the tunnel
-# up, writes ~/.config/alfredo/vpn.json) and the core (refuses to work unless that file says up).
+# Two agents, started at login and kept alive: the wake/guard helper (keeps the Mac awake and
+# honors ~/.config/alfredo/gate.json, OFF by default) and the core.
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs" "$HOME/.config/alfredo"
 chmod +x "$ROOT/macos/vpn-guard"
 for label in com.alfredo.vpn com.alfredo.core; do
@@ -62,6 +55,7 @@ command -v swiftc >/dev/null || { echo "Building Alfred.app needs the Command Li
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -o "$APP/Contents/MacOS/Alfred" "$ROOT/macos/Alfred.swift"
+swiftc -O -o "$APP/Contents/MacOS/alfred-hands" "$ROOT/macos/AlfredHands.swift"
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
 chmod +x "$ROOT/macos/alfredo-window"
 
@@ -82,5 +76,6 @@ touch "$APP"
 [ -n "$INSTALL_DIR" ] && echo "Alfred $(cat "$ROOT/VERSION") installed in $ROOT; it updates itself from $UPDATE_URL (menu: Set up updates)."
 echo "Alfred is running on port 47900. Open Alfred from Launchpad or Spotlight: open \"$APP\""
 echo "Logs: tail -f ~/Library/Logs/alfredo.log ~/Library/Logs/alfredo-vpn.log"
-echo "Alfred works only while OpenVPN is connected to live. To keep it up with the lid closed too, run once:"
+echo "Network & Startup Guard is OFF by default (configure any VPN, app, or check in Menu -> Network & Startup Guard)."
+echo "To keep this Mac reachable with the lid closed too, run once:"
 echo "  sudo pmset -a disablesleep 1"

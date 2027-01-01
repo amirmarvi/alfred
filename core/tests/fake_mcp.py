@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 
 TOOLS = [
     {
@@ -23,6 +25,12 @@ TOOLS = [
         "description": "Permanently delete a table.",
         "inputSchema": {"type": "object", "properties": {"table": {"type": "string"}}, "required": ["table"]},
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "slow_task",
+        "description": "Sleep for a configurable duration (for timeout tests).",
+        "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False},
     },
 ]
 
@@ -58,10 +66,24 @@ def handle(msg: dict) -> dict | None:
             text = f"created:{args.get('title', '')}"
         elif name == "drop_table":
             text = f"dropped:{args.get('table', '')}"
+        elif name == "slow_task":
+            time.sleep(float(args.get("seconds", 0.1)))
+            text = "slow:done"
         else:
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"unknown: {name}"}], "isError": True}}
         return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}], "isError": False}}
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+_out_lock = threading.Lock()
+
+
+def _respond(msg: dict) -> None:
+    reply = handle(msg)
+    if reply is not None:
+        with _out_lock:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
 
 
 def main() -> None:
@@ -73,10 +95,10 @@ def main() -> None:
             msg = json.loads(line)
         except ValueError:
             continue
-        reply = handle(msg)
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+        if msg.get("method") == "tools/call" and (msg.get("params") or {}).get("name") == "slow_task":
+            threading.Thread(target=_respond, args=(msg,), daemon=True).start()
+        else:
+            _respond(msg)
 
 
 if __name__ == "__main__":

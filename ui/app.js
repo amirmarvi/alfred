@@ -220,10 +220,15 @@ function userMsg(text, ts, files) {
   }
   return add(d);
 }
+const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
+function isImageFile(name = "", mime = "") {
+  return /^image\//i.test(mime || "") || IMG_EXT_RE.test(name || "");
+}
 // An attachment in a sent message: an image's thumbnail (fetched with the device key, so a blob URL), else a name chip.
 const thumbCache = new Map();
+const fileImgCache = new Map();
 function attachThumb(f) {
-  const isImg = /^image\//.test(f.mime || "");
+  const isImg = isImageFile(f.name, f.mime);
   const el = document.createElement(isImg ? "button" : "span");
   el.className = isImg ? "att-thumb" : "att-chip";
   if (!isImg) { el.innerHTML = `<b>${esc((f.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase())}</b><span dir="auto">${esc(f.name)}</span>`; return el; }
@@ -234,12 +239,14 @@ function attachThumb(f) {
   url.then((u) => { img.src = u; el.onclick = () => viewImage(u, f.name); }, () => { thumbCache.delete(f.file); el.classList.add("gone"); el.title = tr("That file is no longer available"); });
   return el;
 }
-function viewImage(url, name) {
-  const v = document.createElement("div"); v.className = "img-view"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", name);
-  v.innerHTML = `<img alt="${esc(name)}" src="${url}"><button type="button" aria-label="Close">×</button>`;
+function viewImage(url, name, onSave = null) {
+  const v = document.createElement("div"); v.className = "img-view"; v.setAttribute("role", "dialog"); v.setAttribute("aria-label", name || "Image preview");
+  v.innerHTML = `<div class="img-view-bar"><span class="img-view-name" dir="auto">${esc(name || "")}</span><div class="img-view-acts">${onSave ? `<button type="button" class="img-view-save">${native ? "Save" : "Download"}</button>` : ""}<button type="button" class="img-view-close" aria-label="Close">×</button></div></div><img alt="${esc(name || "")}" src="${url}">`;
   const close = () => { v.remove(); removeEventListener("keydown", esc_); };
   const esc_ = (e) => { if (e.key === "Escape") close(); };
-  v.onclick = close; addEventListener("keydown", esc_); document.body.append(v);
+  v.onclick = (e) => { if (e.target === v || e.target.closest(".img-view-close")) close(); };
+  v.querySelector(".img-view-save")?.addEventListener("click", (e) => { e.stopPropagation(); onSave(); });
+  addEventListener("keydown", esc_); document.body.append(v);
 }
 // a short confirmation at the bottom of the screen ("Copied")
 let toastTimer = 0;
@@ -454,12 +461,25 @@ function handle(ev, replay = false) {
     case "mattermost": if (!replay) mattermost.on(ev); break;
     case "skills": skills.on(ev); break;
     case "board": board.on(ev, replay); break;
-    case "atlas": case "coach": atlas.on(ev, replay); break;
+    case "atlas": case "coach": case "radar": case "recall": case "workhub": case "meetings": case "nightshift": atlas.on(ev, replay); canvas?.refresh(); break;
+    case "mode_changed":
+      if (!replay) {
+        if (ev.ui_mode === "canvas" || ev.ui_mode === "focus") canvas?.setMode(ev.ui_mode);
+        if (ev.open_panel) atlas.open(ev.open_panel);
+        toast(`Mode active: ${ev.name}`);
+      }
+      break;
     case "mcp_changed": panels.onMcp(); break;
     case "triggers_changed": panels.onTriggers(); break;
     case "focus_changed": panels.onFocus(); canvas?.refresh(); break;
     case "access": setAccess(ev.access); break;
     case "hands": showHands(ev); break;
+    case "continuity":
+      if (!replay) {
+        if (ev.kind === "clipboard") toast(`Clipboard updated from ${ev.from}`);
+        else if (ev.kind === "drop" && ev.item) toast(`AirDrop received: ${ev.item.name} from ${ev.item.from}`);
+      }
+      break;
     case "account": setAccount(ev); break;
     case "usage": setAccount(ev); panels.onUsage(ev); break;
     case "cleared": showProgress(null); log.replaceChildren(); acts.clear(); current = null; steps = null; document.body.classList.add("is-empty"); $("jump").hidden = true; emptyState(); break;
@@ -550,7 +570,14 @@ function connect() {
   ws.onclose = (e) => {
     clearTimeout(slow);
     if (e.code === 4401) { cfg.token = ""; saveConfig(); conn("off", "Not paired"); return showSetup("This device is no longer paired. Pair it again."); }
-    if (e.code === 4503) { conn("off", "VPN down"); setState("Alfred is closed: the VPN to the live server is down."); return again(5000); }
+    if (e.code === 4503) {
+      conn("off", "Guard paused");
+      api("/api/health").then((r) => r.ok && r.json()).then((h) => {
+        const why = h?.vpn?.why;
+        setState(why ? `Alfred is paused: ${why}` : "Alfred is paused by your Network & Startup Guard. Open Menu → Network & Startup Guard to change or turn it off.");
+      }).catch(() => setState("Alfred is paused by your Network & Startup Guard."));
+      return again(5000);
+    }
     if (e.code === 1012) restarting = true;
     conn("off", restarting ? "Restarting" : "Offline"); laterWords();
     if (busy) showProgress({ phase: "retrying", text: restarting ? "Alfred is restarting. He'll carry on" : "Lost the connection. Reconnecting" });
@@ -601,22 +628,77 @@ function send(obj) {
   }
   note("Alfred is offline. Check the connection to your computer.", true); return false;
 }
-// Alfred at the mouse and keyboard (core hands.py): a bar on every screen, with a way to stop him.
+// Alfred at the mouse and keyboard (core hands.py): a bar on every screen, with Watch & Point live preview, Lock & Stop.
+let handsWatchOn = false, handsWatchTimer = 0, handsWatchScreen = 1, handsScreens = 1;
+async function pollHandsFrame() {
+  if (!handsWatchOn) return;
+  try {
+    const r = await api(`/api/hands/frame?screen=${handsWatchScreen}`);
+    if (r.ok) {
+      const f = await r.json();
+      if (f.image) $("hands-live-img").src = `data:image/jpeg;base64,${f.image}`;
+      if (f.screens && f.screens !== handsScreens) { handsScreens = f.screens; drawHandsScreens(); }
+    }
+  } catch {}
+  if (handsWatchOn) handsWatchTimer = setTimeout(pollHandsFrame, 550);
+}
+function drawHandsScreens() {
+  const box = $("hands-live-screens"); if (!box) return;
+  box.innerHTML = handsScreens > 1
+    ? Array.from({ length: handsScreens }, (_, i) => `<button type="button" data-hscr="${i + 1}" aria-pressed="${handsWatchScreen === i + 1}">Screen ${i + 1}</button>`).join("")
+    : "";
+  box.querySelectorAll("[data-hscr]").forEach((b) => (b.onclick = () => { handsWatchScreen = +b.dataset.hscr; drawHandsScreens(); pollHandsFrame(); }));
+}
+function setHandsWatch(on) {
+  handsWatchOn = !!on;
+  clearTimeout(handsWatchTimer);
+  const live = $("hands-live"), btn = $("hands-watch");
+  if (live) live.hidden = !handsWatchOn;
+  if (btn) btn.textContent = handsWatchOn ? "Hide" : "Watch";
+  if (handsWatchOn) { drawHandsScreens(); pollHandsFrame(); }
+}
 function showHands(ev) {
   const bar = $("hands-bar"), on = ev && ev.state !== "off";
   document.body.classList.toggle("hands-on", !!on);
-  bar.hidden = !on; if (!on) return;
+  bar.hidden = !on;
+  if (!on) { setHandsWatch(false); return; }
   bar.dataset.state = ev.state;
+  handsScreens = Math.max(1, ev.screens || 1);
+  if (handsWatchOn) drawHandsScreens();
   $("hands-what").textContent = { starting: "Asking this computer for the screen", paused: "You have the mouse. He goes on when you let go", waiting: "Your turn. He goes on by himself afterwards" }[ev.state] || "Alfred is using the computer";
-  $("hands-goal").textContent = (ev.state === "waiting" && ev.need) || ev.goal || "";
+  $("hands-goal").textContent = ((ev.state === "waiting" && ev.need) || ev.goal || "") + (ev.relock ? " · will re-lock" : "");
 }
 $("hands-stop").onclick = () => send({ type: "interrupt" });
+$("hands-watch")?.addEventListener("click", () => setHandsWatch(!handsWatchOn));
+$("hands-lock")?.addEventListener("click", async () => {
+  const r = await api("/api/remotelock/lock", { method: "POST" }).catch(() => null);
+  toast(r?.ok ? "Locked computer." : "Couldn't lock.");
+});
+$("hands-live-img")?.addEventListener("click", async (e) => {
+  const img = e.currentTarget, rect = img.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  const dot = $("hands-live-dot");
+  if (dot) { dot.style.left = `${rx * 100}%`; dot.style.top = `${ry * 100}%`; dot.hidden = false; setTimeout(() => (dot.hidden = true), 1200); }
+  const r = await api("/api/hands/point", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rx, ry, screen: handsWatchScreen }) }).catch(() => null);
+  if (r?.ok) { const j = await r.json(); toast(`Pointed Alfred to (${j.x}, ${j.y})`); }
+});
 const MAX_ATTACH = 6;
-let tray = [];  // attachments waiting for the next message (see sendFile)
-function sayText(text, viaVoice = false) {
+let tray = [];  // attachments staged above the message box until the user sends (see sendFile)
+let pendingSend = false;
+async function sayText(text, viaVoice = false) {
   text = text.trim();
-  if (tray.some((a) => !a.file)) { note(tr("Still sending the attachments. A moment…"), true); return false; }
-  const files = tray.map((a) => a.file);
+  if (!text && !tray.length) return false;
+  if (tray.some((a) => !a.file)) {
+    if (pendingSend) return false;
+    pendingSend = true;
+    const sb = $("send"); if (sb) sb.disabled = true;
+    toast("Finishing attachment upload…");
+    try { await Promise.allSettled(tray.map((a) => a.promise).filter(Boolean)); }
+    finally { pendingSend = false; if (sb) sb.disabled = false; }
+  }
+  const files = tray.map((a) => a.file).filter(Boolean);
   if (!text && !files.length) return false;
   voiceTurn = viaVoice;
   if (send({ type: "say", text, cid: CID, voice: viaVoice, ...(files.length ? { files } : {}) })) {
@@ -629,13 +711,18 @@ function sayText(text, viaVoice = false) {
 
 // ---------- composer ----------
 const input = $("input");
+const defaultPlaceholder = input.placeholder;
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; });
 // On a phone (the Android app, or a touch screen without a mouse) Enter is a new line and the send
 // button sends; on a computer Enter sends and Shift+Enter is a new line.
 const enterIsNewline = !!native || (matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches);
 if (enterIsNewline) input.setAttribute("enterkeyhint", "enter");
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !enterIsNewline) { e.preventDefault(); $("composer").requestSubmit(); } });
-$("composer").onsubmit = (e) => { e.preventDefault(); if (sayText(input.value) !== false) { input.value = ""; input.style.height = "auto"; } };
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  const txt = input.value;
+  if (await sayText(txt) !== false) { input.value = ""; input.style.height = "auto"; }
+};
 $("stop").onclick = () => { send({ type: "interrupt" }); stopSpeaking(); };
 // Come back to Alfred's window and just type: the message box in front (the chat's, or a teammate's) takes the keys.
 // Never on a phone (it would open the keyboard), never away from a field in use or an approval waiting for an answer.
@@ -827,17 +914,49 @@ async function taskFile(ev, btn) {
 
 function fileCard(ev, replay) {
   const d = document.createElement("div");
-  d.className = "file"; d.dataset.id = ev.id;
+  const isImg = isImageFile(ev.name, ev.mime);
+  d.className = "file" + (isImg ? " file-img" : "");
+  d.dataset.id = ev.id;
   const ext = (ev.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase();
-  d.innerHTML = `<span class="file-ext" aria-hidden="true">${esc(ext)}</span>
-    <div class="file-meta"><b dir="auto">${esc(ev.name)}</b><span class="file-status">${fmtSize(ev.size)}${ev.note ? " · " + esc(ev.note) : ""}</span></div>
-    <button type="button" class="file-btn">${native ? "Save to phone" : "Download"}</button>`;
-  d.querySelector("button").onclick = () => saveFile(ev, d);
+  if (isImg) {
+    d.innerHTML = `<button type="button" class="file-preview loading" aria-label="View ${esc(ev.name)}"><img alt="${esc(ev.name)}" loading="lazy"></button>
+      <div class="file-foot">
+        <div class="file-meta"><b dir="auto">${esc(ev.name)}</b><span class="file-status">${fmtSize(ev.size)}${ev.note ? " · " + esc(ev.note) : ""}</span></div>
+        <button type="button" class="file-btn">${native ? "Save to phone" : "Download"}</button>
+      </div>`;
+    const btn = d.querySelector(".file-btn");
+    btn.onclick = () => saveFile(ev, d);
+    const prev = d.querySelector(".file-preview");
+    const img = prev.querySelector("img");
+    const req = fileImgCache.get(ev.id) || api(`/api/files/${encodeURIComponent(ev.id)}`).then((r) => {
+      if (!r.ok) throw new Error(r.status === 404 ? "gone" : "failed");
+      return r.blob();
+    }).then((b) => URL.createObjectURL(b));
+    fileImgCache.set(ev.id, req);
+    req.then((u) => {
+      img.src = u;
+      img.onload = () => { prev.classList.remove("loading"); if (follow) pin(); };
+      prev.onclick = () => viewImage(u, ev.name, () => saveFile(ev, d));
+    }, (err) => {
+      fileImgCache.delete(ev.id);
+      prev.remove();
+      d.classList.remove("file-img");
+      if (err?.message === "gone") {
+        btn.hidden = true;
+        d.querySelector(".file-status").textContent = "No longer on the computer. Ask Alfred to send it again.";
+      }
+    });
+  } else {
+    d.innerHTML = `<span class="file-ext" aria-hidden="true">${esc(ext)}</span>
+      <div class="file-meta"><b dir="auto">${esc(ev.name)}</b><span class="file-status">${fmtSize(ev.size)}${ev.note ? " · " + esc(ev.note) : ""}</span></div>
+      <button type="button" class="file-btn">${native ? "Save to phone" : "Download"}</button>`;
+    d.querySelector(".file-btn").onclick = () => saveFile(ev, d);
+  }
   add(d);
   if (!replay) haptic(30);
 }
 async function saveFile(ev, d) {
-  const b = d.querySelector("button");
+  const b = d.querySelector(".file-btn");
   b.disabled = true; b.textContent = "Saving…";
   if (native && native.download) { native.download(ev.id, ev.name, ev.mime || ""); return; } // answers through fileDone
   if (desktopApp) { const r = await desktopApp.save(ev.id, ev.name); return fileDone(ev.id, r.ok ? "ok" : r.why, r.path); }
@@ -861,7 +980,7 @@ async function saveFile(ev, d) {
 function fileDone(id, result, path) {
   const d = [...log.querySelectorAll(".file")].find((x) => x.dataset.id === id);
   if (!d) return;
-  const b = d.querySelector("button"), st = d.querySelector(".file-status");
+  const b = d.querySelector(".file-btn"), st = d.querySelector(".file-status");
   if (desktopApp && result === "ok" && path) { // saved by the Linux app: open it or show it, right here
     d.classList.add("saved"); d.classList.remove("failed"); b.disabled = false;
     st.textContent = "Saved to Downloads/Alfred";
@@ -883,6 +1002,7 @@ function fileDone(id, result, path) {
 window.__alfredo = {
   updates() { refreshUpdate(); },
   fileDone(id, result) { fileDone(id, result); },
+  bioDone(action, ok, sealed, err) { vault.onBioDone?.(action, ok, sealed, err); },
   quickAction(act) {
     if (act === "capture") $("capture")?.click();
     else if (act === "focus") {
@@ -1239,6 +1359,8 @@ const canvas = makeCanvas({
   onMode: () => { if (follow) pin(); },   // the chat moved to another place on the page, which sends it back to its top
   onOpenCrew: (page, id) => crew.open(page, id),
   onOpenTeam: (tid) => (tid ? team.show(tid) : team.open()),
+  onOpenDay: () => atlas.open("day"),
+  onOpenRadar: () => atlas.open("radar"),
   onOpenPanel: (k) => { if (k === "activity") panels.activity(); },
   onAsk: (text) => sayText(text),
 });
@@ -1257,6 +1379,18 @@ const cmdk = makeCmdK(() => [
   { group: "Alfred", label: "Integrations (MCP Hub)", run: () => panels.integrations() },
   { group: "Alfred", label: "Reminders", run: () => panels.reminders() },
   { group: "Alfred", label: "My day (plan, focus, week)", run: () => atlas.open("day") },
+  { group: "Alfred", label: "Profile & R&D Radar (interests, sparks, world scan)", run: () => atlas.open("radar") },
+  { group: "Alfred", label: "Recall & Library (search all chats, notes, PDFs, links)", run: () => atlas.open("recall") },
+  { group: "Alfred", label: "Work Inbox (GitHub/GitLab PRs, CI & Email drafts)", run: () => atlas.open("workhub") },
+  { group: "Alfred", label: "Meetings Co-Pilot (record, transcribe, action items)", run: () => atlas.open("meetings") },
+  { group: "Alfred", label: "Night Shift & Morning Newspaper", run: () => atlas.open("nightshift") },
+  { group: "Modes", label: "Mode: Deep Coding (90m Focus)", run: () => api("/api/modes/deep_code/activate", { method: "POST" }).catch(() => {}) },
+  { group: "Modes", label: "Mode: Design & Video (60m Canvas)", run: () => api("/api/modes/creative/activate", { method: "POST" }).catch(() => {}) },
+  { group: "Modes", label: "Mode: On-Call Incident (Alerts ON)", run: () => api("/api/modes/on_call/activate", { method: "POST" }).catch(() => {}) },
+  { group: "Modes", label: "Mode: Evening Wind-Down", run: () => api("/api/modes/wind_down/activate", { method: "POST" }).catch(() => {}) },
+  { group: "Alfred", label: "AirDrop & Universal Clipboard (Mac, Linux, Windows, Phone)", run: () => panels.continuity() },
+  { group: "Settings", label: "Model Autopilot & Offline Local LLM (Ollama / MLX)", run: () => panels.autopilot() },
+  { group: "Settings", label: "Network & Startup Guard (VPN, App, Host:Port, Wi-Fi, Command)", run: () => panels.gate() },
   { group: "Alfred", label: "Project maps (parts, ideas, Scout, drafts)", run: () => atlas.open() },
   { group: "Alfred", label: "Projects", run: () => panels.projects() },
   { group: "Alfred", label: "Tasks (yours, the crew's, Jira)", run: () => board.open() },
@@ -1269,7 +1403,24 @@ const cmdk = makeCmdK(() => [
   { group: "Settings", label: "Model and effort", run: () => panels.brain() },
   { group: "Settings", label: "Devices", run: () => panels.devices() },
   { group: "Settings", label: "Desk mode (ambient clock)", hidden: native || phoneWeb, run: () => setDesk(true) },
-]);
+], {
+  searchRecall: async (q) => {
+    const r = await api(`/api/recall?q=${encodeURIComponent(q)}&limit=6`);
+    if (!r.ok) return [];
+    const j = await r.json();
+    return (j.results || []).map((h) => ({
+      group: `Recall · ${h.kind}`,
+      label: h.title,
+      hint: h.snippet,
+      run: () => {
+        if (h.kind === "project") atlas.open(h.ref);
+        else if (h.kind === "spark") atlas.open("radar");
+        else if (h.kind === "library") atlas.open("recall");
+        else sayText(`Use recall_search to look up "${h.title}" and help me with it.`);
+      },
+    }));
+  },
+});
 document.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => canvas.setMode(b.dataset.mode)));
 $("hud-crew-btn")?.addEventListener("click", () => crew.open());
 $("mob-crew")?.addEventListener("click", () => crew.open());
@@ -1319,6 +1470,11 @@ menu.onclick = async (e) => {
   if (a === "board") board.open();
   if (a === "atlas") atlas.open();
   if (a === "day") atlas.open("day");
+  if (a === "radar") atlas.open("radar");
+  if (a === "recall") atlas.open("recall");
+  if (a === "workhub") atlas.open("workhub");
+  if (a === "meetings") atlas.open("meetings");
+  if (a === "nightshift") atlas.open("nightshift");
   if (a === "vault") vault.open();
   if (a === "mattermost") mattermost.open();
   if (a === "skills") skills.open();
@@ -1337,6 +1493,10 @@ menu.onclick = async (e) => {
   if (a === "downloads" && desktopApp) panels.downloads(desktopApp);
   if (a === "desk") setDesk(true);
   if (a === "saver") panels.saver();
+  if (a === "remotelock") panels.remotelock();
+  if (a === "continuity") panels.continuity();
+  if (a === "autopilot") panels.autopilot();
+  if (a === "gate") panels.gate();
   if (a === "notify") toggleNotify();
   if (a === "update") installUpdate();
   if (a === "checkupdate") checkForUpdate();
@@ -1681,39 +1841,81 @@ input.addEventListener("paste", (e) => {
   e.preventDefault();
   fs.forEach((f, i) => sendFile(f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}-${i}.png`, { type: f.type })));
 });
-// Attachments wait in the tray above the message box (uploaded at once) and go with the next message,
-// the way Claude and Codex take them: several at a time, removable, the prompt written after.
+// Attachments wait in the tray above the message box (uploaded in the background) and stay parked there
+// while the user writes their prompt, just like ChatGPT/Claude: tap to preview, removable, multi-file.
 function renderTray() {
   const t = $("attach-tray");
   t.hidden = !tray.length; t.innerHTML = "";
+  input.placeholder = tray.length ? (fa() ? "دربارهٔ فایل یا تصویر بنویس و ارسال کن…" : "Add a message about your attachment…") : defaultPlaceholder;
   tray.forEach((a) => {
+    const isImg = Boolean(a.url);
     const c = document.createElement("div");
-    c.className = "tray-item" + (a.file ? "" : " loading");
-    c.innerHTML = a.url ? `<img alt="">` : `<b>${esc((a.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase())}</b>`;
-    if (a.url) c.querySelector("img").src = a.url;
+    c.className = "tray-item" + (isImg ? " is-img" : " is-doc") + (a.file ? "" : " loading");
+    if (isImg) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "tray-prev"; btn.setAttribute("aria-label", `Preview ${a.name}`);
+      const img = document.createElement("img"); img.alt = a.name; img.src = a.url;
+      btn.append(img);
+      btn.onclick = () => viewImage(a.url, a.name);
+      c.append(btn);
+    } else {
+      const ext = (a.name.match(/\.([a-z0-9]{1,5})$/i) || [, "file"])[1].toUpperCase();
+      c.innerHTML = `<b>${esc(ext)}</b><span class="tray-name" dir="auto">${esc(a.name)}</span>`;
+    }
     c.title = a.name;
     const x = document.createElement("button"); x.type = "button"; x.className = "tray-x"; x.textContent = "×";
     x.setAttribute("aria-label", `${tr("Remove")} ${a.name}`);
-    x.onclick = () => { tray = tray.filter((o) => o !== a); if (a.url) URL.revokeObjectURL(a.url); renderTray(); input.focus(); };
+    x.onclick = (e) => { e.stopPropagation(); tray = tray.filter((o) => o !== a); if (a.url) URL.revokeObjectURL(a.url); renderTray(); };
     c.append(x); t.append(c);
   });
+  if (tray.length && tray.length < MAX_ATTACH) {
+    const plus = document.createElement("button");
+    plus.type = "button"; plus.className = "tray-add"; plus.textContent = "+";
+    plus.setAttribute("aria-label", tr("Attach another image or file"));
+    plus.onclick = () => $("file").click();
+    t.append(plus);
+  }
 }
 function clearTray() { tray.forEach((a) => a.url && URL.revokeObjectURL(a.url)); tray = []; renderTray(); }  // the sent message's thumbnails load from the computer
-async function sendFile(f) {
-  if (f.size > 15 * 1024 * 1024) return note(tr("Files up to 15 MB."), true);
-  if (tray.length >= MAX_ATTACH) return note(tr("Up to 6 attachments in one message."), true);
-  const a = { name: f.name, mime: f.type, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "", file: "" };
-  tray.push(a); renderTray();
+async function maybeShrinkPhoto(f) {
+  if (!isImageFile(f.name, f.type) || f.size <= 10 * 1024 * 1024) return f;
   try {
-    const r = await api("/api/upload", { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(f.name) } });
-    if (!r.ok) throw 0;
-    a.file = (await r.json()).file;
-    if (!tray.includes(a)) return;  // removed while it was uploading
-    renderTray(); input.focus();
-  } catch {
-    tray = tray.filter((o) => o !== a); renderTray();
-    note(`Couldn't send ${f.name}. Check the connection.`, true);
-  }
+    const bmp = await createImageBitmap(f);
+    const scale = Math.min(1, 2048 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(bmp.width * scale));
+    cv.height = Math.max(1, Math.round(bmp.height * scale));
+    cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
+    bmp.close?.();
+    const blob = await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.86));
+    if (blob && blob.size < f.size) {
+      const base = f.name.replace(/\.[^.]+$/, "") || "photo";
+      return new File([blob], `${base}.jpg`, { type: "image/jpeg" });
+    }
+  } catch {}
+  return f;
+}
+async function sendFile(raw) {
+  if (tray.length >= MAX_ATTACH) return note(tr("Up to 6 attachments in one message."), true);
+  const f = await maybeShrinkPhoto(raw);
+  if (f.size > 15 * 1024 * 1024) return note(tr("Files up to 15 MB."), true);
+  const isImg = isImageFile(f.name, f.type);
+  const a = { name: f.name || "attachment", mime: f.type || (isImg ? "image/jpeg" : ""), url: isImg ? URL.createObjectURL(f) : "", file: "", promise: null };
+  tray.push(a); renderTray();
+  a.promise = (async () => {
+    try {
+      const r = await api("/api/upload", { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(a.name) } });
+      if (!r.ok) throw 0;
+      a.file = (await r.json()).file;
+      if (!tray.includes(a)) return;  // removed while it was uploading
+      renderTray();
+      input.focus({ preventScroll: true });
+    } catch {
+      tray = tray.filter((o) => o !== a); if (a.url) URL.revokeObjectURL(a.url); renderTray();
+      note(`Couldn't upload ${a.name}. Check the connection.`, true);
+    }
+  })();
+  await a.promise;
 }
 
 // ---------- the world's health, in the drop ----------

@@ -35,10 +35,23 @@ EXT_PREFIX = "ext__"
 ALFRED_PREFIX = "mcp__alfred__"
 CONNECT_TIMEOUT = 25.0
 CALL_TIMEOUT = 120.0
+LONG_CALL_TIMEOUT = 600.0
+_LONG_TOOL_RE = re.compile(r"(run_code|execute|render|train|build|notebook|colab|kernel)", re.I)
 MAX_RESULT_CHARS = 24000
 
 # Starter templates shown in the Integrations UI (no credentials embedded).
 PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "colab",
+        "name": "Google Colab (GPU)",
+        "description": "Connect to your Google Colab account & cloud GPU runtimes (T4 / L4 / A100) to run notebooks and Python code",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["git+https://github.com/googlecolab/colab-mcp"],
+        "env_keys": [],
+        "trust": "ask",
+        "timeout_s": 600,
+    },
     {
         "id": "github",
         "name": "GitHub",
@@ -157,6 +170,16 @@ def validate_config(sid: str, data: dict[str, Any], existing: dict[str, Any] | N
     if not isinstance(disabled, list):
         raise ValueError("disabled_tools must be a list of tool names.")
     disabled_clean = sorted({str(x).strip() for x in disabled if str(x).strip()})
+    raw_timeout = data.get("timeout_s", prev.get("timeout_s"))
+    timeout_s: float | None = None
+    if raw_timeout not in (None, ""):
+        try:
+            tval = float(raw_timeout)
+        except (TypeError, ValueError):
+            raise ValueError("timeout_s must be a number of seconds between 10 and 1800.")
+        if not (10 <= tval <= 1800):
+            raise ValueError("timeout_s must be between 10 and 1800 seconds.")
+        timeout_s = tval
 
     cfg: dict[str, Any] = {
         "name": name,
@@ -166,6 +189,8 @@ def validate_config(sid: str, data: dict[str, Any], existing: dict[str, Any] | N
         "disabled_tools": disabled_clean,
         "cached_tools": prev.get("cached_tools") or [],
     }
+    if timeout_s is not None:
+        cfg["timeout_s"] = timeout_s
     if transport == "stdio":
         command = str(data.get("command", prev.get("command", ""))).strip()
         if not command:
@@ -304,15 +329,21 @@ class _ServerConn:
         if not self.alive:
             raise RuntimeError(self.error or f"{self.cfg['name']} is not connected.")
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put(("call", (name, args), fut))
-        return await asyncio.wait_for(fut, timeout)
+        await self._queue.put(("call", (name, args, float(timeout)), fut))
+        try:
+            return await asyncio.wait_for(fut, float(timeout) + 5.0)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"Timed out after {int(timeout)}s waiting for {name}.") from None
 
     async def refresh_tools(self, timeout: float = CONNECT_TIMEOUT) -> list[dict[str, Any]]:
         if not self.alive:
             raise RuntimeError(self.error or f"{self.cfg['name']} is not connected.")
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        await self._queue.put(("list", None, fut))
-        return await asyncio.wait_for(fut, timeout)
+        await self._queue.put(("list", float(timeout), fut))
+        try:
+            return await asyncio.wait_for(fut, float(timeout) + 5.0)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"Timed out after {int(timeout)}s refreshing tools.") from None
 
     async def close(self) -> None:
         if not self._task.done():
@@ -365,26 +396,62 @@ class _ServerConn:
                 if not self._ready.done():
                     self._ready.set_result(self.tools)
 
-                while True:
-                    op, payload, fut = await self._queue.get()
-                    if op == "stop":
-                        if not fut.done():
-                            fut.set_result(None)
-                        break
+                inflight: set[asyncio.Task] = set()
+
+                async def _exec_call(tname: str, targs: dict[str, Any], req_timeout: float, fut: asyncio.Future) -> None:
                     try:
-                        if op == "call":
-                            tname, targs = payload
-                            res = await session.call_tool(tname, targs or {})
-                            if not fut.done():
-                                fut.set_result(_format_result(res))
-                        elif op == "list":
-                            listed = await session.list_tools()
-                            self.tools = [_tool_info(t) for t in getattr(listed, "tools", None) or []]
-                            if not fut.done():
-                                fut.set_result(self.tools)
+                        res = await asyncio.wait_for(session.call_tool(tname, targs or {}), timeout=req_timeout)
+                        if not fut.done():
+                            fut.set_result(_format_result(res))
+                    except asyncio.TimeoutError:
+                        if not fut.done():
+                            fut.set_exception(TimeoutError(
+                                f"Timed out after {int(req_timeout)}s waiting for {tname} "
+                                "(the remote task may still be running — check its output or run heavy jobs in the background)."
+                            ))
+                    except Exception as exc:
+                        ename = exc.__class__.__name__
+                        if ename in ("ClosedResourceError", "BrokenResourceError", "EndOfStream") or isinstance(exc, (BrokenPipeError, ConnectionError, EOFError)):
+                            self.state = "error"
+                            self.error = f"{self.cfg['name']} disconnected ({str(exc).strip() or ename})."
+                        if not fut.done():
+                            fut.set_exception(exc)
+
+                async def _exec_list(req_timeout: float, fut: asyncio.Future) -> None:
+                    try:
+                        listed = await asyncio.wait_for(session.list_tools(), timeout=req_timeout)
+                        self.tools = [_tool_info(t) for t in getattr(listed, "tools", None) or []]
+                        if not fut.done():
+                            fut.set_result(self.tools)
+                    except asyncio.TimeoutError:
+                        if not fut.done():
+                            fut.set_exception(TimeoutError(f"Timed out after {int(req_timeout)}s listing tools."))
                     except Exception as exc:
                         if not fut.done():
                             fut.set_exception(exc)
+
+                try:
+                    while True:
+                        op, payload, fut = await self._queue.get()
+                        if op == "stop":
+                            if not fut.done():
+                                fut.set_result(None)
+                            break
+                        if op == "call":
+                            tname, targs, req_timeout = payload
+                            task = asyncio.create_task(_exec_call(tname, targs, req_timeout, fut))
+                        elif op == "list":
+                            req_timeout = float(payload or CONNECT_TIMEOUT)
+                            task = asyncio.create_task(_exec_list(req_timeout, fut))
+                        else:
+                            continue
+                        inflight.add(task)
+                        task.add_done_callback(inflight.discard)
+                finally:
+                    for t in list(inflight):
+                        t.cancel()
+                    if inflight:
+                        await asyncio.gather(*inflight, return_exceptions=True)
         except asyncio.CancelledError:
             self.state = "closed"
             if not self._ready.done():
@@ -417,6 +484,7 @@ class McpHub:
         self._errors: dict[str, str] = {}
         self._meta_by_key: dict[str, ToolMeta] = {}
         self._lock = asyncio.Lock()
+        self.on_change: Any = None
         self._load()
 
     # ---- persistence (0600) ----
@@ -621,19 +689,44 @@ class McpHub:
                 return {"content": [{"type": "text", "text": f"Couldn't reach {self.servers[sid]['name']}: {exc}"}], "is_error": True}
         if not conn:
             return {"content": [{"type": "text", "text": f"{self.servers[sid]['name']} is not connected."}], "is_error": True}
+        cfg = self.servers[sid]
+        call_timeout = float(cfg.get("timeout_s") or CALL_TIMEOUT)
+        if _LONG_TOOL_RE.search(tool_name) or _LONG_TOOL_RE.search(sid) or _LONG_TOOL_RE.search(cfg.get("name", "")):
+            call_timeout = max(call_timeout, LONG_CALL_TIMEOUT)
         try:
-            return await conn.call_tool(tool_name, args)
+            res = await conn.call_tool(tool_name, args, timeout=call_timeout)
         except Exception as first_err:
-            # One transparent reconnect attempt if the process/socket died mid-session.
-            if not conn.alive:
+            err_msg = str(first_err).strip() or first_err.__class__.__name__
+            # One transparent reconnect attempt if the process/socket died mid-session (never replay a timed-out job).
+            if not conn.alive and not isinstance(first_err, TimeoutError):
                 try:
                     await self.connect(sid)
                     conn2 = self._conns.get(sid)
                     if conn2 and conn2.alive:
-                        return await conn2.call_tool(tool_name, args)
-                except Exception:
-                    pass
-            return {"content": [{"type": "text", "text": f"{self.servers[sid]['name']} ({tool_name}) failed: {first_err}"}], "is_error": True}
+                        res = await conn2.call_tool(tool_name, args, timeout=call_timeout)
+                    else:
+                        return {"content": [{"type": "text", "text": f"{cfg['name']} ({tool_name}) failed: {err_msg}"}], "is_error": True}
+                except Exception as second_err:
+                    err2 = str(second_err).strip() or second_err.__class__.__name__
+                    return {"content": [{"type": "text", "text": f"{cfg['name']} ({tool_name}) failed: {err2}"}], "is_error": True}
+            else:
+                return {"content": [{"type": "text", "text": f"{cfg['name']} ({tool_name}) failed: {err_msg}"}], "is_error": True}
+        # Dynamic MCP servers (e.g. Google Colab MCP) unlock additional tools after connecting in the browser.
+        if tool_name in ("open_colab_browser_connection",) or "connect" in tool_name.lower():
+            try:
+                cur_conn = self._conns.get(sid)
+                if cur_conn and cur_conn.alive:
+                    before = [t.get("name") for t in cur_conn.tools]
+                    after_tools = await cur_conn.refresh_tools(timeout=10.0)
+                    if [t.get("name") for t in after_tools] != before:
+                        self.servers[sid]["cached_tools"] = after_tools
+                        self._save()
+                        self._rebuild_index()
+                        if self.on_change:
+                            await self.on_change()
+            except Exception:
+                pass
+        return res
 
     def sdk_tools(self) -> list[SdkMcpTool]:
         """Build SdkMcpTool proxies for every active external tool so all 4 brains see them uniformly."""

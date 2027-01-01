@@ -6,7 +6,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const MOBILE = () => matchMedia("(max-width: 899px)").matches;
-const STORAGE_KEY = "alfred-canvas-v2";
+const STORAGE_KEY = "alfred-canvas-v3";
 
 function ago(ts) {
   if (!ts) return "";
@@ -34,7 +34,7 @@ function sparkPath(values, w, h) {
   return d;
 }
 
-export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, onAsk }) {
+export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenDay, onOpenRadar, onOpenPanel, onAsk }) {
   const vp = $("canvas-vp");
   const board = $("canvas-board");
   const svg = $("canvas-links");
@@ -47,7 +47,7 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
   let mode = loadMode();
   let zoom = 1, panX = 0, panY = 0, topZ = 10;
   let pos = loadPos();
-  let crewData = null, overviewData = null, calData = null, teamsData = null;
+  let crewData = null, overviewData = null, calData = null, teamsData = null, dayData = null, radarData = null;
   let pollTimer = 0;
 
   function loadMode() {
@@ -70,6 +70,7 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
     const threadY = Math.max(158, Math.round(H * 0.25));
     return {
       vitals: { x: padX, y: 18 },
+      day:    { x: padX, y: 214 },
       thread: { x: threadX, y: threadY },
       crew:   { x: Math.min(rightX, W - crewW - 18), y: 34 },
       dag:    { x: Math.min(rightX + 10, W - dagW - 18), y: Math.max(268, Math.round(H * 0.54)) },
@@ -79,7 +80,7 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
   function loadPos() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-      if (saved && saved.vitals && saved.thread && saved.crew && saved.dag) return saved;
+      if (saved && saved.vitals && saved.day && saved.thread && saved.crew && saved.dag) return saved;
     } catch {}
     return defaultPos();
   }
@@ -112,7 +113,8 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
   }
 
   const EDGES = [
-    ["vitals", "b", "thread", "l"],
+    ["vitals", "b", "day", "t"],
+    ["day", "r", "thread", "l"],
     ["vitals", "r", "thread", "t"],
     ["vitals", "r", "crew", "l"],
     ["thread", "r", "crew", "l"],
@@ -369,20 +371,51 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
     drawLinks();
   }
 
+  function renderDay() {
+    const body = $("cv-day-body"), dot = $("cv-day-dot");
+    if (!body) return;
+    if (!dayData && !radarData) { body.innerHTML = `<p class="cv-empty">Plan today in My day…</p>`; return; }
+    const d = dayData?.day, s = dayData?.session, fw = dayData?.free_window;
+    const open = (d?.items || []).filter((i) => i.state === "open");
+    const doneCount = (d?.items || []).filter((i) => i.state === "done").length;
+    const sparks = radarData?.sparks || [];
+    const newSparks = radarData?.new_count || 0;
+    if (dot) dot.className = `cv-status-dot ${s ? "warn" : "ok"}`;
+    const focusLine = s
+      ? `<p class="cv-day-focus"><b>Focus:</b> ${esc(s.title || "In flow")} · ${Math.max(0, Math.round((s.paused_left ? s.paused_left : s.until - (Date.now() / 1000)) / 60))}m left${s.paused_left ? " (paused)" : ""}</p>`
+      : fw?.in_meeting
+        ? `<p class="cv-empty">In meeting: ${esc(fw.meeting_title)}</p>`
+        : fw?.next_title
+          ? `<p class="cv-empty">Free ${fw.minutes}m before ${esc(fw.next_title)}</p>` : "";
+    const listHtml = open.length
+      ? `<ul class="cv-day-list">${open.slice(0, 3).map((i) => `<li><span dir="auto">${i.big ? "★ " : ""}${esc(i.title)}</span></li>`).join("")}</ul>`
+      : (d ? `<p class="cv-empty">All ${doneCount} done today.</p>` : `<p class="cv-empty">No plan set yet — open My day to pick up to 3 things.</p>`);
+    const sparkHtml = sparks.length
+      ? `<div class="cv-day-spark" id="cv-spark-jump"><small>${newSparks ? `${newSparks} new R&amp;D spark${newSparks === 1 ? "" : "s"}` : "Latest spark"}</small><p dir="auto">${esc(sparks[0].title)}</p></div>`
+      : "";
+    body.innerHTML = `${focusLine}${listHtml}${sparkHtml}`;
+    body.querySelector("#cv-spark-jump")?.addEventListener("click", () => onOpenRadar?.());
+  }
+
   async function poll() {
     if (document.hidden && !document.body.classList.contains("saver")) return;
     if (mode !== "canvas") return;
-    const [ov, cr, ca, tm] = await Promise.all([
+    const [ov, cr, ca, tm, dy, rd] = await Promise.all([
       api("/api/overview").then((r) => r.ok ? r.json() : null).catch(() => null),
       api("/api/crew").then((r) => r.ok ? r.json() : null).catch(() => null),
       api("/api/calendar").then((r) => r.ok ? r.json() : null).catch(() => null),
       api("/api/team").then((r) => r.ok ? r.json() : null).catch(() => null),
+      api("/api/coach").then((r) => r.ok ? r.json() : null).catch(() => null),
+      api("/api/radar").then((r) => r.ok ? r.json() : null).catch(() => null),
     ]);
     if (ov) overviewData = ov;
     if (cr) crewData = cr;
     if (ca) calData = ca;
     if (tm) teamsData = tm.items || tm;
+    if (dy) dayData = dy;
+    if (rd) radarData = rd;
     renderVitals();
+    renderDay();
     renderCrew();
     renderDag();
   }
@@ -416,6 +449,8 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
     if (m) onOpenCrew?.("mission", m.id);
     else onOpenTeam?.("");
   });
+  $("cv-open-day")?.addEventListener("click", () => onOpenDay?.());
+  $("cv-open-radar")?.addEventListener("click", () => onOpenRadar?.());
   $("cv-open-vitals")?.addEventListener("click", () => onAsk?.("Give me a quick 3-line status brief on this computer, cluster health, and my next meeting."));
 
   addEventListener("resize", () => {
@@ -438,31 +473,47 @@ export function makeCanvas({ api, onMode, onOpenCrew, onOpenTeam, onOpenPanel, o
   };
 }
 
-// Universal ⌘K Command Palette
-export function makeCmdK(actions) {
+// Universal ⌘K Command Palette (commands + live local Recall hits)
+export function makeCmdK(actions, opts = {}) {
   const root = $("cmdk"), input = $("cmdk-input"), list = $("cmdk-list");
   if (!root || !input || !list) return { open() {}, close() {}, toggle() {} };
-  let sel = 0, visible = [];
+  let sel = 0, visible = [], recallHits = [], timer = 0, seq = 0;
 
   function draw() {
     const q = input.value.trim().toLowerCase();
-    visible = actions().filter((a) => !a.hidden && (!q || `${a.label} ${a.group} ${a.hint || ""}`.toLowerCase().includes(q)));
+    const base = actions().filter((a) => !a.hidden && (!q || `${a.label} ${a.group} ${a.hint || ""}`.toLowerCase().includes(q)));
+    visible = [...base, ...(q.length >= 2 ? recallHits : [])];
     if (sel >= visible.length) sel = 0;
     list.innerHTML = visible.length
       ? visible.map((a, i) => `<button type="button" class="cmdk-row${i === sel ? " on" : ""}" data-i="${i}" role="option" aria-selected="${i === sel}">
           <span class="cmdk-grp">${esc(a.group)}</span><span class="cmdk-lbl">${esc(a.label)}</span>${a.kbd ? `<kbd>${esc(a.kbd)}</kbd>` : ""}</button>`).join("")
-      : `<p class="cmdk-empty">No matching command</p>`;
+      : `<p class="cmdk-empty">No matching command or recall item</p>`;
     list.querySelectorAll(".cmdk-row").forEach((b) => {
       b.onclick = () => { const a = visible[+b.dataset.i]; close(); a?.run(); };
       b.onpointerenter = () => { sel = +b.dataset.i; list.querySelectorAll(".cmdk-row").forEach((x, j) => x.classList.toggle("on", j === sel)); };
     });
   }
 
-  function open() { root.hidden = false; input.value = ""; sel = 0; draw(); input.focus(); }
-  function close() { root.hidden = true; }
+  function open() { root.hidden = false; input.value = ""; sel = 0; recallHits = []; draw(); input.focus(); }
+  function close() { root.hidden = true; clearTimeout(timer); }
   function toggle() { root.hidden ? open() : close(); }
 
-  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("input", () => {
+    sel = 0;
+    const q = input.value.trim();
+    if (q.length < 2) recallHits = [];
+    draw();
+    clearTimeout(timer);
+    if (q.length >= 2 && opts.searchRecall) {
+      const my = ++seq;
+      timer = setTimeout(async () => {
+        try {
+          const hits = await opts.searchRecall(q);
+          if (my === seq && !root.hidden) { recallHits = hits || []; draw(); }
+        } catch {}
+      }, 180);
+    }
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); close(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); sel = (sel + 1) % Math.max(1, visible.length); draw(); list.children[sel]?.scrollIntoView({ block: "nearest" }); }

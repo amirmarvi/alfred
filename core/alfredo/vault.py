@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -128,6 +129,8 @@ class Vault:
         self._wrong, self._not_before = 0, 0.0
         self._open_ev = asyncio.Event()
         self.waiting = ""                       # what Alfred needs it open for
+        self._tpriv = ec.generate_private_key(ec.SECP256R1())  # ephemeral P-256 key for end-to-end sealed phone biometric unlock
+        self._bio_challenges: dict[str, tuple[str, float]] = {}  # challenge_b64 -> (dev_id, expires_mono)
         try:
             self._disk: dict[str, Any] = json.loads(self.file.read_text())
         except FileNotFoundError:
@@ -247,6 +250,138 @@ class Vault:
         self._write()
         return session
 
+    # ---- phone biometric unlock (Android BiometricPrompt + iOS Face ID / Touch ID) ----
+    def transport_pub(self) -> str:
+        """Uncompressed 65-byte P-256 public key for sealing biometric payloads end-to-end."""
+        return b64(self._tpriv.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        ))
+
+    def _issue_bio_challenge(self, dev_id: str) -> str:
+        now = time.monotonic()
+        for k in [c for c, (_, exp) in self._bio_challenges.items() if exp <= now]:
+            self._bio_challenges.pop(k, None)
+        if len(self._bio_challenges) > 64:
+            self._bio_challenges.clear()
+        ch = b64(os.urandom(32))
+        self._bio_challenges[ch] = (dev_id, now + 120.0)
+        return ch
+
+    def open_bio_envelope(self, dev_id: str, env: dict[str, Any]) -> dict[str, Any]:
+        """Unseal an ECDH P-256 + HKDF-SHA256 + AES-256-GCM envelope bound to a one-time challenge."""
+        ch = str(env.get("challenge") or "").strip()
+        pub = str(env.get("pub") or "").strip()
+        iv = str(env.get("iv") or "").strip()
+        ct = str(env.get("ct") or "").strip()
+        if not (ch and pub and iv and ct):
+            raise VaultError("Missing encrypted biometric payload.")
+        entry = self._bio_challenges.pop(ch, None)
+        if not entry or entry[0] != dev_id or time.monotonic() > entry[1]:
+            raise VaultError("Biometric unlock challenge expired. Try again.")
+        try:
+            ch_bytes = unb64(ch)
+            c_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64(pub))
+            shared = self._tpriv.exchange(ec.ECDH(), c_pub)
+            aes_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=ch_bytes, info=b"alfred-vault-bio-v1").derive(shared)
+            plain = AESGCM(aes_key).decrypt(unb64(iv), unb64(ct), ch_bytes)
+            data = json.loads(plain.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not a dict")
+            return data
+        except (ValueError, InvalidTag, KeyError) as exc:
+            raise VaultError("Could not decrypt biometric payload. Try again.") from exc
+
+    @staticmethod
+    def _bio_kdf(bio_key_raw: bytes, salt: bytes, dev_id: str) -> bytes:
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=f"alfred-vault|bio|{dev_id}".encode()).derive(bio_key_raw)
+
+    def bio_devices(self) -> list[dict[str, Any]]:
+        wraps = self._disk.get("bio_wraps") or {}
+        return [{"id": did, "name": str(w.get("name") or did), "created": float(w.get("created") or 0)}
+                for did, w in wraps.items() if isinstance(w, dict)]
+
+    def bio_status(self, dev_id: str) -> dict[str, Any]:
+        wraps = self._disk.get("bio_wraps") or {}
+        return {
+            "exists": self.exists,
+            "unlocked": self.unlocked,
+            "need": self.waiting,
+            "enrolled": bool(dev_id and dev_id in wraps),
+            "devices": self.bio_devices(),
+            "transport_pub": self.transport_pub(),
+            "challenge": self._issue_bio_challenge(dev_id),
+        }
+
+    def bio_enroll(self, dev_id: str, dev_name: str, bio_key_b64: str, password: str = "", session: str = "") -> str:
+        """Bind a hardware-protected 32-byte device biometric secret to this vault."""
+        if not self.exists:
+            raise VaultError("Create the vault first before enabling biometric unlock.")
+        if not dev_id:
+            raise VaultError("Unknown device.")
+        try:
+            raw = unb64(bio_key_b64.strip())
+        except Exception:
+            raise VaultError("Invalid biometric key.") from None
+        if len(raw) < 32:
+            raise VaultError("Biometric key must be at least 256 bits.")
+        # Require proof of ownership: either an active vault session OR the master password.
+        if session:
+            self.check(session)
+            sess = session
+        elif password:
+            sess = self.unlock(password)
+        else:
+            raise VaultError("Enter your master password once to enable biometric unlock on this device.")
+        salt = os.urandom(16)
+        wrap_key = self._bio_kdf(raw, salt, dev_id)
+        wraps = self._disk.setdefault("bio_wraps", {})
+        wraps[dev_id] = {
+            "name": str(dev_name or dev_id)[:80],
+            "created": time.time(),
+            "salt": b64(salt),
+            "key": _seal(wrap_key, self._key, f"alfred-vault|bio|{dev_id}"),
+        }
+        self._write()
+        self.audit("vault_bio_enroll", f"Enabled biometric unlock for {dev_name or dev_id}", "high", "ok", dev_name or dev_id)
+        return sess
+
+    def bio_unlock(self, dev_id: str, bio_key_b64: str) -> str:
+        """Unlock the vault using a device's enrolled hardware biometric secret."""
+        if not self.exists:
+            raise VaultError("There is no vault yet.")
+        if (left := self._not_before - time.monotonic()) > 0:
+            raise VaultError(f"Too many wrong tries. Wait {math.ceil(left)} seconds.")
+        wraps = self._disk.get("bio_wraps") or {}
+        w = wraps.get(dev_id)
+        if not isinstance(w, dict):
+            raise VaultError("Biometric unlock isn't enabled on this phone yet. Enable it in Vault settings.")
+        try:
+            raw = unb64(bio_key_b64.strip())
+            wrap_key = self._bio_kdf(raw, unb64(w["salt"]), dev_id)
+            key = _open(wrap_key, w["key"], f"alfred-vault|bio|{dev_id}")
+            index = json.loads(_open(key, self._disk["index"], "alfred-vault|index"))
+        except (InvalidTag, ValueError, KeyError):
+            self._wrong += 1
+            if self._wrong >= 5:
+                self._not_before = time.monotonic() + min(300, 5 * 2 ** (self._wrong - 5))
+            self.audit("vault_bio_unlock", f"Invalid biometric key from {dev_id}", "high", "denied")
+            raise VaultError("Biometric key didn't match this vault. Re-enable biometric unlock with your master password.") from None
+        self._wrong, self._key, self._index, self._used = 0, key, index, time.monotonic()
+        self._take_inbox()
+        self._open_ev.set()
+        self.audit("vault_bio_unlock", f"Unlocked vault via biometrics ({w.get('name') or dev_id})", "high", "ok", str(w.get("name") or dev_id))
+        return self._session()
+
+    def bio_revoke(self, dev_id: str) -> bool:
+        wraps = self._disk.get("bio_wraps")
+        if not isinstance(wraps, dict) or dev_id not in wraps:
+            return False
+        name = str(wraps[dev_id].get("name") or dev_id)
+        wraps.pop(dev_id, None)
+        self._write()
+        self.audit("vault_bio_revoke", f"Removed biometric unlock for {name}", "high", "ok")
+        return True
+
     def lock(self) -> None:
         self._forget()
 
@@ -333,6 +468,7 @@ class Vault:
 
     def public(self) -> dict:
         d: dict[str, Any] = {"exists": self.exists, "unlocked": self.unlocked, "lock": self.lock_minutes, "need": self.waiting,
+                             "bio_devices": self.bio_devices(),
                              "kinds": {k: {"label": v[0], "fields": [{"name": n, "label": lb, "secret": s} for n, lb, s in v[1]]} for k, v in KINDS.items()}}
         if self.unlocked:
             items = sorted(self._index["items"].values(), key=lambda i: i["name"].lower())

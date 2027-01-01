@@ -66,10 +66,10 @@ def test_the_person_uses_the_mouse_and_lets_go(made):
 
 def test_how_soon_he_goes_on_depends_on_what_they_did():
     ok = H._let_go
-    assert not ok({"idle": 1.0, "changed": 0}, 1.2) and ok({"idle": 1.6, "changed": 0}, 2.0)        # a bump
-    assert not ok({"idle": 1.0, "changed": 0.5}, 9) and ok({"idle": 2.1, "changed": 0.5}, 9)        # picked something
-    assert not ok({"idle": 3.0, "changed": 0.01}, 9) and ok({"idle": 4.1, "changed": 0.01}, 9)      # maybe still at it
-    assert not ok({"idle": None, "changed": 0}, 1.0) and ok({"idle": None, "changed": 0}, 4.1)
+    assert not ok({"idle": 0.4, "changed": 0}, 0.6) and ok({"idle": 0.8, "changed": 0}, 1.0)        # a bump
+    assert not ok({"idle": 0.6, "changed": 0.5}, 9) and ok({"idle": 1.2, "changed": 0.5}, 9)        # picked something
+    assert not ok({"idle": 1.4, "changed": 0.01}, 9) and ok({"idle": 2.1, "changed": 0.01}, 9)      # maybe still at it
+    assert not ok({"idle": None, "changed": 0}, 1.0) and ok({"idle": None, "changed": 0}, 2.1)
 
 
 def test_he_waits_for_what_only_the_person_can_do(made, monkeypatch):
@@ -259,3 +259,119 @@ def test_his_own_click_cant_loosen_anything(tmp_path, monkeypatch):
     monkeypatch.setattr(server.hands, "acting", True)
     assert c.post("/api/approve", json={"id": "a", "allow": True}).status_code == 409
     assert c.post("/api/approve", json={"id": "a", "allow": False}).status_code == 200
+
+
+def test_macos_platform_support_and_missing(tmp_path, monkeypatch):
+    async def silent(_ev):
+        pass
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    bin_path = app_dir / "alfred-hands"
+    bin_path.write_text("#!/bin/sh\nexit 0\n")
+    bin_path.chmod(0o755)
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+
+    monkeypatch.setattr(H.sys, "platform", "darwin")
+    monkeypatch.setattr(H, "MAC_HELPERS", (bin_path,))
+    h = H.Hands(home_dir, silent)
+    assert h.helper == bin_path and h.python == "" and h.missing() == ""
+
+    # Missing binary and no swiftc -> actionable macOS install message
+    monkeypatch.setattr(H, "MAC_HELPERS", (tmp_path / "nope",))
+    monkeypatch.setattr(H.shutil, "which", lambda *_: None)
+    h2 = H.Hands(home_dir, silent)
+    assert "macos/install.sh" in h2.missing()
+
+    # Windows platform support
+    win_helper = app_dir / "alfred-hands.py"
+    win_helper.write_text("# windows helper\n")
+    monkeypatch.setattr(H.sys, "platform", "win32")
+    monkeypatch.setattr(H, "WIN_HELPERS", (win_helper,))
+    h_win = H.Hands(home_dir, silent)
+    assert h_win.helper == win_helper and h_win.python == sys.executable and h_win.missing() == ""
+
+    # Unsupported platform reports all three supported OSes
+    monkeypatch.setattr(H.sys, "platform", "freebsd14")
+    assert "Linux, macOS, and Windows" in h2.missing()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS native helper test")
+def test_native_macos_helper_end_to_end(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    if not shutil.which("swiftc"):
+        pytest.skip("swiftc not available")
+    binary = tmp_path / "alfred-hands"
+    modcache = tmp_path / "swift-modcache"
+    modcache.mkdir()
+    r = subprocess.run(
+        ["swiftc", "-O", "-module-cache-path", str(modcache), "-Xcc", f"-fmodules-cache-path={modcache}",
+         "-o", str(binary), str(H.MAC_SRC)],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+
+    monkeypatch.setenv("ALFREDO_HANDS_MOCK", "1")
+    monkeypatch.setattr(H, "PATIENCE", 0.3)
+    monkeypatch.setattr(H, "BUMP", 0.3)
+    monkeypatch.setattr(H, "DONE", 0.1)
+    monkeypatch.setattr(H, "TICK", 0.05)
+
+    seen = []
+
+    async def broadcast(ev):
+        seen.append(ev)
+
+    h = H.Hands(tmp_path, broadcast, binary, "")
+    assert h.missing() == ""
+
+    async def go():
+        peeked = await h.peek()
+        assert peeked["image"] and peeked["screens"] == 2 and not h.live
+
+        got = await h.start("Open Chrome and Figma")
+        assert got["guarded"] is True and got["screens"] == 2 and len(got["more"]) == 1 and h.live
+
+        actions = [
+            {"do": "move", "x": 100, "y": 200},
+            {"do": "click", "x": 120, "y": 220},
+            {"do": "double_click", "x": 120, "y": 220},
+            {"do": "right_click", "x": 120, "y": 220},
+            {"do": "middle_click", "x": 120, "y": 220},
+            {"do": "drag", "x": 10, "y": 20, "to_x": 300, "to_y": 400},
+            {"do": "scroll", "x": 200, "y": 200, "amount": -3},
+            {"do": "scroll", "amount": 2, "sideways": True},
+            {"do": "type", "text": "hello world"},
+            {"do": "type", "text": "سلام دنیا"},
+            {"do": "key", "text": "cmd+l"},
+            {"do": "key", "text": "cmd++"},
+            {"do": "key", "text": "shift+tab", "times": 2},
+            {"do": "wait", "seconds": 0.05},
+        ]
+        pic, text = await h.act(actions, screen=2)
+        assert pic and f"Did {len(actions)} of {len(actions)}" in text
+
+        # Out of bounds, blocked command box, unknown key
+        _, err_oob = await h.act([{"do": "click", "x": 9999, "y": 5}])
+        assert "outside the 1280x800 picture" in err_oob
+        _, err_box = await h.act([{"do": "key", "text": "alt+f2"}])
+        assert "shell tool" in err_box
+        _, err_key = await h.act([{"do": "key", "text": "cmd+boguskey"}])
+        assert "don't know the key" in err_key
+
+        # Person takeover & resume
+        pic, text = await h.act([{"do": "click", "x": 10, "y": 10}, {"do": "type", "text": "person"}])
+        assert pic and "after 1 of 2" in text and "go on from there" in text and h.state == "on"
+
+        # Wait for person
+        pic, text = await h.wait_for_person("Sign in to Figma")
+        assert pic and "go straight on" in text and h.state == "on"
+
+        await h.stop()
+        assert not h.live and h.proc is None
+
+    asyncio.run(go())
+    assert "paused" in [e.get("state") for e in seen] and seen[-1]["state"] == "off"

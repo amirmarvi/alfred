@@ -735,6 +735,18 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       : `<p class="hint">${esc(u.why || "Checking…")}</p>`;
     const reSign = a.kind === "token" ? `<button class="link" data-resign="${esc(a.name)}" type="button">Sign in again for usage</button>`
       : a.kind === "hub" ? `<button class="link" data-freekey type="button">${a.has_key ? "Change key" : "Paste your key"}</button>` : "";
+    const brainBox = a.kind === "hub" ? "" : `<div class="acct-brain" data-acct-brain="${esc(a.name)}">
+          <div class="acct-brain-controls">
+            <select class="acct-model-sel" data-acct-model="${esc(a.name)}" aria-label="Model for ${esc(a.label)}">
+              <option value="${esc(a.model || "")}">${esc(a.model || "Default model")} (loading…)</option>
+            </select>
+            <select class="acct-effort-sel" data-acct-effort="${esc(a.name)}" aria-label="Effort for ${esc(a.label)}">
+              <option value="${esc(a.effort || "")}">${esc(a.effort ? (EFFORT[a.effort] || a.effort) : "Default effort")}</option>
+            </select>
+            <span class="acct-brain-status" data-acct-bstatus="${esc(a.name)}"></span>
+          </div>
+          <button class="link" data-brain="${esc(a.name)}" type="button">More</button>
+        </div>`;
     return `<li class="acct ${a.active ? "in-use" : ""}">
         <div class="acct-head">
           <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" || a.engine === "antigravity" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : ENGINE[a.engine] || (a.kind === "apikey" ? "Claude API" : "Claude")}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
@@ -745,8 +757,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
             ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" && a.kind !== "hub" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
           </div>
         </div>
-        ${a.kind === "hub" ? "" : `<div class="acct-brain"><span dir="ltr">${esc(brainLine(a))}</span>
-          <button class="link" data-brain="${esc(a.name)}" type="button">Change</button></div>`}
+        ${brainBox}
         ${body}
       </li>`;
   }
@@ -754,15 +765,106 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   const EFFORT = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent", minimal: "Minimal", none: "None" };
   const brainLine = (a) => `Model: ${a.model || "default"} · Effort: ${a.effort ? EFFORT[a.effort] || a.effort : "default"}`;
   let accountsOpen = false, lastView = null;
-  function drawAccounts(view, msg = "") {
+  const brainCache = new Map(); // account name -> /api/accounts/brain payload
+
+  function bindInlineBrain(name, info) {
+    const mSel = body.querySelector(`[data-acct-model="${CSS.escape(name)}"]`);
+    const eSel = body.querySelector(`[data-acct-effort="${CSS.escape(name)}"]`);
+    const stEl = body.querySelector(`[data-acct-bstatus="${CSS.escape(name)}"]`);
+    if (!mSel || !eSel) return;
+    const models = info.models || [];
+    const curModel = info.model || "";
+    const curEffort = info.effort || "";
+
+    const renderModels = () => {
+      const opts = [];
+      const hasCur = models.some((m) => m.id === curModel);
+      if (curModel && !hasCur) opts.push(`<option value="${esc(curModel)}" selected>${esc(curModel)}</option>`);
+      for (const m of models) {
+        const lbl = m.id ? `${m.label} (${m.id})` : (m.label || "Default");
+        opts.push(`<option value="${esc(m.id)}"${m.id === curModel ? " selected" : ""}>${esc(lbl)}</option>`);
+      }
+      if (!opts.length) opts.push(`<option value="${esc(curModel)}" selected>${esc(curModel || "Default")}</option>`);
+      mSel.innerHTML = opts.join("");
+    };
+
+    const renderEfforts = (selModel, selEffort) => {
+      const found = models.find((m) => m.id === selModel);
+      const effs = found ? (found.efforts || []) : (models.length ? [] : ["low", "medium", "high"]);
+      if (!effs.length) {
+        eSel.hidden = true;
+        eSel.innerHTML = `<option value="">Default</option>`;
+        return;
+      }
+      eSel.hidden = false;
+      const validEffort = effs.includes(selEffort) ? selEffort : "";
+      eSel.innerHTML = ["", ...effs].map((e) =>
+        `<option value="${esc(e)}"${e === validEffort ? " selected" : ""}>${e ? esc(EFFORT[e] || e) : "Default effort"}</option>`
+      ).join("");
+    };
+
+    renderModels();
+    renderEfforts(curModel, curEffort);
+
+    const saveInline = async () => {
+      const nextModel = mSel.value;
+      const nextEffort = eSel.hidden ? "" : eSel.value;
+      mSel.disabled = true; eSel.disabled = true;
+      if (stEl) stEl.textContent = "Saving…";
+      const res = await api("/api/accounts/brain", {
+        method: "POST",
+        body: JSON.stringify({ name, model: nextModel, effort: nextEffort }),
+      }).catch(() => null);
+      mSel.disabled = false; eSel.disabled = false;
+      if (!res || !res.ok) {
+        if (stEl) stEl.textContent = res ? await detail(res, "Error") : "Offline";
+        return;
+      }
+      const got = await res.json();
+      const updated = { ...info, model: got.model, effort: got.effort };
+      brainCache.set(name, updated);
+      if (brainView && brainView.name === name) brainView = updated;
+      const acctObj = (lastView?.accounts || []).find((x) => x.name === name);
+      if (acctObj) { acctObj.model = got.model; acctObj.effort = got.effort; }
+      if (stEl) { stEl.textContent = "Saved"; setTimeout(() => { if (stEl.textContent === "Saved") stEl.textContent = ""; }, 2000); }
+    };
+
+    mSel.onchange = () => {
+      renderEfforts(mSel.value, eSel.hidden ? "" : eSel.value);
+      saveInline();
+    };
+    eSel.onchange = () => saveInline();
+  }
+
+  function hydrateInlineBrains(view, force = false) {
+    for (const a of view.accounts || []) {
+      if (a.kind === "hub") continue;
+      const cached = brainCache.get(a.name);
+      if (cached && !force) {
+        bindInlineBrain(a.name, { ...cached, model: a.model || "", effort: a.effort || "" });
+        continue;
+      }
+      api(`/api/accounts/brain?name=${encodeURIComponent(a.name)}${force ? "&force=1" : ""}`)
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((info) => {
+          if (!info || !accountsOpen) return;
+          brainCache.set(a.name, info);
+          bindInlineBrain(a.name, info);
+        })
+        .catch(() => {});
+    }
+  }
+
+  function drawAccounts(view, msg = "", forceBrains = false) {
     lastView = view;
     open("Accounts and usage", `
-      <p class="hint">Alfred runs on one of these: its free brain (included, with a daily allowance), your own Claude, Codex (ChatGPT) or Antigravity (Google) account, or your own API key (pay as you go). Switch when one runs low; the conversation carries on. Each one keeps its own model and effort: tap Change.</p>
+      <p class="hint">Alfred runs on one of these: its free brain (included, with a daily allowance), your own Claude, Codex (ChatGPT) or Antigravity (Google) account, or your own API key (pay as you go). Switch accounts or pick any model and effort right here; the conversation carries on.</p>
       ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ""}
       <ul class="accts">${view.accounts.map(card).join("")}</ul>
       <div class="panel-actions"><button class="btn ghost" id="acc-refresh" type="button">Refresh</button><button class="btn solid" id="acc-add" type="button">Add an account</button>
       ${inWelcome() ? `<button class="btn solid" id="acc-welcome" type="button">Continue setup</button>` : ""}</div>`);
     accountsOpen = true;
+    hydrateInlineBrains(view, forceBrains);
     if ($("acc-welcome")) $("acc-welcome").onclick = () => welcome("phone");
     $("acc-add").onclick = () => addAccount();
     $("acc-refresh").onclick = () => accounts("", true);
@@ -836,6 +938,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
         const st = body.querySelector('[role="status"]'); if (st) st.textContent = why; else $("brain-models").insertAdjacentHTML("beforebegin", `<p class="hint" role="status">${esc(why)}</p>`); return; }
       const got = await res.json();
       brainView = { ...v, model: got.model, effort: got.effort };
+      brainCache.set(v.name, brainView);
       const mm = v.models.find((x) => x.id === got.model);
       accounts(`${label}: ${mm ? mm.label : got.model || "default model"}, ${got.effort ? (EFFORT[got.effort] || got.effort).toLowerCase() : "default"} effort.`, true);
     };
@@ -866,7 +969,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
     else open("Accounts and usage", `<p class="hint">Checking every account's usage…</p>`);
     const r = await api("/api/usage" + (force ? "?force=1" : "")).catch(() => null);
     if (!r || !r.ok) return fail("Accounts and usage");
-    drawAccounts(await r.json(), msg);
+    drawAccounts(await r.json(), msg, force);
   }
   // Live: the core pushes fresh usage every few minutes.
   function onUsage(view) {
@@ -1507,6 +1610,330 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
   }
   const phoneLockRefresh = () => { if (phoneLockOpen && !drawer.hidden && $("drawer-title").textContent === "Lock screen and Always On") phoneLock(); };
 
-  return { phoneLockRefresh, activity, projects, memory, integrations, onMcp, automations, onTriggers, calendar, onFocus, history, saver, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
+  // Cross-platform remote unlock & automatic re-lock (macOS, Linux, Windows).
+  async function remotelock(msg = "") {
+    const r = await api("/api/remotelock");
+    if (!r.ok) return fail("Remote unlock");
+    drawRemoteLock(await r.json(), msg);
+  }
+  function drawRemoteLock(v, msg = "") {
+    const platName = v.platform === "darwin" ? "Mac" : v.platform === "windows" ? "Windows PC" : "Linux PC";
+    const statusLine = `This ${platName} is currently <b>${v.locked ? "locked" : "unlocked"}</b>. `
+      + `Local unlock path: <b>${v.ready ? "ready" : "not configured yet"}</b>.`
+      + (v.vault_exists ? (v.vault_unlocked ? (v.vault_ready ? ` Vault item <code>${esc(v.vault_item)}</code> found.` : ` Vault item <code>${esc(v.vault_item)}</code> not found yet.`) : " Vault is currently locked.") : " Create a Vault first.");
+    open("Remote unlock", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <p class="hint">${statusLine}</p>
+      <form class="saver-form" id="rl-form">
+        <label class="saver-row"><span><b>Allow remote unlock</b><small>When this ${platName} is locked and you ask from your phone, Alfred asks for your approval, unlocks it with your Vault login, runs the task, and re-locks it.</small></span>
+          <input type="checkbox" name="enabled" ${v.enabled ? "checked" : ""}></label>
+        <label class="saver-row"><span><b>Re-lock automatically when done</b><small>Locks the computer again as soon as Alfred finishes using the mouse and keyboard.</small></span>
+          <input type="checkbox" name="auto_relock" ${v.auto_relock ? "checked" : ""}></label>
+        <label class="saver-row"><span><b>Vault item name</b><small>Login item in your encrypted Vault holding this computer's username &amp; password.</small></span>
+          <input type="text" name="vault_item" value="${esc(v.vault_item)}" style="max-width:190px"></label>
+        <label class="saver-row"><span><b>Method</b><small>Auto uses Screen Sharing (Mac), loginctl/VNC (Linux), or VNC/tscon (Windows).</small></span>
+          <select name="method">${["auto", "rfb", "loginctl", "tscon"].map((m) => `<option value="${m}"${v.method === m ? " selected" : ""}>${m}</option>`).join("")}</select></label>
+        <label class="saver-row"><span><b>Local VNC / Screen Sharing port</b><small>Strictly localhost (127.0.0.1) only.</small></span>
+          <input type="number" name="port" min="1" max="65535" value="${esc(String(v.port || 5900))}" style="max-width:96px"></label>
+      </form>
+      <p style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="btn primary" id="rl-save">Save</button>
+        <button type="button" class="btn" id="rl-lock">Lock ${platName} now</button>
+        <button type="button" class="btn" id="rl-refresh">Check status</button>
+      </p>
+      <p class="hint" style="margin-top:12px">${esc(v.setup_hint || "")}</p>`);
+    const form = body.querySelector("#rl-form");
+    body.querySelector("#rl-save").onclick = async () => {
+      const f = new FormData(form);
+      const payload = {
+        enabled: f.has("enabled"),
+        auto_relock: f.has("auto_relock"),
+        vault_item: String(f.get("vault_item") || "").trim(),
+        method: String(f.get("method") || "auto"),
+        port: +(f.get("port") || 5900),
+      };
+      const r = await api("/api/remotelock", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        return drawRemoteLock(v, d.detail || "Couldn't save that.");
+      }
+      remotelock("Saved.");
+    };
+    body.querySelector("#rl-lock").onclick = async () => {
+      const r = await api("/api/remotelock/lock", { method: "POST" });
+      const d = await r.json().catch(() => ({}));
+      remotelock(r.ok ? (d.message || "Locked.") : (d.detail || "Couldn't lock."));
+    };
+    body.querySelector("#rl-refresh").onclick = () => remotelock();
+  }
+
+  // Cross-OS Continuity: Universal Clipboard & Instant AirDrop (Mac, Linux, Windows, Phone)
+  async function continuity(msg = "") {
+    const r = await api("/api/continuity");
+    if (!r.ok) return fail("AirDrop & Clipboard");
+    drawContinuity(await r.json(), msg);
+  }
+  function drawContinuity(v, msg = "") {
+    const peers = v.peers || [], drops = v.drops || [];
+    const targetOpts = `<option value="here">This computer (${esc(v.me || "here")})</option>`
+      + peers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.online ? "" : " (offline)"}</option>`).join("");
+    open("AirDrop & Universal Clipboard", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <p class="hint">Share clipboard text and drop files privately across your paired phone and linked Mac / Linux / Windows computers.</p>
+      <h3 style="margin:14px 0 6px;font-weight:500">Universal Clipboard</h3>
+      <p style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <button type="button" class="btn amber" id="ct-pull">Pull ${esc(v.me || "computer")} clipboard here</button>
+      </p>
+      <form class="cr-form" id="ct-clip-form">
+        <textarea id="ct-clip-txt" rows="3" dir="auto" placeholder="Paste or type text to beam to a computer's clipboard…">${esc(v.last_clip?.text || "")}</textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select id="ct-clip-target">${targetOpts}</select>
+          <button type="submit" class="btn">Push to clipboard</button>
+        </div>
+      </form>
+      <h3 style="margin:18px 0 6px;font-weight:500">Instant File Drop (AirDrop)</h3>
+      <form class="cr-form" id="ct-drop-form">
+        <input type="file" id="ct-drop-file">
+        <input type="text" id="ct-drop-note" dir="auto" placeholder="Optional note">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select id="ct-drop-target">${targetOpts}</select>
+          <button type="submit" class="btn amber">Drop file</button>
+        </div>
+      </form>
+      <h3 style="margin:18px 0 6px;font-weight:500">Recent Drops (${drops.length})</h3>
+      ${drops.length ? `<ul class="list">${drops.map((d) => `<li class="row"><div class="grow"><b dir="auto">${esc(d.name)}</b><small>${Math.max(1, Math.round(d.size / 1024))} KB · from ${esc(d.from)}${d.note ? ` · ${esc(d.note)}` : ""}</small></div>
+        <button type="button" class="btn" data-ct-dl="${esc(d.id)}" data-ct-name="${esc(d.name)}">Save</button>
+        <button type="button" class="btn" data-ct-del="${esc(d.id)}">×</button></li>`).join("")}</ul>` : `<p class="hint">No dropped files yet.</p>`}`);
+    body.querySelector("#ct-pull").onclick = async () => {
+      const r = await api("/api/continuity/clipboard");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return continuity(j.detail || "Couldn't read clipboard.");
+      body.querySelector("#ct-clip-txt").value = j.text || "";
+      try { await navigator.clipboard.writeText(j.text || ""); toast("Copied computer's clipboard!"); } catch { toast("Loaded clipboard text below."); }
+    };
+    body.querySelector("#ct-clip-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const text = body.querySelector("#ct-clip-txt").value;
+      const target = body.querySelector("#ct-clip-target").value;
+      const r = await api("/api/continuity/clipboard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, target }) });
+      const j = await r.json().catch(() => ({}));
+      continuity(r.ok ? `Sent clipboard to ${j.peer || j.where}.` : (j.detail || "Failed."));
+    };
+    body.querySelector("#ct-drop-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = body.querySelector("#ct-drop-file").files?.[0];
+      if (!f) return toast("Choose a file first.");
+      const target = body.querySelector("#ct-drop-target").value;
+      const note = body.querySelector("#ct-drop-note").value.trim();
+      const r = await api("/api/continuity/drop", {
+        method: "POST",
+        headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(f.name), "X-Note": encodeURIComponent(note), "X-Target": encodeURIComponent(target) },
+        body: await f.arrayBuffer(),
+      });
+      const j = await r.json().catch(() => ({}));
+      continuity(r.ok ? `Dropped ${f.name}${j.peer ? ` to ${j.peer}` : ""}.` : (j.detail || "Drop failed."));
+    };
+    body.querySelectorAll("[data-ct-dl]").forEach((b) => (b.onclick = async () => {
+      const r = await api(`/api/continuity/drop/${encodeURIComponent(b.dataset.ctDl)}`);
+      if (!r.ok) return toast("Couldn't download file.");
+      const blob = await r.blob(), u = URL.createObjectURL(blob), a = document.createElement("a");
+      a.href = u; a.download = b.dataset.ctName || "file"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+    }));
+    body.querySelectorAll("[data-ct-del]").forEach((b) => (b.onclick = async () => {
+      await api(`/api/continuity/drop/${encodeURIComponent(b.dataset.ctDel)}`, { method: "DELETE" });
+      continuity("Removed.");
+    }));
+  }
+
+  // Smart Model Autopilot & Offline Local LLM (Ollama, LM Studio, MLX)
+  async function autopilot(msg = "") {
+    const [r, ms] = await Promise.all([api("/api/autopilot"), api("/api/media/status").then((x) => x.ok ? x.json() : null).catch(() => null)]);
+    if (!r.ok) return fail("Model Autopilot");
+    const v = await r.json();
+    const accOpts = (cur) => `<option value="">Keep current</option>` + (v.accounts || []).map((a) => `<option value="${esc(a)}"${a === cur ? " selected" : ""}>${esc(a)}</option>`).join("");
+    const rts = v.local_runtimes || [];
+    open("Model Autopilot & Offline LLM", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <p class="hint">Route quick questions to cheap/free or local models and reserve your best brain for coding &amp; deep architecture — plus one-click offline Ollama / LM Studio / MLX attachment.</p>
+      <form class="saver-form" id="ap-form">
+        <label class="saver-row"><span><b>Routing mode</b><small>Auto switches accounts before each turn; Suggest only tracks recommendations.</small></span>
+          <select id="ap-mode">${["off", "suggest", "auto"].map((x) => `<option value="${x}"${v.mode === x ? " selected" : ""}>${x}</option>`).join("")}</select></label>
+        <label class="saver-row"><span><b>Quick tasks</b><small>Reminders, summaries, translations</small></span><select id="ap-fast">${accOpts(v.fast_account)}</select></label>
+        <label class="saver-row"><span><b>Coding &amp; debugging</b><small>Code edits, PRs, scripts</small></span><select id="ap-code">${accOpts(v.code_account)}</select></label>
+        <label class="saver-row"><span><b>Deep architecture</b><small>Hard design, security audits</small></span><select id="ap-deep">${accOpts(v.deep_account)}</select></label>
+        <label class="saver-row"><span><b>Offline fallback</b><small>Local Ollama / MLX model when offline</small></span><select id="ap-off">${accOpts(v.offline_account)}</select></label>
+      </form>
+      <p style="margin-top:10px"><button type="button" class="btn amber" id="ap-save">Save routing</button></p>
+      ${v.last ? `<p class="hint">Last route: <b>${esc(v.last.tier)}</b> → <code>${esc(v.last.account)}</code> (${esc(v.last.reason)}).</p>` : ""}
+      <h3 style="margin:18px 0 6px;font-weight:500">Detected Local Offline LLMs (127.0.0.1)</h3>
+      ${rts.map((rt) => `<div class="row" style="margin-bottom:8px"><div class="grow"><b>${esc(rt.label)}</b> <small>${rt.online ? `online · ${rt.models.length} model(s)` : "not running"}</small>
+        ${rt.models.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${rt.models.slice(0, 6).map((m) => `<button type="button" class="btn" data-ap-att="${esc(rt.id)}|${esc(m)}">Attach ${esc(m)}</button>`).join("")}</div>` : ""}</div></div>`).join("")}
+      <h3 style="margin:18px 0 6px;font-weight:500">Media Studio Status</h3>
+      <p class="hint">${ms?.available ? `ffmpeg ready (${esc(ms.ffmpeg)}) · voice subtitles: ${ms.voice_ready ? "ready" : "download voice model"}` : esc(ms?.install_hint || "Install ffmpeg to enable headless video editing.")}</p>`);
+    body.querySelector("#ap-save").onclick = async () => {
+      const payload = { mode: body.querySelector("#ap-mode").value, fast_account: body.querySelector("#ap-fast").value, code_account: body.querySelector("#ap-code").value, deep_account: body.querySelector("#ap-deep").value, offline_account: body.querySelector("#ap-off").value };
+      const res = await api("/api/autopilot", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      autopilot(res.ok ? "Saved." : "Couldn't save.");
+    };
+    body.querySelectorAll("[data-ap-att]").forEach((b) => (b.onclick = async () => {
+      const [runtime, model] = b.dataset.apAtt.split("|");
+      const res = await api("/api/autopilot/attach", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime, model, offline_fallback: true }) });
+      const j = await res.json().catch(() => ({}));
+      autopilot(res.ok ? `Attached local account "${j.account}" (${model})!` : (j.detail || "Failed."));
+    }));
+  }
+
+  // Configurable Network & Startup Guard (macOS, Linux, Windows — OFF by default)
+  async function gate(msg = "") {
+    const r = await api("/api/gate");
+    if (!r.ok) return fail("Network & Startup Guard");
+    const data = await r.json();
+    const cfg = data.config || {};
+    const st = data.status || {};
+    const disc = data.discovered || {};
+    const vpnApps = disc.vpn_apps || [];
+    const runApps = disc.running_apps || [];
+    const activeVpns = disc.active_vpns || [];
+    const kinds = [
+      ["any_vpn", "Any active VPN / tunnel"],
+      ["app", "Specific app or process running"],
+      ["host_port", "Host & port reachable (proxy / server)"],
+      ["openvpn", "OpenVPN Connect tunnel"],
+      ["wifi", "Specific Wi-Fi network (SSID)"],
+      ["command", "Custom read-only check command"],
+    ];
+    const curKind = cfg.kind && cfg.kind !== "none" ? cfg.kind : "any_vpn";
+    const statusBadge = !cfg.enabled
+      ? `<b>OFF</b> — Alfred runs freely without any VPN or app requirement.`
+      : st.ok
+        ? `<b style="color:#4ade80">ON · Ready</b> — ${esc(st.detail || st.label || "Check passed")}`
+        : `<b style="color:#f59e0b">ON · Paused</b> — ${esc(st.why || "Required check isn't ready yet.")}`;
+
+    open("Network & Startup Guard", `
+      ${msg ? `<p class="hint">${esc(msg)}</p>` : ""}
+      <p class="hint">Optionally require a VPN, specific app, reachable proxy/server, Wi-Fi network, or read-only system check before Alfred runs. Off by default — choose whatever fits your machine (${esc(disc.platform || "this computer")}).</p>
+      <div class="row" style="margin:10px 0 14px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04)">
+        <div class="grow">${statusBadge}</div>
+        ${cfg.enabled ? `<button type="button" class="btn" id="gt-quick-off">Turn off</button>` : ""}
+      </div>
+      <form class="saver-form" id="gt-form">
+        <label class="saver-row"><span><b>Enable startup guard</b><small>When off, Alfred never blocks or launches any VPN.</small></span>
+          <input type="checkbox" id="gt-enabled"${cfg.enabled ? " checked" : ""}></label>
+        <label class="saver-row"><span><b>What to check</b><small>Pick what must be active before Alfred runs.</small></span>
+          <select id="gt-kind">${kinds.map(([k, lbl]) => `<option value="${k}"${curKind === k ? " selected" : ""}>${esc(lbl)}</option>`).join("")}</select></label>
+
+        <div id="gt-f-app" style="margin-top:8px">
+          <label class="saver-row"><span><b>App / process name</b><small>e.g. WireGuard, Tailscale, Cloudflare WARP, ClashX, OpenVPN Connect</small></span>
+            <input type="text" id="gt-app" value="${esc(cfg.app || "")}" placeholder="e.g. WireGuard"></label>
+          ${vpnApps.length ? `<div class="hint" style="margin:6px 0 4px">Detected VPN &amp; network apps on this computer:</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${vpnApps.map((a) => `<button type="button" class="btn" data-gt-pick-app="${esc(a.name)}">${a.running ? "● " : ""}${esc(a.label || a.name)}</button>`).join("")}</div>` : ""}
+          ${runApps.length ? `<details style="margin:6px 0 8px"><summary class="hint" style="cursor:pointer">Pick from currently running apps (${runApps.length})</summary>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${runApps.map((nm) => `<button type="button" class="btn" data-gt-pick-app="${esc(nm)}">${esc(nm)}</button>`).join("")}</div></details>` : ""}
+        </div>
+
+        <div id="gt-f-hp" style="margin-top:8px">
+          <label class="saver-row"><span><b>Host</b><small>Hostname or IP (e.g. 127.0.0.1 or internal host)</small></span>
+            <input type="text" id="gt-host" value="${esc(cfg.host || "")}" placeholder="127.0.0.1"></label>
+          <label class="saver-row"><span><b>Port</b><small>TCP port 1–65535 (e.g. 7890, 10808, 1209)</small></span>
+            <input type="number" id="gt-port" min="0" max="65535" value="${cfg.port ? Number(cfg.port) : ""}" placeholder="7890"></label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 8px">
+            <button type="button" class="btn" data-gt-hp="127.0.0.1:7890">Local proxy :7890</button>
+            <button type="button" class="btn" data-gt-hp="127.0.0.1:10808">V2Ray :10808</button>
+            <button type="button" class="btn" data-gt-hp="127.0.0.1:2080">Nekoray :2080</button>
+          </div>
+        </div>
+
+        <div id="gt-f-ovpn" style="margin-top:4px">
+          <label class="saver-row"><span><b>Auto-launch OpenVPN Connect when down</b><small>macOS only. Leave off if you want to connect manually.</small></span>
+            <input type="checkbox" id="gt-auto"${cfg.auto_launch ? " checked" : ""}></label>
+        </div>
+
+        <div id="gt-f-wifi" style="margin-top:8px">
+          <label class="saver-row"><span><b>Wi-Fi network (SSID)</b><small>${disc.wifi ? `Current Wi-Fi: ${esc(disc.wifi)}` : "Enter your Wi-Fi name"}</small></span>
+            <input type="text" id="gt-wifi" value="${esc(cfg.wifi || "")}" placeholder="Office-WiFi"></label>
+          ${disc.wifi ? `<p style="margin:4px 0 8px"><button type="button" class="btn" id="gt-use-wifi">Use current Wi-Fi (${esc(disc.wifi)})</button></p>` : ""}
+        </div>
+
+        <div id="gt-f-cmd" style="margin-top:8px">
+          <label class="saver-row"><span><b>Read-only check command</b><small>Exit 0 = allow Alfred. Destructive commands are rejected.</small></span>
+            <input type="text" id="gt-cmd" value="${esc(cfg.command || "")}" placeholder="e.g. pgrep -x tailscaled"></label>
+        </div>
+
+        <label class="saver-row" style="margin-top:8px"><span><b>Display label (optional)</b><small>Shown on the pause screen if the check fails.</small></span>
+          <input type="text" id="gt-label" value="${esc(cfg.label || "")}" placeholder="e.g. Work VPN"></label>
+      </form>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="btn amber" id="gt-save">Save guard</button>
+        <button type="button" class="btn" id="gt-test">Test check now</button>
+      </div>
+      <p class="hint" id="gt-test-out" style="margin-top:8px"></p>
+
+      <h3 style="margin:18px 0 6px;font-weight:500">Detected right now on this computer</h3>
+      <p class="hint">Active VPN / tunnels: ${activeVpns.length ? activeVpns.map((x) => `<code>${esc(x)}</code>`).join(", ") : "none detected"}${disc.wifi ? ` · Wi-Fi: <code>${esc(disc.wifi)}</code>` : ""}</p>
+    `);
+
+    const kindSel = body.querySelector("#gt-kind");
+    const syncFields = () => {
+      const k = kindSel.value;
+      body.querySelector("#gt-f-app").hidden = !(k === "app" || k === "openvpn");
+      body.querySelector("#gt-f-hp").hidden = !(k === "host_port" || k === "openvpn");
+      body.querySelector("#gt-f-ovpn").hidden = k !== "openvpn";
+      body.querySelector("#gt-f-wifi").hidden = k !== "wifi";
+      body.querySelector("#gt-f-cmd").hidden = k !== "command";
+    };
+    kindSel.onchange = syncFields;
+    syncFields();
+
+    const readPayload = () => ({
+      enabled: body.querySelector("#gt-enabled").checked,
+      kind: body.querySelector("#gt-enabled").checked ? kindSel.value : (kindSel.value || "none"),
+      app: body.querySelector("#gt-app").value.trim(),
+      host: body.querySelector("#gt-host").value.trim(),
+      port: Number(body.querySelector("#gt-port").value || 0),
+      wifi: body.querySelector("#gt-wifi").value.trim(),
+      command: body.querySelector("#gt-cmd").value.trim(),
+      label: body.querySelector("#gt-label").value.trim(),
+      auto_launch: body.querySelector("#gt-auto").checked,
+    });
+
+    body.querySelectorAll("[data-gt-pick-app]").forEach((b) => (b.onclick = () => {
+      body.querySelector("#gt-app").value = b.dataset.gtPickApp;
+      body.querySelector("#gt-enabled").checked = true;
+    }));
+    body.querySelectorAll("[data-gt-hp]").forEach((b) => (b.onclick = () => {
+      const [h, p] = b.dataset.gtHp.split(":");
+      body.querySelector("#gt-host").value = h;
+      body.querySelector("#gt-port").value = p;
+      body.querySelector("#gt-enabled").checked = true;
+    }));
+    const useWifi = body.querySelector("#gt-use-wifi");
+    if (useWifi) useWifi.onclick = () => {
+      body.querySelector("#gt-wifi").value = disc.wifi || "";
+      body.querySelector("#gt-enabled").checked = true;
+    };
+    const quickOff = body.querySelector("#gt-quick-off");
+    if (quickOff) quickOff.onclick = async () => {
+      const res = await api("/api/gate", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...readPayload(), enabled: false }) });
+      gate(res.ok ? "Guard turned off. Alfred runs freely now." : "Couldn't turn off guard.");
+    };
+    body.querySelector("#gt-test").onclick = async () => {
+      const out = body.querySelector("#gt-test-out");
+      out.textContent = "Testing…";
+      const payload = { ...readPayload(), enabled: true, kind: kindSel.value };
+      const res = await api("/api/gate/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) { out.textContent = j.detail || "Invalid configuration."; return; }
+      out.textContent = j.ok ? `✓ Pass: ${j.detail || j.label || "Ready"}` : `✗ Would block: ${j.why || "Not ready"}`;
+    };
+    body.querySelector("#gt-save").onclick = async () => {
+      const res = await api("/api/gate", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readPayload()) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) return (body.querySelector("#gt-test-out").textContent = j.detail || "Couldn't save.");
+      gate(j.config?.enabled ? (j.status?.ok ? "Saved — check passed!" : `Saved — currently paused (${j.status?.why || "waiting"}).`) : "Saved — guard is OFF.");
+    };
+  }
+
+  return { phoneLockRefresh, activity, projects, memory, integrations, onMcp, automations, onTriggers, calendar, onFocus, history, saver, remotelock, continuity, autopilot, gate, welcome, devices, accounts, brain, onUsage, rituals, downloads, reminders, onReminders,
     agents, task, onTask, onTaskEvent, close, reset: () => { reset(); remView = null; remOpen = false; agentsOpen = false; taskOpen = null; mcpOpen = false; mcpFormOpen = false; trigOpen = false; trigFormOpen = false; calOpen = false; } };
 }

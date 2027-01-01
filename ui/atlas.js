@@ -163,47 +163,85 @@ function surface(el, { nodes, links, tall, bends = {}, onPick, onMove, picked, v
 
 export function makeAtlas({ api, toast, md, lang, onAsk, onTasks }) {
   const root = $("atlas"), rail = $("at-rail"), main = $("at-main"), side = $("at-side"), count = $("atlas-count");
-  let list = null, p = null, day = null, at = "day", tab = "map", pick = "", views = {}, poll = 0, tick = 0, picks = [], openDraft = "", dirty = false, turn = 0;
+  let list = null, p = null, day = null, rad = null, rec = null, wh = null, mtg = null, ns = null, at = "day", tab = "map", whTab = "git", nsTab = "newspaper", pick = "", views = {}, poll = 0, tick = 0, picks = [], openDraft = "", openSpark = "", openLib = null, openMail = null, openMtg = null, recQ = "", recKind = "", dirty = false, turn = 0, mediaRec = null, recChunks = [];
 
-  const json = async (path, body) => {
-    const r = await api(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined).catch(() => null), j = r ? await r.json().catch(() => ({})) : {};
+  const json = async (path, body, method = "") => {
+    const opts = body ? { method: method || "POST", body: JSON.stringify(body) } : (method ? { method } : undefined);
+    const r = await api(path, opts).catch(() => null), j = r ? await r.json().catch(() => ({})) : {};
     if (!r || !r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "Couldn't reach the computer. Check the connection and try again.");
     return j;
   };
   const post = (what, data = {}) => json(`/api/atlas/${what}`, { project: at, lang: lang(), ...data });
   const coach = (what, data = {}) => json(`/api/coach/${what}`, data);
+  const radar = (what, data = {}) => json(`/api/radar/${what}`, { lang: lang(), ...data });
   async function act(fn, done = "") { try { const r = await fn(); dirty = false; await load(); if (done) toast(done); return r ?? true; } catch (e) { await load().catch(() => {}); toast(e.message); return null; } }
 
   async function load() {
     const me = ++turn, want = at;
-    const [l, d] = await Promise.all([json("/api/atlas"), want === "day" ? json("/api/coach") : want === "new" ? null : json(`/api/atlas/p/${want}`).catch((e) => ({ lost: e.message }))]);
+    const recUrl = `/api/recall?q=${encodeURIComponent(recQ)}&kind=${encodeURIComponent(recKind)}`;
+    const mainFetch = want === "day" ? json("/api/coach")
+      : want === "recall" ? json(recUrl)
+      : want === "workhub" ? json("/api/workhub")
+      : want === "meetings" ? json("/api/meetings")
+      : want === "nightshift" ? json("/api/nightshift")
+      : (want === "new" || want === "radar") ? null
+      : json(`/api/atlas/p/${want}`).catch((e) => ({ lost: e.message }));
+    const [l, d, rd] = await Promise.all([json("/api/atlas"), mainFetch, json("/api/radar").catch(() => null)]);
     if (me !== turn || want !== at) return;
-    list = l; badge(); if (root.hidden) return;
-    if (want === "day") day = d; else if (d?.lost) { at = "day"; return load(); } else p = d;
+    list = l; if (rd) rad = rd; badge(); if (root.hidden) return;
+    if (want === "day") day = d;
+    else if (want === "recall") rec = d;
+    else if (want === "workhub") wh = d;
+    else if (want === "nightshift") ns = d;
+    else if (want === "meetings") {
+      mtg = d;
+      if (openMtg) openMtg = await json(`/api/meetings/${openMtg.id}`).catch(() => null);
+    }
+    else if (want === "radar" || want === "new") { /* handled */ }
+    else if (d?.lost) { at = "day"; return load(); }
+    else p = d;
     draw();
-    clearTimeout(poll); if (list.projects.some((x) => x.busy)) poll = setTimeout(() => !root.hidden && note(), 2000);
+    clearTimeout(poll);
+    const recBusy = (rec?.library || []).some((x) => x.busy);
+    const mtgBusy = (mtg?.items || []).some((x) => x.state === "analyzing");
+    if (list.projects.some((x) => x.busy) || Object.keys(rad?.busy || {}).length || recBusy || mtgBusy || ns?.running) poll = setTimeout(() => !root.hidden && note(), 2000);
   }
   async function note() {  // what the brain is reading just now, without drawing everything again
-    const l = await json("/api/atlas").catch(() => null); if (!l || root.hidden) return;
+    const [l, rd] = await Promise.all([json("/api/atlas").catch(() => null), json("/api/radar").catch(() => null)]);
+    if (!l || root.hidden) return;
+    if (rd) rad = rd;
     const c = l.projects.find((x) => x.id === at), el = $("at-note"); if (el && c?.busy) el.textContent = c.note || "Beginning";
-    poll = setTimeout(() => !root.hidden && note(), 2000);
-    if (!l.projects.some((x) => x.busy)) { clearTimeout(poll); load().catch(() => {}); }
+    const rnote = $("rd-note"), rbusy = Object.values(rd?.busy || {})[0];
+    if (rnote && rbusy) rnote.textContent = rbusy.note || "Working…";
+    const stillBusy = l.projects.some((x) => x.busy) || Object.keys(rd?.busy || {}).length > 0;
+    poll = stillBusy ? setTimeout(() => !root.hidden && note(), 2000) : 0;
+    if (!stillBusy) { clearTimeout(poll); load().catch(() => {}); }
   }
-  function badge() { const n = list.projects.reduce((s, c) => s + c.news, 0); count.hidden = !n; count.textContent = n; }
+  function badge() { const n = list.projects.reduce((s, c) => s + c.news, 0) + (rad?.new_count || 0); count.hidden = !n; count.textContent = n; }
 
   // ---------------------------------------------------------------- the page
   function draw() {
-    root.querySelector(".tm-head h2").textContent = at === "day" ? "My day" : "Project maps";
-    rail.innerHTML = `<button class="cr-tab" type="button" data-at="day" ${at === "day" ? "aria-current=true" : ""}><span>My day</span></button><h3>Projects</h3>
+    const titles = { day: "My day", radar: "Profile & R&D", recall: "Recall & Library", workhub: "Work Inbox", meetings: "Meetings Co-Pilot", nightshift: "Night Shift & Modes" };
+    root.querySelector(".tm-head h2").textContent = titles[at] || "Project maps";
+    const rBusy = Object.keys(rad?.busy || {}).length > 0, rNew = rad?.new_count || 0;
+    const whBadge = (wh?.git?.review_prs?.length || 0) + (wh?.mail?.unread || 0);
+    rail.innerHTML = `<button class="cr-tab" type="button" data-at="day" ${at === "day" ? "aria-current=true" : ""}><span>My day</span></button>
+      <button class="cr-tab" type="button" data-at="radar" ${at === "radar" ? "aria-current=true" : ""}><span>Profile &amp; R&amp;D</span><small>${rBusy ? "Scanning" : rNew ? many(rNew, "spark") : ""}</small></button>
+      <button class="cr-tab" type="button" data-at="recall" ${at === "recall" ? "aria-current=true" : ""}><span>Recall &amp; Library</span><small>${rec?.stats?.total ? `${rec.stats.total}` : ""}</small></button>
+      <button class="cr-tab" type="button" data-at="workhub" ${at === "workhub" ? "aria-current=true" : ""}><span>Work Inbox</span><small>${whBadge ? `${whBadge}` : ""}</small></button>
+      <button class="cr-tab" type="button" data-at="meetings" ${at === "meetings" ? "aria-current=true" : ""}><span>Meetings</span><small>${mtg?.items?.length ? `${mtg.items.length}` : ""}</small></button>
+      <button class="cr-tab" type="button" data-at="nightshift" ${at === "nightshift" ? "aria-current=true" : ""}><span>Night Shift &amp; Modes</span><small>${ns?.running ? "Running" : ns?.queue?.length ? `${ns.queue.length}` : ""}</small></button>
+      <h3>Projects</h3>
       ${list.projects.map((c) => `<button class="cr-tab at-proj ${c.state}" type="button" data-at="${c.id}" ${at === c.id ? "aria-current=true" : ""}><span dir="auto">${esc(c.name)}</span>
         <small>${c.busy ? "Working" : c.news ? many(c.news, "new idea") : c.state === "paused" ? "Paused" : c.stuck ? `${c.stuck} stuck` : c.last ? ago(c.last) : ""}</small></button>`).join("")}
       <button class="cr-tab" type="button" data-at="new" ${at === "new" ? "aria-current=true" : ""}><span>Add a project</span></button>`;
     rail.querySelectorAll("[data-at]").forEach((b) => (b.onclick = () => go(b.dataset.at)));
     if (dirty && main.contains(document.activeElement)) return;  // they're writing: leave the page alone
-    clearInterval(tick); root.classList.toggle("bd-side-on", !!pick && at !== "day" && at !== "new");
-    if (at === "day") today(); else if (at === "new") adding(); else project();
+    const special = ["day", "radar", "recall", "workhub", "meetings", "nightshift", "new"];
+    clearInterval(tick); root.classList.toggle("bd-side-on", !!pick && !special.includes(at));
+    if (at === "day") today(); else if (at === "radar") radarView(); else if (at === "recall") recallView(); else if (at === "workhub") workhubView(); else if (at === "meetings") meetingsView(); else if (at === "nightshift") nightshiftView(); else if (at === "new") adding(); else project();
   }
-  function go(to, view = "") { if (to !== at) { pick = ""; openDraft = ""; dirty = false; views = {}; if (view !== tab) tab = view || "map"; } else if (view) tab = view; at = to; rail.querySelectorAll("[data-at]").forEach((b) => b.toggleAttribute("aria-current", b.dataset.at === to)); if (to === "day" ? !day : to !== "new" && p?.id !== to) main.innerHTML = `<p class="empty at-pad">Opening…</p>`; load().catch((e) => { main.innerHTML = `<p class="empty at-pad">${esc(e.message)}</p>`; }); }
+  function go(to, view = "") { if (to !== at) { pick = ""; openDraft = ""; openSpark = ""; openLib = null; openMail = null; openMtg = null; dirty = false; views = {}; if (view !== tab) tab = view || "map"; } else if (view) tab = view; at = to; rail.querySelectorAll("[data-at]").forEach((b) => b.toggleAttribute("aria-current", b.dataset.at === to)); const need = (to === "day" && !day) || (to === "radar" && !rad) || (to === "recall" && !rec) || (to === "workhub" && !wh) || (to === "meetings" && !mtg) || (to === "nightshift" && !ns) || (!["day", "radar", "recall", "workhub", "meetings", "nightshift", "new"].includes(to) && p?.id !== to); if (need) main.innerHTML = `<p class="empty at-pad">Opening…</p>`; load().catch((e) => { main.innerHTML = `<p class="empty at-pad">${esc(e.message)}</p>`; }); }
   const on = (sel, fn, ev = "onclick") => main.querySelectorAll(sel).forEach((b) => (b[ev] = (e) => fn(b, e)));
 
   // ---------------------------------------------------------------- one project
@@ -357,43 +395,557 @@ export function makeAtlas({ api, toast, md, lang, onAsk, onTasks }) {
   }
 
   // ---------------------------------------------------------------- my day
+  function hhmm(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""; }
   function today() {
     const d = day.day, s = day.session, items = d?.items || [], open = items.filter((i) => i.state === "open"), late = new Date().toTimeString().slice(0, 5) >= day.evening, w = day.week;
+    const fw = day.free_window, agenda = day.agenda || [], draftsReady = day.ready_drafts || [], sparks = day.sparks || [], rems = day.reminders || [];
+    if (fw?.recommended_min && !minsPicked) mins = fw.recommended_min;
     const hello = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
     const row = (i) => `<li class="${i.state} ${i.big ? "big" : ""}"><button type="button" class="at-tick" data-tick="${esc(i.id)}" aria-pressed="${i.state === "done"}" aria-label="${i.state === "done" ? "Not done after all" : "Done"}: ${esc(i.title)}" ${["open", "done"].includes(i.state) ? "" : "disabled"}>${mark(i.state === "done" ? "done" : "todo")}</button>
-      <span><b dir="auto">${esc(i.title)}</b>${i.why ? `<small dir="auto">${esc(i.why)}</small>` : ""}${i.state === "moved" ? "<small>Tomorrow</small>" : i.state === "dropped" ? "<small>Let go for today</small>" : ""}</span>${i.state === "open" && !s ? `<button class="btn" type="button" data-focus="${esc(i.id)}">Focus</button>` : ""}</li>`;
+      <span><b dir="auto">${esc(i.title)}</b>${i.why ? `<small dir="auto">${esc(i.why)}</small>` : ""}${i.external ? `<small>Jira/Crew item — transition on Board too</small>` : ""}${i.state === "moved" ? "<small>Tomorrow</small>" : i.state === "dropped" ? "<small>Let go for today</small>" : ""}</span>
+      ${i.state === "open" ? `<span class="cr-acts" style="margin:0;gap:6px">${!i.big ? `<button class="btn" type="button" data-promote="${esc(i.id)}" title="Make #1 main focus">#1</button>` : ""}${!s ? `<button class="btn" type="button" data-focus="${esc(i.id)}">Focus</button>` : ""}<button class="btn" type="button" data-work="${esc(i.title)}">Alfred</button><button class="btn" type="button" data-rm="${esc(i.id)}" title="Remove from today">×</button></span>` : ""}</li>`;
     picks = picks.filter((id) => id.startsWith("+") || day.suggest.some((x) => x.id === id));
     const chosen = (id) => picks.indexOf(id);
-    main.innerHTML = `<div class="at-doc at-day"><p class="at-date">${esc(hello)}</p>
-      ${s ? `<section class="at-focus" aria-label="Focus session"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54"/><circle cx="60" cy="60" r="54" class="go" id="at-ring" pathLength="100"/></svg><div><b id="at-left" role="timer"></b><p dir="auto">${esc(s.title || "Focus")}</p><button class="btn" type="button" id="at-end">Stop here</button><p class="hint">Notifications wait; reminders and questions still come through.${day.held ? ` ${many(day.held, "notification")} waiting.` : ""}</p></div></section>` : ""}
+    const calBar = fw ? (fw.in_meeting
+      ? `<p class="hint">In a meeting now: <b>${esc(fw.meeting_title)}</b> (until ${hhmm(fw.until)}).</p>`
+      : fw.next_title
+        ? `<p class="hint">Free for <b>${fw.minutes} min</b> before <b>${esc(fw.next_title)}</b> at ${hhmm(fw.next_at)} · suggested focus: ${fw.recommended_min} min.</p>`
+        : (agenda.length ? `<p class="hint">Clear schedule ahead (${agenda.length} event${agenda.length === 1 ? "" : "s"} today).</p>` : "")) : "";
+    const agendaHtml = agenda.length ? `<div class="at-cols"><section><h4>Today's calendar</h4><ul>${agenda.slice(0, 5).map((e) => `<li><b>${e.all_day ? "All day" : hhmm(e.start)}</b> <span dir="auto">${esc(e.title)}</span>${e.now ? " <small>(now)</small>" : ""}</li>`).join("")}</ul></section>${rems.length ? `<section><h4>Reminders today</h4><ul>${rems.map((r) => `<li><b>${hhmm(r.at)}</b> <span dir="auto">${esc(r.text)}</span></li>`).join("")}</ul></section>` : ""}</div>` : (rems.length ? `<p class="hint">Reminders today: ${rems.map((r) => `${hhmm(r.at)} ${esc(r.text)}`).join(" · ")}</p>` : "");
+    const paused = !!s?.paused_left;
+    main.innerHTML = `<div class="at-doc at-day"><p class="at-date">${esc(hello)}</p>${calBar}
+      ${s ? `<section class="at-focus" aria-label="Focus session"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54"/><circle cx="60" cy="60" r="54" class="go" id="at-ring" pathLength="100"/></svg><div><b id="at-left" role="timer"></b><p dir="auto">${esc(s.title || "Focus")}${paused ? " (paused)" : ""}</p><div class="cr-acts"><button class="btn amber" type="button" id="at-done-focus">Done!</button><button class="btn" type="button" id="at-ext">+15 min</button><button class="btn" type="button" id="at-pause">${paused ? "Resume" : "Pause"}</button><button class="btn" type="button" id="at-end">Stop</button></div><p class="hint">Notifications wait; reminders and questions still come through.${day.held ? ` ${many(day.held, "notification")} waiting.` : ""}</p></div></section>` : ""}
       ${d ? `<h2 class="at-h">${!open.length && items.every((i) => i.state === "done") ? "All done. The rest of the day is yours." : "Today"}</h2><ul class="at-today">${items.map(row).join("")}</ul>
-          ${s || !open.length ? "" : `<div class="at-mins"><span>Focus for</span>${[25, 45, 90].map((m) => `<button type="button" data-min="${m}" aria-pressed="${m === mins}">${m} min</button>`).join("")}</div>`}
+          ${open.length < 3 ? `<form class="at-add" id="at-quick-add"><input id="at-qinput" placeholder="Add another thing for today (${3 - open.length} slot${3 - open.length === 1 ? "" : "s"} left)" dir="auto" maxlength="200"><button class="btn" type="submit">Add</button></form>` : ""}
+          ${s || !open.length ? "" : `<div class="at-mins"><span>Focus for</span>${[15, 25, 45, 90].map((m) => `<button type="button" data-min="${m}" aria-pressed="${m === mins}">${m} min</button>`).join("")}</div>`}
           <div class="cr-acts"><button class="btn" type="button" id="at-again">Choose again</button>${open.length && !d.reviewed ? `<button class="btn ${late ? "amber" : ""}" type="button" id="at-close-day">Close the day</button>` : ""}</div><div id="at-review"></div>`
         : `<h2 class="at-h">What makes today a good day?</h2><p class="hint">Choose up to three. The first is the main one; the others only if there's time.</p>
           <ul class="at-picks">${day.suggest.map((x) => `<li><button type="button" data-pick="${esc(x.id)}" aria-pressed="${chosen(x.id) >= 0}"><i>${chosen(x.id) >= 0 ? chosen(x.id) + 1 : ""}</i><span><b dir="auto">${esc(x.title)}</b><small dir="auto">${esc(x.why[0].toUpperCase() + x.why.slice(1))}</small></span></button></li>`).join("")}
             ${picks.filter((x) => x.startsWith("+")).map((x) => `<li><button type="button" data-pick="${esc(x)}" aria-pressed="true"><i>${chosen(x) + 1}</i><span><b dir="auto">${esc(x.slice(1))}</b><small>New</small></span></button></li>`).join("")}</ul>
           <form class="at-add" id="at-else"><input id="at-other" placeholder="${day.suggest.length ? "Something else" : "Write the one thing that matters today"}" aria-label="Something else for today" dir="auto" maxlength="200"><button class="btn" type="submit">Add</button></form>
           <div class="cr-acts"><button class="btn amber" type="button" id="at-plan" ${picks.length ? "" : "disabled"}>This is my day</button></div>`}
+      ${agendaHtml}
+      ${draftsReady.length ? `<h3>Ready drafts from Alfred</h3><ul class="at-drafts">${draftsReady.map((dr) => `<li><button type="button" data-open-draft="${esc(dr.project_id)}|${esc(dr.id)}"><b dir="auto">${esc(dr.project)}: ${esc(dr.ask)}</b><span>Ready ${ago(dr.at)}</span></button></li>`).join("")}</ul>` : ""}
+      ${sparks.length ? `<h3>Sparks &amp; R&amp;D Radar <button class="link" type="button" id="at-open-radar">Open all</button></h3><ul class="at-drafts">${sparks.map((sp) => `<li><div><b dir="auto">${esc(sp.title)}</b><span dir="auto">${esc(sp.fit_why || sp.origin)}</span><div class="cr-acts" style="margin-top:6px"><button class="btn" type="button" data-sp-open="${esc(sp.id)}">${sp.has_brief ? "Read brief" : "Open"}</button>${!sp.has_brief && sp.state !== "researching" ? `<button class="btn" type="button" data-sp-res="${esc(sp.id)}">Research</button>` : ""}<button class="btn" type="button" data-sp-today="${esc(sp.id)}">→ Today</button></div></div></li>`).join("")}</ul>` : `<p class="hint"><button class="link" type="button" id="at-open-radar">Profile &amp; R&amp;D Radar</button>: tell Alfred your interests &amp; capabilities to get tailored ideas from around the world.</p>`}
       ${day.put_off.map((x) => `<section class="at-off"><p><b dir="auto">${esc(x.title)}</b> has moved ${x.times} times. That usually means it's too big, or not that important.</p><div class="cr-acts"><button class="btn" type="button" data-small="${esc(x.title)}" data-id="${esc(x.id)}">Make it smaller with Alfred</button><button class="btn" type="button" data-settle="keep" data-id="${esc(x.id)}">Keep it</button><button class="btn" type="button" data-settle="drop" data-id="${esc(x.id)}">Let it rest</button></div></section>`).join("")}
       <h3>This week</h3><p class="at-week">${w.planned ? `${w.done} of ${many(w.planned, "planned thing")} done.` : "Nothing was planned yet."}${w.minutes ? ` ${w.minutes >= 60 ? `${Math.floor(w.minutes / 60)} h ${w.minutes % 60} min` : `${w.minutes} min`} of focus.` : ""}</p>
       <div class="at-cols">${[["Moved", w.moved, (x) => (x.git ? many(x.n, "commit") : "")], ["Quiet", w.quiet, (x) => `${x.days} days`], ["Stuck", w.stuck, (x) => x.parts.join(", ")]].map(([h, rows, say]) => rows.length ? `<section><h4>${h}</h4><ul>${rows.map((x) => `<li><button class="link" type="button" data-open="${x.id}"><b dir="auto">${esc(x.name)}</b></button> <small dir="auto">${esc(say(x))}</small></li>`).join("")}</ul></section>` : "").join("")}</div>
       ${w.quiet.length > 2 ? `<p class="hint">Many projects are waiting. Pausing the ones that can wait makes the rest lighter: open one, then State.</p>` : ""}
       <details class="at-fix"><summary>How Alfred helps with the day</summary><form class="cr-form" id="at-how"><label class="vt-check"><input type="checkbox" id="ah-on" ${day.on ? "checked" : ""}><span>Suggest the day in the morning briefing, and look back in the evening</span></label>
-        <label>Evening look back at<input id="ah-eve" type="time" value="${esc(day.evening)}"></label><label>The week, on<select id="ah-week">${Object.entries(DAYS).map(([k, x]) => `<option value="${k}" ${k === day.weekday ? "selected" : ""}>${x}</option>`).join("")}</select></label><p class="hint">He goes by your tasks and project maps only. He doesn't watch your screen or your programs.</p><button class="btn" type="submit">Save</button></form></details></div>`;
+        <label>Evening look back at<input id="ah-eve" type="time" value="${esc(day.evening)}"></label><label>The week, on<select id="ah-week">${Object.entries(DAYS).map(([k, x]) => `<option value="${k}" ${k === day.weekday ? "selected" : ""}>${x}</option>`).join("")}</select></label><p class="hint">He goes by your tasks, calendar, project maps and profile only. He doesn't watch your screen or your programs.</p><button class="btn" type="submit">Save</button></form></details></div>`;
     on("[data-pick]", (b) => { const i = chosen(b.dataset.pick); if (i >= 0) picks.splice(i, 1); else if (picks.length < 3) picks.push(b.dataset.pick); else return toast("Three is enough for one day."); today(); main.querySelector(`[data-pick="${CSS.escape(b.dataset.pick)}"]`)?.focus(); });
     on("[data-tick]", (b) => act(() => coach("done", { id: b.dataset.tick, on: b.getAttribute("aria-pressed") !== "true" })));
-    on("[data-focus]", (b) => act(() => coach("focus", { id: b.dataset.focus, minutes: mins }))); on("[data-min]", (b) => { mins = +b.dataset.min; today(); });
+    on("[data-promote]", (b) => act(() => coach("promote", { id: b.dataset.promote }), "Set as #1 focus."));
+    on("[data-rm]", (b) => act(() => coach("remove", { id: b.dataset.rm })));
+    on("[data-work]", (b) => ask(`Let's work on my task for today: "${b.dataset.work}". Look at my relevant project maps and help me knock out the first concrete step.`));
+    on("[data-focus]", (b) => act(() => coach("focus", { id: b.dataset.focus, minutes: mins }))); on("[data-min]", (b) => { mins = +b.dataset.min; minsPicked = true; today(); });
     on("[data-open]", (b) => go(b.dataset.open, "state")); on("[data-settle]", (b) => act(() => coach("settle", { id: b.dataset.id, say: b.dataset.settle })));
+    on("[data-open-draft]", (b) => { const [pid, did] = b.dataset.openDraft.split("|"); openDraft = did; go(pid, "drafts"); });
+    on("[data-sp-open]", (b) => { openSpark = b.dataset.spOpen; go("radar"); });
+    on("[data-sp-res]", (b) => act(() => radar("research", { id: b.dataset.spRes, tell: true }), "R&D brief started."));
+    on("[data-sp-today]", (b) => act(() => radar("promote", { id: b.dataset.spToday, to: "today" }), "Added to today."));
+    if ($("at-open-radar")) $("at-open-radar").onclick = () => go("radar");
     on("[data-small]", (b) => { coach("settle", { id: b.dataset.id, say: "keep" }).catch(() => {}); ask(`I keep putting off "${b.dataset.small}". Help me cut it into a first step I can finish in ten minutes.`); });
+    if ($("at-quick-add")) $("at-quick-add").onsubmit = (e) => { e.preventDefault(); const t = $("at-qinput").value.trim(); if (!t) return; act(() => coach("add", { title: t }), "Added to today."); };
     if ($("at-else")) $("at-else").onsubmit = (e) => { e.preventDefault(); const t = $("at-other").value.trim(); if (!t) return; if (picks.length >= 3) return toast("Three is enough for one day."); picks.push("+" + t); today(); $("at-other").focus(); };
     if ($("at-plan")) $("at-plan").onclick = () => act(async () => { await coach("plan", { items: picks.map((x) => (x.startsWith("+") ? { title: x.slice(1) } : { id: x })) }); picks = []; onTasks(); });
     if ($("at-again")) $("at-again").onclick = () => { picks = items.filter((i) => i.state === "open").map((i) => i.id); day.suggest = [...items.filter((i) => i.state === "open").map((i) => ({ id: i.id, title: i.title, why: "it's on today's list" })), ...day.suggest]; day.day = null; today(); };
+    if ($("at-done-focus")) $("at-done-focus").onclick = () => act(() => coach("finish_focus", { mark_done: true }), "Nice work — marked done!");
+    if ($("at-ext")) $("at-ext").onclick = () => act(() => coach("extend", { minutes: 15 }), "Extended 15 min.");
+    if ($("at-pause")) $("at-pause").onclick = () => act(() => coach("pause"));
     if ($("at-end")) $("at-end").onclick = () => act(() => coach("stop"));
     if ($("at-close-day")) $("at-close-day").onclick = () => review(open);
     $("at-how").onsubmit = (e) => { e.preventDefault(); act(() => coach("settings", { on: $("ah-on").checked, evening: $("ah-eve").value, weekday: $("ah-week").value }), "Saved."); };
-    if (s) { const skew = Date.now() / 1000 - s.now, all = s.until - s.at, run = () => { const left = Math.max(0, s.until - (Date.now() / 1000 - skew)), el = $("at-left"); if (!el) return clearInterval(tick); el.textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`; $("at-ring").style.strokeDasharray = `${100 * left / all} 100`; if (!left) { clearInterval(tick); setTimeout(() => !root.hidden && load().catch(() => {}), 21000); } }; run(); tick = setInterval(run, 1000); }
+    if (s) {
+      const skew = Date.now() / 1000 - s.now, all = Math.max(1, s.until - s.at);
+      const run = () => {
+        const left = s.paused_left ? s.paused_left : Math.max(0, s.until - (Date.now() / 1000 - skew));
+        const el = $("at-left"); if (!el) return clearInterval(tick);
+        el.textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`;
+        $("at-ring").style.strokeDasharray = `${Math.min(100, 100 * left / all)} 100`;
+        if (!s.paused_left && !left) { clearInterval(tick); setTimeout(() => !root.hidden && load().catch(() => {}), 1500); }
+      };
+      run(); if (!s.paused_left) tick = setInterval(run, 1000);
+    }
   }
-  let mins = 45;
+  let mins = 45, minsPicked = false;
+
+  // ---------------------------------------------------------------- personal profile & World R&D radar
+  function radarView() {
+    const r = rad || { profile: { bio: "", interests: [], capabilities: [], goals: [], tools: [], avoid: [], style: { peak_hours: "", focus_min: 45 } }, inferred: [], settings: { auto_scan: false, cadence: "weekly", auto_capture: true, daily_limit: 6 }, sparks: [], busy: {}, error: "", off: "" };
+    const prof = r.profile, st = r.settings, busyScan = r.busy?.scan, sparks = r.sparks || [];
+    const ORIG = { chat: "Chat spark", you: "Your idea", radar: "World R&D", cross: "Cross-project" };
+    const focused = openSpark ? sparks.find((x) => x.id === openSpark) : null;
+    if (focused) {
+      main.innerHTML = `<div class="at-doc"><button class="link" type="button" id="rd-back">All sparks &amp; profile</button>
+        <h2 class="at-h" dir="auto">${esc(focused.title)}</h2>
+        <p class="hint">${esc(ORIG[focused.origin] || focused.origin)} · effort: ${esc(focused.effort || "medium")}${focused.project_name ? ` · project: ${esc(focused.project_name)}` : ""}</p>
+        ${focused.raw ? `<p dir="auto">${esc(focused.raw)}</p>` : ""}
+        ${focused.fit_why ? `<p><b>Why it fits you:</b> <span dir="auto">${esc(focused.fit_why)}</span></p>` : ""}
+        ${focused.against ? `<p class="hint"><b>Honest downside:</b> <span dir="auto">${esc(focused.against)}</span></p>` : ""}
+        ${(focused.sources || []).length ? `<p class="hint">Sources: ${focused.sources.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" dir="ltr">${esc(x.title || x.url)}</a>`).join(" · ")}</p>` : ""}
+        <div class="cr-acts">
+          <button class="btn amber" type="button" id="sp-res" ${r.busy?.[focused.id] ? "disabled" : ""}>${focused.brief ? "Refresh R&D brief" : "Research deeper"}</button>
+          <button class="btn" type="button" data-prom="today">→ Today</button>
+          <button class="btn" type="button" data-prom="task">→ Task</button>
+          <button class="btn" type="button" data-prom="new_project">→ New project</button>
+          <button class="btn" type="button" id="sp-ask">Discuss with Alfred</button>
+          <button class="btn danger" type="button" id="sp-dis">Dismiss</button>
+        </div>
+        ${r.busy?.[focused.id] ? `<p class="hint" id="rd-note">${esc(r.busy[focused.id].note || "Researching…")}</p>` : ""}
+        ${focused.brief ? `<div class="msg-md at-md" dir="auto" style="margin-top:16px">${md(focused.brief)}</div>` : `<p class="hint" style="margin-top:12px">Click <b>Research deeper</b> to have Alfred search the open web (privacy-filtered) and build a grounded R&amp;D brief + 1-hour prototype plan.</p>`}
+      </div>`;
+      $("rd-back").onclick = () => { openSpark = ""; draw(); };
+      $("sp-res").onclick = () => act(() => radar("research", { id: focused.id, tell: true }), "R&D research started.");
+      on("[data-prom]", (b) => act(() => radar("promote", { id: focused.id, to: b.dataset.prom }), "Promoted."));
+      $("sp-ask").onclick = () => ask(`Let's explore this spark: "${focused.title}". ${focused.fit_why || focused.raw || ""}`);
+      $("sp-dis").onclick = () => { openSpark = ""; act(() => radar("judge", { id: focused.id, say: "dismiss" }), "Dismissed."); };
+      return;
+    }
+    const card = (s) => `<article class="at-found"><h3 dir="auto">${esc(s.title)}</h3>
+      <p class="hint">${esc(ORIG[s.origin] || s.origin)} · ${esc(s.effort || "medium")}${s.state === "promoted" ? ` · promoted (${esc(s.promoted)})` : s.state === "researching" ? " · researching…" : ""}${s.project_name ? ` · ${esc(s.project_name)}` : ""}</p>
+      ${s.raw ? `<p dir="auto">${esc(s.raw.slice(0, 260))}</p>` : ""}
+      ${s.fit_why ? `<p class="hint"><b>Fit:</b> <span dir="auto">${esc(s.fit_why)}</span></p>` : ""}
+      ${s.against ? `<p class="hint"><b>Against:</b> <span dir="auto">${esc(s.against)}</span></p>` : ""}
+      ${s.url ? `<p class="hint"><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" dir="ltr">${esc(new URL(s.url).hostname)}</a> ${esc(s.source || "")}</p>` : ""}
+      <div class="cr-acts">
+        <button class="btn amber" type="button" data-open-sp="${esc(s.id)}">${s.brief ? "Read R&D brief" : "Open"}</button>
+        ${!s.brief && !r.busy?.[s.id] ? `<button class="btn" type="button" data-res-sp="${esc(s.id)}">Research</button>` : ""}
+        <button class="btn" type="button" data-prom-sp="${esc(s.id)}|today">→ Today</button>
+        <button class="btn" type="button" data-prom-sp="${esc(s.id)}|task">→ Task</button>
+        <button class="btn" type="button" data-prom-sp="${esc(s.id)}|new_project">→ Project</button>
+        <button class="btn" type="button" data-dis-sp="${esc(s.id)}">Dismiss</button>
+      </div></article>`;
+    main.innerHTML = `<div class="at-doc">
+      <h2 class="at-h">Personal Profile &amp; World R&amp;D Radar</h2>
+      <p class="hint">Alfred uses your projects, interests, and capabilities to spot ideas in everyday chat and scan the world for breakthroughs — without ever sending private project or personal names outside.</p>
+      ${r.error ? `<p class="bd-err">${esc(r.error)}</p>` : ""}
+      ${r.off ? `<p class="bd-err">${esc(r.off)}</p>` : ""}
+      <form class="at-add" id="rd-scan-form">
+        <input id="rd-topic" dir="auto" placeholder="Optional R&D focus topic (or leave blank to scan all your projects &amp; interests)">
+        <button class="btn amber" type="submit" ${busyScan || r.off ? "disabled" : ""}>${busyScan ? "Scanning…" : "Scan the world now"}</button>
+      </form>
+      ${busyScan ? `<p class="hint" id="rd-note">${esc(busyScan.note || "Scanning…")}</p>` : (r.last_scan ? `<p class="hint">Last scan ${ago(r.last_scan)} · ${r.used}/${st.daily_limit} R&amp;D runs today.</p>` : "")}
+      <h3>Sparks &amp; R&amp;D Inbox (${sparks.length})</h3>
+      <form class="at-add" id="rd-cap-form"><input id="rd-cap-title" dir="auto" placeholder="Drop a raw spark or 'what if…' idea here" maxlength="160"><button class="btn" type="submit">Save spark</button></form>
+      ${sparks.length ? sparks.map(card).join("") : `<div class="at-empty"><p>No sparks yet. Save one above, run a World R&amp;D scan, or just chat with Alfred — he'll capture promising ideas automatically.</p></div>`}
+      <h3 style="margin-top:24px">Your Profile (Who you are)</h3>
+      <form class="cr-form" id="rd-prof-form">
+        <label>Short bio / role<textarea id="rp-bio" rows="2" dir="auto" placeholder="e.g. Full-stack &amp; AI builder working on personal agents, design tools, and media automation">${esc(prof.bio || "")}</textarea></label>
+        <label>Interests (comma or line separated)<textarea id="rp-int" rows="2" dir="auto" placeholder="AI agents, developer tools, UI/UX design, video editing, startups">${esc((prof.interests || []).join(", "))}</textarea></label>
+        <label>Capabilities &amp; skills<textarea id="rp-cap" rows="2" dir="auto" placeholder="Python, Swift, TypeScript, Kubernetes, Figma">${esc((prof.capabilities || []).join(", "))}</textarea></label>
+        ${(r.inferred || []).length ? `<p class="hint">Detected from your projects (click to add): ${r.inferred.map((x) => `<button type="button" class="link" data-add-cap="${esc(x)}">+ ${esc(x)}</button>`).join(" · ")}</p>` : ""}
+        <label>Current bigger goals<textarea id="rp-goal" rows="2" dir="auto" placeholder="Ship Alfred across Mac/Linux/Windows, automate weekly creative workflow">${esc((prof.goals || []).join("\n"))}</textarea></label>
+        <label>Favorite tools &amp; hardware<input id="rp-tools" dir="auto" value="${esc((prof.tools || []).join(", "))}" placeholder="MacBook Pro, Figma, Claude, Docker"></label>
+        <label>Topics to avoid<input id="rp-avoid" dir="auto" value="${esc((prof.avoid || []).join(", "))}" placeholder="crypto hype, generic listicles"></label>
+        <div class="cr-acts"><button class="btn amber" type="submit">Save profile</button></div>
+      </form>
+      <details class="at-fix"><summary>R&amp;D automation settings</summary><form class="cr-form" id="rd-set-form">
+        <label class="vt-check"><input type="checkbox" id="rs-cap" ${st.auto_capture ? "checked" : ""}><span>Auto-capture promising ideas from everyday conversations</span></label>
+        <label class="vt-check"><input type="checkbox" id="rs-auto" ${st.auto_scan ? "checked" : ""}><span>Run World R&amp;D scan overnight automatically</span></label>
+        <label>Cadence<select id="rs-cad">${["weekly", "daily"].map((x) => `<option value="${x}" ${x === st.cadence ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+        <button class="btn" type="submit">Save settings</button>
+      </form></details>
+    </div>`;
+    $("rd-scan-form").onsubmit = (e) => { e.preventDefault(); act(() => radar("scan", { topic: $("rd-topic").value.trim(), tell: true }), "World R&D scan started."); };
+    $("rd-cap-form").onsubmit = (e) => { e.preventDefault(); const t = $("rd-cap-title").value.trim(); if (!t) return; act(() => radar("capture", { title: t, origin: "you" }), "Spark saved."); };
+    on("[data-open-sp]", (b) => { openSpark = b.dataset.openSp; draw(); main.scrollTop = 0; });
+    on("[data-res-sp]", (b) => act(() => radar("research", { id: b.dataset.resSp, tell: true }), "R&D research started."));
+    on("[data-prom-sp]", (b) => { const [id, to] = b.dataset.promSp.split("|"); act(() => radar("promote", { id, to }), "Promoted."); });
+    on("[data-dis-sp]", (b) => act(() => radar("judge", { id: b.dataset.disSp, say: "dismiss" }), "Dismissed."));
+    on("[data-add-cap]", (b) => { const cur = $("rp-cap").value.trim(); $("rp-cap").value = cur ? `${cur}, ${b.dataset.addCap}` : b.dataset.addCap; dirty = true; });
+    $("rd-prof-form").oninput = () => (dirty = true);
+    $("rd-prof-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => radar("profile", {
+        bio: $("rp-bio").value, interests: $("rp-int").value, capabilities: $("rp-cap").value,
+        goals: $("rp-goal").value, tools: $("rp-tools").value, avoid: $("rp-avoid").value, merge: false,
+      }), "Profile saved.");
+    };
+    $("rd-set-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => radar("settings", { auto_capture: $("rs-cap").checked, auto_scan: $("rs-auto").checked, cadence: $("rs-cad").value }), "Settings saved.");
+    };
+  }
+
+  // ---------------------------------------------------------------- unified local Recall & Personal Library
+  function recallView() {
+    const data = rec || { stats: { total: 0, by_kind: {}, library_count: 0 }, library: [], results: [] };
+    if (openLib) {
+      const it = openLib;
+      main.innerHTML = `<div class="at-doc"><button class="link" type="button" id="rc-back">All Recall &amp; Library</button>
+        <h2 class="at-h" dir="auto">${esc(it.title)}</h2>
+        <p class="hint">${esc(it.source_type)}${it.at ? ` · saved ${ago(it.at)}` : ""}${it.projects?.length ? ` · projects: ${esc(it.projects.join(", "))}` : ""}${it.tags?.length ? ` · #${esc(it.tags.join(" #"))}` : ""}</p>
+        ${it.url ? `<p class="hint"><a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" dir="ltr">${esc(it.url)}</a></p>` : ""}
+        ${it.note ? `<p dir="auto"><b>Note:</b> ${esc(it.note)}</p>` : ""}
+        <div class="cr-acts">
+          <button class="btn amber" type="button" id="rc-sum" ${it.busy ? "disabled" : ""}>${it.busy ? "Summarizing…" : it.summary ? "Refresh summary & sparks" : "Summarize & extract sparks"}</button>
+          <button class="btn" type="button" id="rc-ask">Discuss with Alfred</button>
+          <button class="btn danger" type="button" id="rc-del">Delete</button>
+        </div>
+        ${it.summary ? `<h3>Key takeaways</h3><div class="msg-md at-md" dir="auto">${md(it.summary)}</div>` : ""}
+        ${it.body ? `<h3>Extracted text / transcript</h3><pre class="at-pre" dir="auto" style="white-space:pre-wrap;font:inherit;max-height:52vh;overflow:auto;padding:12px;border-radius:10px;background:rgba(255,255,255,.03)">${esc(it.body)}</pre>` : ""}
+      </div>`;
+      $("rc-back").onclick = () => { openLib = null; draw(); };
+      $("rc-sum").onclick = () => act(async () => { await json("/api/recall/summarize", { id: it.id, extract_sparks: true, tell: true, lang: lang() }); openLib = await json(`/api/recall/item/${it.id}`); }, "Digest started.");
+      $("rc-ask").onclick = () => ask(`Let's discuss this item from my Personal Library [${it.id}] "${it.title}": ${it.summary || it.note || it.url || ""}`);
+      $("rc-del").onclick = () => act(async () => { await json(`/api/recall/item/${it.id}`, null, "DELETE"); openLib = null; }, "Removed from Library.");
+      return;
+    }
+
+    const KINDS = [["", "All"], ["library", "Library"], ["chat", "Chats"], ["project", "Projects"], ["spark", "Sparks"], ["task", "Tasks"], ["crew", "Crew"], ["mattermost", "Mattermost"], ["memory", "Memory"]];
+    const hits = data.results || [], lib = data.library || [];
+    const hitCard = (h) => `<article class="at-found"><h3 dir="auto">${esc(h.title)}</h3>
+      <p class="hint">${esc(h.kind)}${h.project ? ` · ${esc(h.project)}` : ""}${h.at ? ` · ${ago(h.at)}` : ""}${h.url ? ` · <a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer" dir="ltr">${esc(new URL(h.url).hostname)}</a>` : ""}</p>
+      <p dir="auto">${esc(h.snippet || "")}</p>
+      <div class="cr-acts">
+        ${h.kind === "library" ? `<button class="btn amber" type="button" data-open-lib="${esc(h.ref)}">Open</button>` : ""}
+        ${h.kind === "project" ? `<button class="btn amber" type="button" data-open-proj="${esc(h.ref)}">Open project</button>` : ""}
+        ${h.kind === "spark" ? `<button class="btn amber" type="button" data-open-sp="${esc(h.ref)}">Open spark</button>` : ""}
+        <button class="btn" type="button" data-ask-hit="${esc(h.title)}">Ask Alfred</button>
+      </div></article>`;
+    const libCard = (x) => `<article class="at-found"><h3 dir="auto">${esc(x.title)}</h3>
+      <p class="hint">${esc(x.source_type)} · ${ago(x.at)}${x.projects?.length ? ` · ${esc(x.projects.join(", "))}` : ""}${x.tags?.length ? ` · #${esc(x.tags.join(" #"))}` : ""}${x.busy ? " · summarizing…" : ""}</p>
+      <p dir="auto">${esc(x.preview || "")}</p>
+      <div class="cr-acts">
+        <button class="btn amber" type="button" data-open-lib="${esc(x.id)}">Open</button>
+        ${!x.summary && !x.busy ? `<button class="btn" type="button" data-sum-lib="${esc(x.id)}">Summarize &amp; sparks</button>` : ""}
+        <button class="btn" type="button" data-del-lib="${esc(x.id)}">Delete</button>
+      </div></article>`;
+
+    main.innerHTML = `<div class="at-doc">
+      <h2 class="at-h">Unified Local Recall &amp; Personal Library</h2>
+      <p class="hint">${data.stats?.total || 0} items indexed locally (chats, projects, sparks, tasks, crew, Mattermost, notes &amp; library — zero cloud, English &amp; Persian). <button class="link" type="button" id="rc-reindex">Re-index now</button></p>
+      <form class="at-add" id="rc-search-form">
+        <input id="rc-q" dir="auto" value="${esc(recQ)}" placeholder="Search everything you've ever chatted, built, read, or saved…">
+        <button class="btn amber" type="submit">Search</button>
+        ${recQ ? `<button class="btn" type="button" id="rc-clear">Clear</button>` : ""}
+      </form>
+      <nav class="bd-tabs at-tabs" style="margin:8px 0 14px">${KINDS.map(([k, lbl]) => `<button type="button" data-rk="${k}" aria-pressed="${recKind === k}">${lbl}</button>`).join("")}</nav>
+      ${recQ ? `<h3>Recall hits (${hits.length})</h3>${hits.length ? hits.map(hitCard).join("") : `<div class="at-empty"><p>Nothing matched "${esc(recQ)}".</p></div>`}` : ""}
+      <h3 style="margin-top:18px">Drop into Personal Library</h3>
+      <form class="at-add" id="rc-url-form"><input id="rc-url" dir="ltr" placeholder="Paste any article, docs, PDF, or YouTube URL…"><button class="btn" type="submit">Save URL</button></form>
+      <form class="at-add" id="rc-file-form" style="margin-top:8px"><input id="rc-file" type="file" accept=".pdf,.docx,.md,.txt,.json,.yaml,.yml,.py,.js,.ts,.swift,.m4a,.mp3,.wav,.ogg,.webm,.png,.jpg,.jpeg,.webp"><input id="rc-fnote" dir="auto" placeholder="Optional note or tags"><button class="btn" type="submit">Save file / voice</button></form>
+      <details class="at-fix" style="margin-top:8px"><summary>Save a quick clipping or note</summary>
+        <form class="cr-form" id="rc-note-form"><input id="rc-ntitle" dir="auto" placeholder="Title"><textarea id="rc-nbody" rows="3" dir="auto" placeholder="Paste text, quote, idea, or meeting notes…"></textarea><input id="rc-ntags" dir="auto" placeholder="Tags (comma separated)"><button class="btn" type="submit">Save note</button></form>
+      </details>
+      <h3 style="margin-top:20px">Saved Library (${lib.length})</h3>
+      ${lib.length ? lib.map(libCard).join("") : `<div class="at-empty"><p>Drop a URL, YouTube video, PDF, DOCX, or voice memo above. Alfred extracts/transcribes it locally, links it to your projects, and makes it searchable forever.</p></div>`}
+    </div>`;
+
+    $("rc-search-form").onsubmit = (e) => { e.preventDefault(); recQ = $("rc-q").value.trim(); load().catch((err) => toast(err.message)); };
+    if ($("rc-clear")) $("rc-clear").onclick = () => { recQ = ""; load().catch(() => {}); };
+    $("rc-reindex").onclick = () => act(() => json("/api/recall/sync", {}), "Recall index refreshed.");
+    on("[data-rk]", (b) => { recKind = b.dataset.rk; load().catch(() => {}); });
+    on("[data-open-lib]", (b) => act(async () => { openLib = await json(`/api/recall/item/${b.dataset.openLib}`); }));
+    on("[data-open-proj]", (b) => go(b.dataset.openProj, "map"));
+    on("[data-open-sp]", (b) => { openSpark = b.dataset.openSp; go("radar"); });
+    on("[data-ask-hit]", (b) => ask(`Use recall_search to pull up details about "${b.dataset.askHit}" and help me act on it.`));
+    on("[data-sum-lib]", (b) => act(() => json("/api/recall/summarize", { id: b.dataset.sumLib, extract_sparks: true, tell: true, lang: lang() }), "Summarizing & extracting sparks…"));
+    on("[data-del-lib]", (b) => act(() => json(`/api/recall/item/${b.dataset.delLib}`, null, "DELETE"), "Deleted."));
+    $("rc-url-form").onsubmit = (e) => {
+      e.preventDefault();
+      const u = $("rc-url").value.trim(); if (!u) return;
+      act(() => json("/api/recall/url", { url: u }), "Saved & indexed.");
+    };
+    $("rc-note-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/recall/note", { title: $("rc-ntitle").value, content: $("rc-nbody").value, tags: $("rc-ntags").value }), "Note saved.");
+    };
+    $("rc-file-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = $("rc-file").files?.[0]; if (!f) return toast("Choose a file first.");
+      await act(async () => {
+        const r = await api("/api/recall/upload", {
+          method: "POST",
+          headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(f.name), "X-Note": encodeURIComponent($("rc-fnote").value.trim()) },
+          body: await f.arrayBuffer(),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.detail || "Upload failed.");
+      }, "File saved & indexed.");
+    };
+  }
+
+  // ---------------------------------------------------------------- Work Inbox (GitHub/GitLab + IMAP Mail drafts)
+  function workhubView() {
+    const data = wh || { config: { git: {}, mail: {} }, git: { review_prs: [], my_prs: [], failing_ci: [] }, mail: { unread: 0, messages: [] } };
+    const cg = data.config.git || {}, cm = data.config.mail || {}, g = data.git || {}, m = data.mail || {};
+    if (openMail) {
+      const msg = openMail;
+      main.innerHTML = `<div class="at-doc"><button class="link" type="button" id="wm-back">Back to Email Inbox</button>
+        <h2 class="at-h" dir="auto">${esc(msg.subject)}</h2>
+        <p class="hint">From: ${esc(msg.from)}</p>
+        <pre class="at-pre" dir="auto" style="white-space:pre-wrap;font:inherit;max-height:42vh;overflow:auto;padding:12px;border-radius:10px;background:rgba(255,255,255,.03)">${esc(msg.body || msg.snippet || "")}</pre>
+        <h3 style="margin-top:16px">Save reply to Drafts (never auto-sends)</h3>
+        <form class="cr-form" id="wm-draft-form">
+          <label>To<input id="wd-to" dir="ltr" value="${esc((msg.from.match(/<([^>]+)>/) || [null, msg.from])[1] || "")}" required></label>
+          <label>Subject<input id="wd-sub" dir="auto" value="${esc(msg.subject.startsWith("Re:") ? msg.subject : `Re: ${msg.subject}`)}" required></label>
+          <label>Reply body<textarea id="wd-body" rows="5" dir="auto" placeholder="Write your draft reply…"></textarea></label>
+          <div class="cr-acts"><button class="btn amber" type="submit">Save to IMAP Drafts</button><button class="btn" type="button" id="wd-alfred">Have Alfred draft a reply</button></div>
+        </form></div>`;
+      $("wm-back").onclick = () => { openMail = null; draw(); };
+      $("wd-alfred").onclick = () => ask(`Read email uid ${msg.uid} ("${msg.subject}" from ${msg.from}) via mail_inbox and save a concise reply draft in my Drafts folder.`);
+      $("wm-draft-form").onsubmit = (e) => {
+        e.preventDefault();
+        act(() => json("/api/workhub/mail/draft", { to: $("wd-to").value, subject: $("wd-sub").value, body: $("wd-body").value, reply_to: msg.message_id || "" }), "Saved to Drafts (not sent).");
+      };
+      return;
+    }
+
+    const gitBody = `
+      ${g.error ? `<p class="bd-err">${esc(g.error)}</p>` : ""}
+      ${cg.enabled ? `
+        <h3>Waiting for your review (${(g.review_prs || []).length})</h3>
+        ${(g.review_prs || []).length ? g.review_prs.map((pr) => `<article class="at-found"><h3 dir="auto">${esc(pr.title)}</h3><p class="hint">${esc(pr.id)} · by ${esc(pr.author)} · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open</a></p>
+          <div class="cr-acts"><button class="btn amber" type="button" data-pr-rev="${esc(pr.url)}|${esc(pr.title)}">Prepare review with Alfred</button></div></article>`).join("") : `<p class="hint">No PRs waiting on your review.</p>`}
+        <h3>Failing CI &amp; Pipelines (${(g.failing_ci || []).length})</h3>
+        ${(g.failing_ci || []).length ? g.failing_ci.map((ci) => `<article class="at-found"><h3 dir="auto">${esc(ci.name)}</h3><p class="hint">${esc(ci.repo)} · branch <code>${esc(ci.branch)}</code> · <a href="${esc(ci.url)}" target="_blank" rel="noopener noreferrer">Logs</a></p>
+          <div class="cr-acts"><button class="btn amber" type="button" data-ci-fix="${esc(ci.repo)}|${esc(ci.branch)}|${esc(ci.name)}">Investigate with Alfred</button></div></article>`).join("") : `<p class="hint">No failing CI runs.</p>`}
+        <h3>Your open PRs / MRs (${(g.my_prs || []).length})</h3>
+        ${(g.my_prs || []).length ? g.my_prs.map((pr) => `<article class="at-found"><h3 dir="auto">${esc(pr.title)}</h3><p class="hint">${esc(pr.id)}${pr.draft ? " · draft" : ""}${pr.ci ? ` · CI: ${esc(pr.ci)}` : ""} · <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">Open</a></p></article>`).join("") : `<p class="hint">No open PRs authored by you.</p>`}
+      ` : `<div class="at-empty"><p>Connect GitHub or GitLab below to triage PR reviews, open MRs, and failing CI runs in your briefing and Recall.</p></div>`}
+      <details class="at-fix" ${cg.enabled ? "" : "open"}><summary>GitHub / GitLab settings</summary><form class="cr-form" id="wh-git-form">
+        <label class="vt-check"><input type="checkbox" id="wg-on" ${cg.enabled ? "checked" : ""}><span>Enable GitHub / GitLab PR &amp; CI triage</span></label>
+        <label>Provider<select id="wg-prov">${["github", "gitlab"].map((x) => `<option value="${x}" ${x === cg.provider ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+        <label>API base URL<input id="wg-url" dir="ltr" value="${esc(cg.url || "https://api.github.com")}"></label>
+        <label>Username (optional)<input id="wg-user" dir="ltr" value="${esc(cg.username || "")}"></label>
+        <label>Personal access token ${cg.has_token ? "(saved — leave blank to keep)" : cg.gh_cli ? "(or leave blank to use `gh` CLI)" : ""}<input id="wg-tok" type="password" autocomplete="off" placeholder="ghp_… or glpat-…"></label>
+        <label>Repos / Projects to watch CI (one per line, e.g. owner/repo)<textarea id="wg-repos" rows="3" dir="ltr">${esc((cg.repos || []).join("\n"))}</textarea></label>
+        <button class="btn amber" type="submit">Save &amp; sync</button>
+      </form></details>`;
+
+    const mailBody = `
+      ${m.error ? `<p class="bd-err">${esc(m.error)}</p>` : ""}
+      ${cm.enabled ? `
+        <p class="hint">Unread: <b>${m.unread || 0}</b> · Drafts folder: <code>${esc(m.drafts_folder || "Drafts")}</code> (Alfred only saves drafts and never sends email).</p>
+        ${(m.messages || []).length ? m.messages.map((x) => `<article class="at-found"><h3 dir="auto">${x.unread ? "● " : ""}${esc(x.subject)}</h3>
+          <p class="hint">${esc(x.from)}${x.needs_reply ? " · direct" : x.bulk ? " · newsletter/automated" : ""}</p>
+          <p dir="auto">${esc(x.snippet || "")}</p>
+          <div class="cr-acts"><button class="btn amber" type="button" data-open-mail="${esc(x.uid)}">Open &amp; draft reply</button></div></article>`).join("") : `<p class="hint">No messages cached yet. Click Refresh.</p>`}
+      ` : `<div class="at-empty"><p>Connect IMAP below (Gmail App Password, Fastmail, iCloud, Outlook, or self-hosted) for read-only inbox triage and Drafts-only replies.</p></div>`}
+      <details class="at-fix" ${cm.enabled ? "" : "open"}><summary>Email (IMAP) settings</summary><form class="cr-form" id="wh-mail-form">
+        <label class="vt-check"><input type="checkbox" id="wm-on" ${cm.enabled ? "checked" : ""}><span>Enable IMAP Email triage &amp; Drafts</span></label>
+        <label>Preset<select id="wm-pre">${["gmail", "fastmail", "icloud", "outlook", "custom"].map((x) => `<option value="${x}" ${x === cm.preset ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+        <label>IMAP Host<input id="wm-host" dir="ltr" value="${esc(cm.host || "imap.gmail.com")}"></label>
+        <label>Port<input id="wm-port" type="number" value="${esc(String(cm.port || 993))}"></label>
+        <label>Email address<input id="wm-user" dir="ltr" value="${esc(cm.username || "")}" placeholder="you@gmail.com"></label>
+        <label>App Password ${cm.has_password ? "(saved — leave blank to keep)" : ""}<input id="wm-pw" type="password" autocomplete="off" placeholder="App password"></label>
+        <label>Drafts folder<input id="wm-df" dir="ltr" value="${esc(cm.drafts_folder || "[Gmail]/Drafts")}"></label>
+        <button class="btn amber" type="submit">Save &amp; sync</button>
+      </form></details>`;
+
+    main.innerHTML = `<div class="at-doc">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 class="at-h" style="margin:0">Work Inbox</h2><button class="btn" type="button" id="wh-refresh">Refresh</button></div>
+      <nav class="bd-tabs at-tabs" style="margin:12px 0"><button type="button" data-wht="git" aria-pressed="${whTab === "git"}">GitHub / GitLab</button><button type="button" data-wht="mail" aria-pressed="${whTab === "mail"}">Email (Drafts only)</button></nav>
+      ${whTab === "git" ? gitBody : mailBody}
+    </div>`;
+
+    $("wh-refresh").onclick = () => act(() => json("/api/workhub/refresh", {}), "Synced.");
+    on("[data-wht]", (b) => { whTab = b.dataset.wht; draw(); });
+    on("[data-pr-rev]", (b) => { const [u, t] = b.dataset.prRev.split("|"); ask(`Help me review PR "${t}" (${u}). Summarize what matters and draft crisp review feedback.`); });
+    on("[data-ci-fix]", (b) => { const [repo, br, nm] = b.dataset.ciFix.split("|"); ask(`Investigate failing CI "${nm}" on ${repo} branch ${br} and suggest a fix.`); });
+    on("[data-open-mail]", (b) => act(async () => { openMail = await json(`/api/workhub/mail/${encodeURIComponent(b.dataset.openMail)}`); }));
+    if ($("wh-git-form")) $("wh-git-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/workhub/git", { enabled: $("wg-on").checked, provider: $("wg-prov").value, url: $("wg-url").value, username: $("wg-user").value, token: $("wg-tok").value || undefined, repos: $("wg-repos").value }, "PUT"), "Git settings saved.");
+    };
+    if ($("wh-mail-form")) $("wh-mail-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/workhub/mail", { enabled: $("wm-on").checked, preset: $("wm-pre").value, host: $("wm-host").value, port: +$("wm-port").value, username: $("wm-user").value, password: $("wm-pw").value || undefined, drafts_folder: $("wm-df").value }, "PUT"), "Mail settings saved.");
+    };
+  }
+
+  // ---------------------------------------------------------------- Meeting & Voice-Memo Co-Pilot
+  function meetingsView() {
+    const items = mtg?.items || [];
+    if (openMtg) {
+      const m = openMtg;
+      main.innerHTML = `<div class="at-doc"><button class="link" type="button" id="mt-back">All meetings</button>
+        <h2 class="at-h" dir="auto">${esc(m.title)}</h2>
+        <p class="hint">${esc(m.source)} · ${ago(m.at)}${m.attendees?.length ? ` · ${esc(m.attendees.join(", "))}` : ""}${m.state === "analyzing" ? " · analyzing…" : ""}</p>
+        ${m.error ? `<p class="bd-err">${esc(m.error)}</p>` : ""}
+        <div class="cr-acts">
+          <button class="btn" type="button" id="mt-re" ${m.state === "analyzing" ? "disabled" : ""}>Re-analyze</button>
+          <button class="btn" type="button" id="mt-ask">Discuss with Alfred</button>
+          <button class="btn danger" type="button" id="mt-del">Delete</button>
+        </div>
+        ${m.summary ? `<h3>Summary</h3><div class="msg-md at-md" dir="auto">${md(m.summary)}</div>` : ""}
+        ${m.decisions?.length ? `<h3>Decisions</h3><ul>${m.decisions.map((d) => `<li dir="auto">${esc(d)}</li>`).join("")}</ul>` : ""}
+        <h3>Action items (${(m.actions || []).length})</h3>
+        ${(m.actions || []).length ? m.actions.map((a) => `<article class="at-found"><p dir="auto"><b>${esc(a.text)}</b></p>
+          <p class="hint">${a.owner ? `Owner: ${esc(a.owner)} · ` : ""}${a.due ? `Due: ${esc(a.due)} · ` : ""}priority: ${esc(a.priority)}${a.pushed_to ? ` · sent to ${esc(a.pushed_to)}` : ""}</p>
+          <div class="cr-acts">
+            <button class="btn amber" type="button" data-mp="${esc(a.id)}|task">→ Task</button>
+            <button class="btn" type="button" data-mp="${esc(a.id)}|today">→ Today</button>
+            <button class="btn" type="button" data-mp="${esc(a.id)}|reminder">→ Reminder</button>
+          </div></article>`).join("") : `<p class="hint">No action items extracted.</p>`}
+        ${m.sparks?.length ? `<h3>Ideas sparked</h3>${m.sparks.map((s) => `<article class="at-found"><b dir="auto">${esc(s.title)}</b><p class="hint" dir="auto">${esc(s.why)}</p><div class="cr-acts"><button class="btn" type="button" data-ms="${esc(s.id)}" ${s.saved ? "disabled" : ""}>${s.saved ? "Saved to Radar" : "→ Save to Sparks"}</button></div></article>`).join("")}` : ""}
+        <details class="at-fix" style="margin-top:16px"><summary>Full transcript / raw notes</summary><pre dir="auto" style="white-space:pre-wrap;font:inherit;max-height:40vh;overflow:auto">${esc(m.transcript || "")}</pre></details>
+      </div>`;
+      $("mt-back").onclick = () => { openMtg = null; draw(); };
+      $("mt-re").onclick = () => act(() => json(`/api/meetings/${m.id}/analyze`, { tell: true, lang: lang() }), "Analyzing meeting…");
+      $("mt-ask").onclick = () => ask(`Look at meeting [${m.id}] "${m.title}" via meeting_copilot and help me follow up on the action items.`);
+      $("mt-del").onclick = () => act(async () => { await json(`/api/meetings/${m.id}`, null, "DELETE"); openMtg = null; }, "Deleted.");
+      on("[data-mp]", (b) => { const [aid, to] = b.dataset.mp.split("|"); act(() => json(`/api/meetings/${m.id}/promote`, { action_id: aid, to }), `Sent to ${to}.`); });
+      on("[data-ms]", (b) => act(() => json(`/api/meetings/${m.id}/spark`, { spark_id: b.dataset.ms }), "Saved to Radar Sparks."));
+      return;
+    }
+
+    const recording = !!mediaRec && mediaRec.state === "recording";
+    main.innerHTML = `<div class="at-doc">
+      <h2 class="at-h">Meeting &amp; Voice-Memo Co-Pilot</h2>
+      <p class="hint">Record right here (Mac, Linux, Windows, or phone), upload an audio recording, or paste meeting notes. Alfred transcribes locally (English &amp; Persian) and extracts decisions, action items, and sparks.</p>
+      <div class="cr-acts" style="margin:12px 0">
+        <button class="btn ${recording ? "danger" : "amber"}" type="button" id="mt-rec-btn">${recording ? "■ Stop & transcribe meeting" : "● Record meeting / voice dump"}</button>
+      </div>
+      <form class="at-add" id="mt-audio-form"><input id="mt-afile" type="file" accept=".m4a,.mp3,.wav,.ogg,.webm,.flac,audio/*"><input id="mt-atitle" dir="auto" placeholder="Optional meeting title"><button class="btn" type="submit">Upload audio</button></form>
+      <details class="at-fix" style="margin-top:8px"><summary>Paste raw meeting notes or transcript</summary>
+        <form class="cr-form" id="mt-note-form"><input id="mt-ntitle" dir="auto" placeholder="Meeting title"><textarea id="mt-nbody" rows="4" dir="auto" placeholder="Paste transcript or rough notes…"></textarea><button class="btn amber" type="submit">Analyze notes</button></form>
+      </details>
+      <h3 style="margin-top:20px">Meetings (${items.length})</h3>
+      ${items.length ? items.map((x) => `<article class="at-found"><h3 dir="auto">${esc(x.title)}</h3>
+        <p class="hint">${esc(x.source)} · ${ago(x.at)} · ${x.decisions.length} decision${x.decisions.length === 1 ? "" : "s"} · ${x.actions.length} action${x.actions.length === 1 ? "" : "s"}${x.state === "analyzing" ? " · analyzing…" : ""}</p>
+        <div class="cr-acts"><button class="btn amber" type="button" data-open-mtg="${esc(x.id)}">Open notes</button><button class="btn" type="button" data-del-mtg="${esc(x.id)}">Delete</button></div></article>`).join("") : `<div class="at-empty"><p>No meetings yet. Hit Record or paste notes above.</p></div>`}
+    </div>`;
+
+    $("mt-rec-btn").onclick = async () => {
+      if (mediaRec && mediaRec.state === "recording") {
+        mediaRec.stop();
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) return toast("Microphone recording isn't supported in this browser.");
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recChunks = [];
+        mediaRec = new MediaRecorder(stream);
+        mediaRec.ondataavailable = (ev) => { if (ev.data.size) recChunks.push(ev.data); };
+        mediaRec.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(recChunks, { type: mediaRec.mimeType || "audio/webm" });
+          mediaRec = null;
+          await act(async () => {
+            const r = await api("/api/meetings/audio", {
+              method: "POST",
+              headers: { "Content-Type": blob.type || "audio/webm", "X-Lang": encodeURIComponent(lang()) },
+              body: await blob.arrayBuffer(),
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(j.detail || "Transcription failed.");
+            openMtg = j;
+          }, "Transcribed & analyzing…");
+        };
+        mediaRec.start();
+        draw();
+      } catch (e) {
+        toast("Couldn't start microphone: " + e.message);
+      }
+    };
+    $("mt-audio-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = $("mt-afile").files?.[0]; if (!f) return toast("Choose an audio file first.");
+      await act(async () => {
+        const r = await api("/api/meetings/audio", {
+          method: "POST",
+          headers: { "Content-Type": f.type || "application/octet-stream", "X-Title": encodeURIComponent($("mt-atitle").value.trim()), "X-Lang": encodeURIComponent(lang()) },
+          body: await f.arrayBuffer(),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.detail || "Upload failed.");
+        openMtg = j;
+      }, "Audio transcribed & analyzing…");
+    };
+    $("mt-note-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(async () => { openMtg = await json("/api/meetings/notes", { title: $("mt-ntitle").value, transcript: $("mt-nbody").value, lang: lang() }); }, "Analyzing meeting notes…");
+    };
+    on("[data-open-mtg]", (b) => act(async () => { openMtg = await json(`/api/meetings/${b.dataset.openMtg}`); }));
+    on("[data-del-mtg]", (b) => act(() => json(`/api/meetings/${b.dataset.delMtg}`, null, "DELETE"), "Deleted."));
+  }
+
+  // ---------------------------------------------------------------- Night Shift Queue, Morning Newspaper & One-Tap Modes
+  function nightshiftView() {
+    const data = ns || { settings: { enabled: true, start_hour: 1, end_hour: 6, morning_hour: 8, max_jobs_per_night: 5 }, running: false, queue: [], history: [], modes: [], active_mode: "", newspaper: {} };
+    const st = data.settings, np = data.newspaper || {};
+
+    const newsHtml = `
+      <p class="at-date">${esc(np.date || "")}</p>
+      ${np.top_pick ? `<article class="at-found"><h3>Suggested #1 Focus Today</h3><p dir="auto"><b>${esc(np.top_pick.title)}</b> — ${esc(np.top_pick.why || "")}</p><div class="cr-acts"><button class="btn amber" type="button" id="np-open-day">Plan in My day</button></div></article>` : ""}
+      ${(np.night_shift || []).length ? `<h3>Completed Overnight (${np.night_shift.length})</h3>${np.night_shift.map((j) => `<article class="at-found"><h3 dir="auto">${esc(j.title)}</h3><p class="hint">${esc(j.kind)} · ${esc(j.state)} · ${ago(j.finished)}</p>
+        ${j.result ? `<div class="msg-md at-md" dir="auto">${md(j.result.slice(0, 3000))}</div>` : `<p class="bd-err">${esc(j.error || "")}</p>`}
+        <div class="cr-acts"><button class="btn amber" type="button" data-ns-apply="${esc(j.title)}">Have Alfred apply / act on this</button></div></article>`).join("")}` : `<p class="hint">No overnight jobs completed in the last 36 hours. Queue one in the Night Shift tab!</p>`}
+      ${((np.git_reviews || []).length || (np.failing_ci || []).length || np.mail_unread) ? `<h3>Work Inbox Pulse</h3><p class="hint">${(np.git_reviews || []).length} PR review(s) · ${(np.failing_ci || []).length} failing CI · ${np.mail_unread || 0} unread email(s). <button class="link" type="button" id="np-open-wh">Open Work Inbox</button></p>` : ""}
+      ${(np.sparks || []).length ? `<h3>Fresh R&amp;D Sparks</h3><ul>${np.sparks.map((s) => `<li dir="auto"><b>${esc(s.title)}</b> <small>${esc(s.fit_why || "")}</small></li>`).join("")}</ul>` : ""}`;
+
+    const queueHtml = `
+      <form class="cr-form" id="ns-add-form">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="ns-kind">${[["draft", "Prepare plan / draft"], ["radar", "World R&D scan"], ["review", "Work Inbox triage"], ["recall", "Recall topic digest"], ["command", "Read-only shell check"]].map(([k, lbl]) => `<option value="${k}">${lbl}</option>`).join("")}</select>
+          <input id="ns-title" dir="auto" placeholder="Job title (e.g. Review auth architecture)" style="flex:1;min-width:200px" required>
+        </div>
+        <textarea id="ns-prompt" rows="2" dir="auto" placeholder="Details, focus topic, or read-only command…"></textarea>
+        <div class="cr-acts">
+          <button class="btn amber" type="submit">Add to tonight's queue</button>
+          <button class="btn" type="button" id="ns-run" ${data.running || !data.queue.length ? "disabled" : ""}>${data.running ? "Running…" : `Run queue now (${data.queue.length})`}</button>
+        </div>
+      </form>
+      <h3 style="margin-top:18px">Queued for Tonight (${data.queue.length})</h3>
+      ${data.queue.length ? data.queue.map((j) => `<article class="at-found"><h3 dir="auto">${esc(j.title)}</h3><p class="hint">${esc(j.kind)} · ${esc(j.state)}</p>${j.prompt ? `<p dir="auto">${esc(j.prompt)}</p>` : ""}<div class="cr-acts"><button class="btn" type="button" data-ns-del="${esc(j.id)}">Remove</button></div></article>`).join("") : `<p class="hint">Queue is empty.</p>`}
+      <details class="at-fix" style="margin-top:14px"><summary>Night Shift schedule</summary><form class="cr-form" id="ns-set-form">
+        <label class="vt-check"><input type="checkbox" id="ns-on" ${st.enabled ? "checked" : ""}><span>Run Night Shift queue automatically overnight</span></label>
+        <label>Night window start hour (0–23)<input id="ns-sh" type="number" min="0" max="23" value="${st.start_hour}"></label>
+        <label>Night window end hour (0–23)<input id="ns-eh" type="number" min="0" max="23" value="${st.end_hour}"></label>
+        <label>Morning Newspaper hour<input id="ns-mh" type="number" min="4" max="12" value="${st.morning_hour}"></label>
+        <button class="btn" type="submit">Save schedule</button>
+      </form></details>`;
+
+    const modesHtml = `
+      <p class="hint">One-tap presets adjust Focus/DND, desktop volume &amp; brightness, launch apps/URLs, and switch Alfred's workspace layout.</p>
+      ${(data.modes || []).map((m) => `<article class="at-found"><h3>${esc(m.icon || "◆")} ${esc(m.name)}${data.active_mode === m.id ? " <small>(active)</small>" : ""}</h3>
+        <p class="hint" dir="auto">${esc(m.description || "")}</p>
+        <p class="hint">${m.focus_min ? `Focus ${m.focus_min}m` : m.clear_focus ? "Clear DND" : ""}${m.volume != null ? ` · Vol ${m.volume}%` : ""}${m.brightness != null ? ` · Brightness ${m.brightness}%` : ""}${m.ui_mode ? ` · ${m.ui_mode}` : ""}${(m.apps || []).length ? ` · Apps: ${esc(m.apps.join(", "))}` : ""}</p>
+        <div class="cr-acts"><button class="btn amber" type="button" data-mode-go="${esc(m.id)}">Activate mode</button>${!m.builtin ? `<button class="btn" type="button" data-mode-del="${esc(m.id)}">Delete</button>` : ""}</div></article>`).join("")}
+      <details class="at-fix" style="margin-top:14px"><summary>Create custom workspace mode</summary><form class="cr-form" id="ns-mode-form">
+        <label>Name<input id="nm-name" dir="auto" placeholder="e.g. Video Edit" required></label>
+        <label>Description<input id="nm-desc" dir="auto" placeholder="Open CapCut &amp; mute notifications for 90 min"></label>
+        <label>Focus duration (minutes, 0 = none)<input id="nm-foc" type="number" min="0" max="240" value="60"></label>
+        <label>Apps to open (one per line)<textarea id="nm-apps" rows="2" dir="auto" placeholder="Figma\nGoogle Chrome"></textarea></label>
+        <label>URLs to open (one per line)<textarea id="nm-urls" rows="2" dir="ltr" placeholder="https://figma.com"></textarea></label>
+        <label>UI layout<select id="nm-ui"><option value="canvas">Spatial Canvas</option><option value="focus">Focus Chat</option><option value="">Leave unchanged</option></select></label>
+        <button class="btn amber" type="submit">Save mode</button>
+      </form></details>`;
+
+    main.innerHTML = `<div class="at-doc">
+      <h2 class="at-h">Night Shift, Morning Newspaper &amp; Modes</h2>
+      <nav class="bd-tabs at-tabs" style="margin:10px 0 16px">
+        <button type="button" data-nst="newspaper" aria-pressed="${nsTab === "newspaper"}">Morning Newspaper</button>
+        <button type="button" data-nst="queue" aria-pressed="${nsTab === "queue"}">Night Shift Queue (${data.queue.length})</button>
+        <button type="button" data-nst="modes" aria-pressed="${nsTab === "modes"}">Workspace Modes</button>
+      </nav>
+      ${nsTab === "newspaper" ? newsHtml : nsTab === "queue" ? queueHtml : modesHtml}
+    </div>`;
+
+    on("[data-nst]", (b) => { nsTab = b.dataset.nst; draw(); });
+    if ($("np-open-day")) $("np-open-day").onclick = () => go("day");
+    if ($("np-open-wh")) $("np-open-wh").onclick = () => go("workhub");
+    on("[data-ns-apply]", (b) => ask(`Review the Night Shift result for "${b.dataset.nsApply}" via night_shift(do="newspaper") and help me apply it.`));
+    if ($("ns-add-form")) $("ns-add-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/nightshift/enqueue", { kind: $("ns-kind").value, title: $("ns-title").value, prompt: $("ns-prompt").value, lang: lang() }), "Added to tonight's queue.");
+    };
+    if ($("ns-run")) $("ns-run").onclick = () => act(() => json("/api/nightshift/run", {}), "Night Shift started.");
+    on("[data-ns-del]", (b) => act(() => json(`/api/nightshift/job/${b.dataset.nsDel}`, null, "DELETE"), "Removed."));
+    if ($("ns-set-form")) $("ns-set-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/nightshift/settings", { enabled: $("ns-on").checked, start_hour: +$("ns-sh").value, end_hour: +$("ns-eh").value, morning_hour: +$("ns-mh").value }, "PUT"), "Schedule saved.");
+    };
+    on("[data-mode-go]", (b) => act(() => json(`/api/modes/${encodeURIComponent(b.dataset.modeGo)}/activate`, {}), "Mode activated."));
+    on("[data-mode-del]", (b) => act(() => json(`/api/modes/${encodeURIComponent(b.dataset.modeDel)}`, null, "DELETE"), "Mode deleted."));
+    if ($("ns-mode-form")) $("ns-mode-form").onsubmit = (e) => {
+      e.preventDefault();
+      act(() => json("/api/modes", { name: $("nm-name").value, description: $("nm-desc").value, focus_min: +$("nm-foc").value, apps: $("nm-apps").value, urls: $("nm-urls").value, ui_mode: $("nm-ui").value }), "Mode saved.");
+    };
+  }
   function review(open) {
     const say = Object.fromEntries(open.map((i) => [i.id, "tomorrow"]));
     const show = () => { $("at-review").innerHTML = `<section class="at-off"><h3>What happens with the rest?</h3><ul class="at-rev">${open.map((i) => `<li><b dir="auto">${esc(i.title)}</b><span class="bd-tabs">${[["done", "Done"], ["tomorrow", "Tomorrow"], ["drop", "Let it go"]].map(([k, x]) => `<button type="button" data-rev="${k}" data-id="${esc(i.id)}" aria-pressed="${say[i.id] === k}">${x}</button>`).join("")}</span></li>`).join("")}</ul><button class="btn amber" type="button" id="at-fin">Good night</button></section>`;

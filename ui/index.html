@@ -162,6 +162,11 @@
       <section class="menu-group">
         <h3 data-i18n="Alfred">Alfred</h3>
         <button type="button" data-act="day" data-i18n="My day">My day</button>
+        <button type="button" data-act="radar" data-i18n="Profile &amp; R&amp;D">Profile &amp; R&amp;D</button>
+        <button type="button" data-act="recall" data-i18n="Recall &amp; Library">Recall &amp; Library</button>
+        <button type="button" data-act="workhub" data-i18n="Work Inbox">Work Inbox</button>
+        <button type="button" data-act="meetings" data-i18n="Meetings">Meetings</button>
+        <button type="button" data-act="nightshift" data-i18n="Night Shift &amp; Modes">Night Shift &amp; Modes</button>
         <button type="button" data-act="atlas"><span data-i18n="Project maps">Project maps</span><b class="menu-count" id="atlas-count" hidden></b></button>
         <button type="button" data-act="reminders" data-i18n="Reminders">Reminders</button>
         <button type="button" data-act="calendar" data-i18n="Calendar & Focus">Calendar & Focus</button>
@@ -201,6 +206,10 @@
         <button type="button" data-act="computers" class="native-only" data-i18n="Computers">Computers</button>
         <button type="button" data-act="desk" class="desktop-only" data-i18n="Desk mode">Desk mode</button>
         <button type="button" data-act="saver" id="saver-item" hidden data-i18n="Screensaver and lock screen">Screensaver and lock screen</button>
+        <button type="button" data-act="remotelock" data-i18n="Remote unlock">Remote unlock</button>
+        <button type="button" data-act="continuity" data-i18n="AirDrop &amp; Clipboard">AirDrop &amp; Clipboard</button>
+        <button type="button" data-act="autopilot" data-i18n="Model Autopilot &amp; Offline LLM">Model Autopilot &amp; Offline LLM</button>
+        <button type="button" data-act="gate" data-i18n="Network &amp; Startup Guard">Network &amp; Startup Guard</button>
         <button type="button" data-act="welcome" class="desktop-only" data-i18n="Setup guide">Setup guide</button>
         <button type="button" data-act="checkupdate" class="native-only" id="checkupdate-item"><span data-i18n="Check for updates">Check for updates</span><kbd id="app-version" dir="ltr"></kbd></button>
       </section>
@@ -245,6 +254,17 @@
         <div class="cv-body" id="cv-vitals-body"><p class="cv-empty">Loading live vitals…</p></div>
       </article>
 
+      <article class="cv-card cv-day" data-card="day">
+        <header class="cv-head">
+          <span class="cv-head-l"><i class="cv-status-dot ok" id="cv-day-dot" aria-hidden="true"></i><b>My day &amp; R&amp;D</b></span>
+          <span class="cv-head-r">
+            <button type="button" class="cv-act-btn" id="cv-open-radar" title="Open Profile &amp; R&amp;D">R&amp;D</button>
+            <button type="button" class="cv-act-btn" id="cv-open-day" title="Open My day">Open ↗</button>
+          </span>
+        </header>
+        <div class="cv-body" id="cv-day-body"><p class="cv-empty">Loading today's focus…</p></div>
+      </article>
+
       <article class="cv-card cv-thread" data-card="thread">
         <header class="cv-head">
           <span class="cv-head-l"><b>Active Thread</b></span>
@@ -280,7 +300,17 @@
   <div class="rituals" id="rituals" role="toolbar" aria-label="Quick requests"></div>
   <form class="composer" id="composer" autocomplete="off">
     <div class="slash" id="slash" role="listbox" aria-label="Skills" hidden></div>
-    <div class="hands-bar" id="hands-bar" hidden role="status"><i aria-hidden="true"></i><span><b id="hands-what"></b><em id="hands-goal" dir="auto"></em></span><button type="button" id="hands-stop">Stop</button></div>
+    <div class="hands-bar" id="hands-bar" hidden role="status"><i aria-hidden="true"></i><span><b id="hands-what"></b><em id="hands-goal" dir="auto"></em></span><button type="button" class="hands-sec" id="hands-watch">Watch</button><button type="button" class="hands-sec" id="hands-lock" title="Lock computer now">Lock</button><button type="button" id="hands-stop">Stop</button></div>
+    <div class="hands-live" id="hands-live" hidden>
+      <div class="hands-live-bar">
+        <span id="hands-live-hint">Tap anywhere on the screen to point Alfred there</span>
+        <span class="hands-live-acts" id="hands-live-screens"></span>
+      </div>
+      <div class="hands-live-stage" id="hands-live-stage">
+        <img id="hands-live-img" alt="Live screen preview" draggable="false">
+        <span class="hands-live-dot" id="hands-live-dot" hidden></span>
+      </div>
+    </div>
     <div class="attach-tray" id="attach-tray" hidden aria-label="Attachments"></div>
     <button class="attach" id="attach" type="button" aria-label="Attach images or files" title="Attach images or files">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20.5 11.5l-8.1 8.1a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
