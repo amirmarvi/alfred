@@ -196,6 +196,23 @@ let follow = true, lastTop = 0, handAt = -1e9;
 const gap = () => log.scrollHeight - log.scrollTop - log.clientHeight;
 function pin() { log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; $("jump").hidden = true; }
 function followAgain() { follow = true; pin(); }
+// Phone keyboard: the app window shrinks to make room for it. Mark it on the body so the start screen folds the drop
+// away and the message box stays above the keyboard (CSS: body.kb-open).
+(() => {
+  let tall = 0;
+  const check = () => {
+    const h = window.visualViewport ? visualViewport.height : innerHeight;
+    if (h > tall) tall = h;
+    const typing = /^(TEXTAREA|INPUT)$/.test((document.activeElement || {}).tagName || "");
+    document.body.classList.toggle("kb-open", typing && h < tall * 0.8);
+  };
+  addEventListener("resize", check);
+  if (window.visualViewport) visualViewport.addEventListener("resize", check);
+  addEventListener("focusin", () => setTimeout(check, 250));
+  addEventListener("focusout", () => setTimeout(check, 120));
+  addEventListener("orientationchange", () => { tall = 0; setTimeout(check, 400); });
+  check();
+})();
 const grown = new ResizeObserver(() => {
   if (!log.clientHeight) return;                                             // the chat isn't on screen (desk mode)
   if (performance.now() - handAt < 500) { follow = gap() < 24; return; }     // they opened a step: leave it under the pointer

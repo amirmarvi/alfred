@@ -2126,3 +2126,46 @@ body:not([data-state="listening"]) .mic-btn { color: var(--lens); border-color: 
   .at-focus { flex-direction: column; align-items: flex-start; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- phone polish: one height for the top bar's pills, one size for the composer's buttons,
+   and room for the keyboard (app.js sets body.kb-open while the on-screen keyboard is up) ---- */
+@media (max-width: 899px) {
+  .bar { padding: 10px 12px 6px; min-height: 0; align-items: center; }
+  .hud-pill { height: 44px; padding: 0 6px; gap: 2px; border-radius: 14px; }
+  .hud-left { padding: 0 14px 0 12px; }
+  .wordmark { gap: 8px; padding: 0; font-size: 15px; }
+  .wm-mark { width: 18px; height: 18px; }
+  #cmdk-btn { display: none; }  /* no keyboard shortcut on a phone; the "More" tab opens the palette */
+  .hud-right .pc-chip, body.is-native .hud-right .pc-chip { height: 32px; padding: 0 10px 0 10px; gap: 7px; font-size: 14px; border-radius: 10px; }
+  .hud-right #lang { height: 32px; min-width: 38px; padding: 0 8px; font: 600 13px/32px var(--body); text-align: center; border-radius: 10px; }
+  .hud-right #menu-btn { width: 36px; height: 32px; padding: 0; display: grid; place-items: center; }
+
+  .composer { align-items: center; gap: 4px; padding: 5px 6px; border-radius: 18px; }
+  .composer .attach, .composer .mic-btn, .composer .send {
+    width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0; flex: none;
+    border-radius: 12px; display: grid; place-items: center;
+  }
+  .composer .stop { height: 40px; }
+  .composer textarea { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 10px 6px !important; font-size: 15px; }
+  .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .rituals { align-items: center; }
+  .rituals .chip { height: 38px; padding: 0 16px; display: inline-flex; align-items: center; gap: 8px; border-radius: 12px; }
+
+  /* keyboard up: the window shrinks, so the start screen folds the drop small and drops the extras */
+  body.is-empty .stage { min-height: 0; }
+  body.kb-open .mob-nav { display: none !important; }
+  body.kb-open.is-empty { --drop: 84px; }
+  body.kb-open.is-empty .stage { overflow: hidden; padding-top: 4px; padding-bottom: 4px; }
+  body.kb-open.is-empty .drop-wrap::after, body.kb-open.is-empty .hud, body.kb-open.is-empty #greeting { display: none; }
+  body.kb-open.is-empty .hello { margin-top: 8px; }
+  body.kb-open .composer { margin-bottom: 6px; }
+}
+@media (max-width: 899px) { .composer .attach { background: rgba(255, 255, 255, .04); color: var(--mute); } }
+/* the same fold for any short phone window, in case the keyboard isn't detected */
+@media (max-width: 899px) and (max-height: 640px) {
+  body.is-empty { --drop: 84px; }
+  body.is-empty .stage { overflow: hidden; padding-top: 4px; padding-bottom: 4px; }
+  body.is-empty .drop-wrap::after, body.is-empty .hud, body.is-empty #greeting { display: none; }
+  body.is-empty .hello { margin-top: 8px; }
+}
