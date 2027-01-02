@@ -375,3 +375,19 @@ def test_native_macos_helper_end_to_end(tmp_path, monkeypatch):
 
     asyncio.run(go())
     assert "paused" in [e.get("state") for e in seen] and seen[-1]["state"] == "off"
+
+
+def test_the_helper_carries_alfreds_app_id_so_allow_is_remembered(tmp_path, monkeypatch):
+    """Portals before 1.19 know the app only from the systemd unit; xdg-desktop-portal's own pattern must read "alfredo"."""
+    import re
+    (tmp_path / "systemd").mkdir()
+    (tmp_path / "systemd" / "private").touch()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(H.shutil, "which", lambda name: "/usr/bin/systemd-run")
+    cmd = H.as_app(["/usr/bin/python3", "alfred-hands"])
+    assert cmd[:3] == ["/usr/bin/systemd-run", "--user", "--scope"] and cmd[-2:] == ["/usr/bin/python3", "alfred-hands"]
+    unit = next(a for a in cmd if a.startswith("--unit=")).split("=", 1)[1]
+    portal = r"^app-(?:[A-Za-z0-9]+\-)?(.+?)(?:\-[A-Za-z0-9]*)(?:\.scope|\.slice)$"  # xdp-utils.c, 1.18
+    assert re.match(portal, unit).group(1) == H.APP_ID == "alfredo"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "none"))
+    assert H.as_app(["x"]) == ["x"]  # no user systemd: as before

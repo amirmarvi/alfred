@@ -220,6 +220,8 @@ class Relay:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001  the app failed: the phone gets a 500, not a hang
+            import traceback
+            print(f"relay: {m.get('m', 'GET')} {m.get('p')} failed:\n{traceback.format_exc()}", flush=True)
             if not started:
                 await self._send({"t": "res", "id": i, "s": 500, "h": [["content-type", "text/plain"]]})
         if not finished:

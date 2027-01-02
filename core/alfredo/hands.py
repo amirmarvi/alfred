@@ -53,6 +53,24 @@ class HandsError(Exception):
     pass
 
 
+APP_ID = "alfredo"  # alfredo.desktop; the portal remembers "allow" per app ID (and Registry.Register says the same)
+
+
+def as_app(cmd: list[str]) -> list[str]:
+    """The Linux helper, run in a systemd scope named like the one GNOME makes for alfredo.desktop.
+
+    Portals older than 1.19 (Ubuntu 24.04 has 1.18) have no Registry.Register: they know a program's app ID only
+    from its systemd unit, app[-<launcher>]-<ID>-<random>.scope. The helper is a child of alfredo.service, which
+    doesn't fit, so its ID was "" and a remembered "allow" never matched: the person was asked every time.
+    Without a user systemd it runs as before."""
+    run = shutil.which("systemd-run")
+    bus = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "systemd" / "private"
+    if not run or not bus.exists():
+        return cmd
+    unit = f"app-alfred-{APP_ID}-{os.urandom(6).hex()}.scope"
+    return [run, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--", *cmd]
+
+
 TOOLS = "/opt/alfred/libexec/alfred-tools" if str(HELPER).startswith("/opt/alfred") else str(HELPER.with_name("tools.sh"))
 MISSING = "A part for seeing the screen isn't on this computer yet ({what}). Alfred fetches these himself after installing; to do it now, run: sudo " + TOOLS
 
@@ -429,6 +447,8 @@ class Hands:
             self.need = ""
             env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
             cmd = [self.python, str(self.helper)] if self.python else [str(self.helper)]
+            if sys.platform.startswith("linux") and not self._custom_helper and env.get("ALFREDO_HANDS_BACKEND") != "mutter":
+                cmd = as_app(cmd)
             self.proc = await asyncio.create_subprocess_exec(
                 *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, env=env, limit=32 * 1024 * 1024)

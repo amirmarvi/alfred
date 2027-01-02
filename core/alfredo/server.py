@@ -402,7 +402,7 @@ async def _gate_loop() -> None:
         await asyncio.sleep(3)
 
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type", "X-Filename"])
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"], allow_headers=["Authorization", "Content-Type", "X-Filename", "X-Vault"])  # X-Vault: the phone's vault session, else its browser blocks every request after unlock
 
 
 def _device(request: Request, desktop: bool = False, peer: bool = False) -> dict:
