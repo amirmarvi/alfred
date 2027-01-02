@@ -279,7 +279,7 @@ const SLIDES = [
   { id: "a-today", ch: "Alfred", title: "Today", when: () => true,
     make: (d, T) => {
       const a = d.alfred, t = a.today || {}, cap = t.cap_usd > 0 ? Math.min(1, t.cost_usd / t.cap_usd) : null;
-      return `${head(0, esc(T("Today")), `${esc(a.engine === "codex" ? "Codex" : "Claude")}, ${esc(a.account)}`)}
+      return `${head(0, esc(T("Today")), `${esc(a.account === "gapcode" ? "GapCode" : a.engine === "codex" ? "Codex" : "Claude")}, ${esc(a.account)}`)}
         <div class="dk-trio">
           <div style="--i:1"><b data-k="turns">0</b><span>${esc(T("requests"))}</span></div>
           <div style="--i:2"><b data-k="tin">0</b><span>${esc(T("tokens read"))}</span></div>

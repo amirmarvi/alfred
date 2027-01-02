@@ -1132,6 +1132,30 @@ async def brain_set(body: dict, request: Request):
     return {"name": name, **got}
 
 
+# Open in GapCode: the person's own GapCode session in a terminal window on this computer (gapopen.py).
+@app.get("/api/gapcode")
+async def gapcode_choices(request: Request):
+    _device(request)
+    from . import gapopen
+    return {"projects": _project_names(), "models": gapopen.models()}
+
+
+@app.post("/api/gapcode/open")
+async def gapcode_open(body: dict, request: Request):
+    _device(request)
+    from . import gapopen
+    project, model = str(body.get("project") or ""), str(body.get("model") or "")
+    if project and project not in _project_names():
+        raise HTTPException(404, "No such project")
+    try:
+        await gapopen.open_window(WORKDIR / project, model)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
 # Adding an account from the app: Alfred runs `claude setup-token`, the screen gets only the link,
 # the person pastes back the code from the sign-in page, the token goes straight to accounts.json.
 @app.get("/api/usage")

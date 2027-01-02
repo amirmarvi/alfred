@@ -12,6 +12,10 @@ Accounts (accounts.py): "codex" is this computer's own Codex login (~/.codex); A
 the screen shows a link and a one-time code, nothing is pasted back.
 
 Codex is found at ALFREDO_CODEX, on PATH, in the VS Code / Cursor extension, or in the Codex app.
+
+GapCode (GapGPT's build of Codex, `gapcode`) speaks the same protocol, so the same engine runs it: GapServer. Its account is
+"gapcode", this computer's own sign-in (~/.gapcode). GapGPT serves GPT and Claude models on a GapCode key only to the coding
+tools it names, and answers 403 to others. Alfred says who he is and keeps to the models it does serve him (gap_serves).
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -101,6 +106,22 @@ def _versions(paths: list[str]) -> dict[str, tuple]:
     return out
 
 
+def find_gapcode() -> str | None:
+    """GapCode on this computer, or None."""
+    if "ALFREDO_GAPCODE" in os.environ:  # set (even empty, as the tests do): that one only
+        return os.environ["ALFREDO_GAPCODE"] or None
+    return shutil.which("gapcode") or shutil.which(str(gapcode_home() / "bin" / "gapcode"))
+
+
+def gapcode_home() -> Path:
+    return Path(os.environ.get("GAPCODE_HOME") or Path.home() / ".gapcode")
+
+
+def gap_serves(model: str) -> bool:
+    """Whether a GapCode key gives this model to Alfred (GPT and Claude are kept for GapGPT's list of coding tools)."""
+    return not model.lower().startswith(("gpt-", "claude-"))
+
+
 def default_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
@@ -154,6 +175,12 @@ class AppServer:
     """One `codex app-server` process and its JSON-RPC line protocol."""
 
     NAME = "Codex"  # who's talking, in error messages (antigravity.AcpServer reuses this class)
+    MISSING = "Codex isn't installed on this computer. Install it (npm i -g @openai/codex), then try again."
+    MODEL = ""      # the model when none is chosen ("" = the program's own)
+
+    @staticmethod
+    def find() -> str | None:
+        return find_codex()
 
     def __init__(self, env: dict[str, str] | None = None,
                  on_notify: Callable[[str, dict], Awaitable[None]] | None = None,
@@ -174,9 +201,9 @@ class AppServer:
         return self.proc is not None and self.proc.returncode is None and not self.closed.is_set()
 
     async def start(self) -> dict:
-        exe = find_codex()
+        exe = self.find()
         if not exe:
-            raise AppServerError("Codex isn't installed on this computer. Install it (npm i -g @openai/codex), then try again.")
+            raise AppServerError(self.MISSING)
         env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "OPENAI_API_KEY")}
         env.update(self.env)
         cmd = [exe, "app-server"] if not exe.endswith(".py") else [sys.executable, exe, "app-server"]
@@ -277,9 +304,26 @@ class AppServer:
         self.closed.set()
 
 
-async def probe(env: dict[str, str]) -> dict:
+class GapServer(AppServer):
+    """`gapcode app-server`: the same protocol, GapGPT's models."""
+
+    NAME = "GapCode"
+    MISSING = "GapCode isn't installed on this computer any more."
+    MODEL = "deepseek-v4.1-flash"  # GapCode's own default is a GPT model, which its key doesn't give Alfred
+
+    @staticmethod
+    def find() -> str | None:
+        return find_gapcode()
+
+
+def server_of(kind: str) -> type[AppServer]:
+    """The program that runs an account of this kind."""
+    return GapServer if kind == "gapcode-default" else AppServer
+
+
+async def probe(env: dict[str, str], server: type[AppServer] = AppServer) -> dict:
     """Who a Codex sign-in is and how much of its limits is used: {"email", "plan", "meters", "signed_in"}."""
-    srv = AppServer(env)
+    srv = server(env)
     try:
         await srv.start()
         acc = await srv.request("account/read", {"refreshToken": False}, timeout=30) or {}
@@ -297,8 +341,9 @@ class CodexEngine:
     """Alfred's conversation on Codex. Butler calls connect, turn, interrupt, compact and close."""
 
     def __init__(self, butler, env: dict[str, str], thread_id: str | None, instructions: str,
-                 model: str = "", effort: str = ""):
+                 model: str = "", effort: str = "", server: type[AppServer] = AppServer):
         self.butler = butler
+        self.server = server
         self.env = env
         self.model, self.effort = model, effort  # Model and effort for this account ("" = Codex's own)
         self.thread_id = thread_id
@@ -318,7 +363,7 @@ class CodexEngine:
                 **({"model": self.model} if self.model else {})}
 
     async def connect(self) -> None:
-        self.srv = AppServer(self.env, self._notify, self._request)
+        self.srv = self.server(self.env, self._notify, self._request)
         await self.srv.start()
         tools = [{"type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema}
                  for t in self.tools.values()]
@@ -365,7 +410,7 @@ class CodexEngine:
             self.turn_id = None
         self.butler.records.add_usage(0.0, self._usage)
         if not self._done.done():
-            raise AppServerError("Codex stopped in the middle of the answer. " + self.srv.why())
+            raise AppServerError(f"{self.server.NAME} stopped in the middle of the answer. " + self.srv.why())
         if self._error:
             await self.butler._emit({"type": "error", "message": self._error})
         return self._final
@@ -405,9 +450,9 @@ class CodexEngine:
             await b._on_codex_limit(p.get("rateLimits") or {})
         elif method == "error":
             err = p.get("error") or {}
-            msg = err.get("message") or "Codex had a problem"
+            msg = err.get("message") or f"{self.server.NAME} had a problem"
             if p.get("willRetry"):
-                await b._progress("retrying", f"Codex had a problem ({msg[:80]}). Trying again")
+                await b._progress("retrying", f"{self.server.NAME} had a problem ({msg[:80]}). Trying again")
             else:
                 self._error = msg
         elif method == "thread/compacted":
@@ -415,7 +460,7 @@ class CodexEngine:
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             if turn.get("status") == "failed" and not self._error:
-                self._error = ((turn.get("error") or {}).get("message")) or "Codex couldn't finish that."
+                self._error = ((turn.get("error") or {}).get("message")) or f"{self.server.NAME} couldn't finish that."
             if self._done and not self._done.done():
                 self._done.set_result(turn.get("status"))
 

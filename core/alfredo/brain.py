@@ -45,7 +45,7 @@ from .accounts import Accounts, describe_limit, label
 from .antigravity import AntigravityEngine
 from .api_engine import ApiEngine, ApiError
 from . import attach, brains, desktop, devops, documents, skills
-from .codex import CodexEngine, limit_info
+from .codex import CodexEngine, limit_info, server_of
 from .conversations import Conversations
 from .guard import assess
 from .records import Records
@@ -875,7 +875,9 @@ class Butler:
     def engine_label(self) -> str:
         if self.engine == "api":
             return self.accounts.api_conf()["label"]
-        return {"codex": "Codex", "antigravity": "Antigravity"}.get(self.engine, "Claude")
+        if self.engine == "codex":
+            return server_of(self.accounts.get(self.accounts.active())["kind"]).NAME
+        return {"antigravity": "Antigravity"}.get(self.engine, "Claude")
 
     def _thread_key(self, name: str | None = None) -> str:
         """Which conversation an account continues: every Claude account shares one session (same
@@ -913,15 +915,17 @@ class Butler:
         if self.engine == "codex":
             self.client = None
             name, pick = self.accounts.active(), self.accounts.brain()
-            engine = CodexEngine(self, self.accounts.env(), self.codex_threads.get(name), self._persona() + CODEX_NOTE,
-                                 pick["model"] or brains.env_default("codex"), pick["effort"])
+            server = server_of(self.accounts.get(name)["kind"])
+            engine = CodexEngine(self, self.accounts.env(), self.codex_threads.get(name),
+                                 self._persona() + CODEX_NOTE.replace("Codex", server.NAME),
+                                 pick["model"] or server.MODEL or brains.env_default("codex"), pick["effort"], server)
             try:
                 await engine.connect()
             except Exception as exc:  # keep serving: the next turn tries again and says what's wrong
                 await engine.close()
                 if not quiet:
                     raise
-                print(f"[alfred] Codex didn't start: {exc}", file=sys.stderr, flush=True)
+                print(f"[alfred] {server.NAME} didn't start: {exc}", file=sys.stderr, flush=True)
                 return
             self.codex = engine
             self.codex_threads[name] = engine.thread_id

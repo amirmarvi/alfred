@@ -17,6 +17,8 @@ Your own API keys (pay as you go, billed by the provider; the official way to us
 Codex kinds (codex.py runs them):
   codex-default  "codex": this computer's own Codex login (~/.codex), listed once Codex is signed in here
   codex    a ChatGPT sign-in Alfred made into its own folder ~/.config/alfredo/accounts/<id>/ (CODEX_HOME)
+GapCode (GapGPT's build of Codex; codex.py runs it too, engine "codex"):
+  gapcode-default  "gapcode": this computer's own GapCode login (~/.gapcode), listed once it's signed in here
 Antigravity (antigravity.py runs it):
   agy-default  "antigravity": this computer's own `agy` sign-in (Google), listed once agy is installed here
 
@@ -48,9 +50,10 @@ from pathlib import Path
 
 DEFAULT = "default"
 CODEX_DEFAULT = "codex"  # this computer's own Codex login
+GAPCODE_DEFAULT = "gapcode"  # this computer's own GapCode login
 AGY_DEFAULT = "antigravity"  # this computer's own Antigravity (agy) login
 FREE = "free"            # Alfred's free brain on the hub
-RESERVED = {DEFAULT, CODEX_DEFAULT, AGY_DEFAULT, FREE}
+RESERVED = {DEFAULT, CODEX_DEFAULT, GAPCODE_DEFAULT, AGY_DEFAULT, FREE}
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent", "minimal", "none")
 FREE_CONTEXT = 16384     # the cluster model's window (vLLM --max-model-len)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,39}$")
@@ -105,6 +108,7 @@ class Accounts:
     # ---- reading ----
     def names(self) -> list[str]:
         own = [CODEX_DEFAULT] if codex_here() else []
+        own += [GAPCODE_DEFAULT] if gapcode_here() else []
         own += [AGY_DEFAULT] if agy_here() else []
         return [FREE, DEFAULT, *own, *sorted(self._load()["accounts"])]
 
@@ -117,6 +121,8 @@ class Accounts:
             return {"kind": "default"}
         if name == CODEX_DEFAULT:
             return {"kind": "codex-default"}
+        if name == GAPCODE_DEFAULT:
+            return {"kind": "gapcode-default"}
         if name == AGY_DEFAULT:
             return {"kind": "agy-default"}
         if name == FREE:
@@ -414,7 +420,7 @@ def engine_of(kind: str) -> str:
         return "api"
     if kind == "agy-default":
         return "antigravity"
-    return "codex" if kind in ("codex", "codex-default") else "claude"
+    return "codex" if kind in ("codex", "codex-default", "gapcode-default") else "claude"
 
 
 def codex_here() -> bool:
@@ -422,6 +428,12 @@ def codex_here() -> bool:
     from .codex import default_home, find_codex
     home = default_home()
     return (home / "auth.json").is_file() and find_codex() is not None
+
+
+def gapcode_here() -> bool:
+    """This computer has GapCode, signed in on its own (~/.gapcode)."""
+    from .codex import find_gapcode, gapcode_home
+    return (gapcode_home() / "auth.json").is_file() and find_gapcode() is not None
 
 
 def agy_here() -> bool:
@@ -432,7 +444,7 @@ def agy_here() -> bool:
 
 def label(name: str) -> str:
     return {DEFAULT: "This computer's Claude login", CODEX_DEFAULT: "This computer's Codex login",
-            AGY_DEFAULT: "This computer's Antigravity login", FREE: "Alfred's free brain"}.get(name, name)
+            GAPCODE_DEFAULT: "This computer's GapCode login", AGY_DEFAULT: "This computer's Antigravity login", FREE: "Alfred's free brain"}.get(name, name)
 
 
 def describe_limit(name: str, lim: dict) -> str:

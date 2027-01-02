@@ -3,6 +3,7 @@
 Every brain is asked itself, so no model name here goes stale:
   Claude       Claude Code's own list (the `models` of its server info), with each model's effort levels
   Codex        `model/list` of codex app-server, with each model's reasoning efforts
+  GapCode      the same, without the GPT and Claude models its key keeps from Alfred (codex.gap_serves)
   Antigravity  `agy models` (antigravity.models), grouped into models with thinking levels
   API          the service's /models (accounts.check_key); effort is sent as reasoning_effort, and dropped
                again by api_engine if the service refuses it
@@ -58,16 +59,18 @@ async def _claude(butler, name: str) -> list[dict]:
 
 
 async def _codex(butler, name: str) -> list[dict]:
-    from .codex import AppServer
-    srv = AppServer(butler.accounts.env(name))
+    from .codex import GapServer, gap_serves, server_of
+    server = server_of(butler.accounts.get(name)["kind"])
+    gap = server is GapServer
+    srv = server(butler.accounts.env(name))
     try:
         await srv.start()
         res = await srv.request("model/list", {}, timeout=60) or {}
     finally:
         await srv.close()
-    out = [{"id": "", "label": "Default", "note": "Codex's own choice", "efforts": [], "default_effort": ""}]
+    out = [{"id": "", "label": "Default", "note": server.MODEL or "Codex's own choice", "efforts": [], "default_effort": ""}]
     for m in res.get("data") or []:
-        if m.get("hidden"):
+        if m.get("hidden") or (gap and not gap_serves(str(m.get("model") or m.get("id")))):
             continue
         efforts = [str(e.get("reasoningEffort")) for e in m.get("supportedReasoningEfforts") or [] if e.get("reasoningEffort")]
         out.append({"id": m.get("model") or m.get("id"), "label": m.get("displayName") or m.get("id"),

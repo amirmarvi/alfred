@@ -409,6 +409,8 @@ body.is-empty .rituals::before { display: none; }
 .acct-head .how { font-size: 13px; color: var(--mute); margin-top: 2px; }
 .acct-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: flex-end; }
 .acct-brain { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; margin: -2px 0 10px; font-size: 13px; color: var(--mute); }
+.acct-brain[hidden] { display: none; }
+.acct-gap .acct-brain-controls, .acct-gap small { flex: 1 0 100%; }
 .acct-brain-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .acct-brain-controls select { min-height: 32px; padding: 4px 8px; font-size: 12.5px; color: var(--ink); background: var(--bg); border: 1px solid var(--hair); border-radius: 8px; max-width: 100%; }
 .acct-brain-controls .acct-model-sel { flex: 1 1 150px; min-width: 120px; }

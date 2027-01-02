@@ -181,17 +181,19 @@ def fetch(name: str, entry: dict, may_renew: bool) -> dict:
     return out
 
 
-async def codex_report(name: str, env: dict) -> dict:
+async def codex_report(name: str, env: dict, kind: str = "codex") -> dict:
     """A Codex account's 5-hour and weekly limits, asked of Codex itself (it renews its own sign-in)."""
-    from .codex import probe
+    from .codex import probe, server_of
+    server = server_of(kind)
     out = {"name": name, "ok": False, "why": "", "meters": [], "extra": None, "at": int(time.time())}
     try:
-        got = await asyncio.wait_for(probe(env), 60)
+        got = await asyncio.wait_for(probe(env, server), 60)
     except Exception as e:
-        out["why"] = f"Codex didn't share the usage ({str(e)[:120] or 'no answer'})."
+        out["why"] = f"{server.NAME} didn't share the usage ({str(e)[:120] or 'no answer'})."
         return out
     if not got["signed_in"]:
-        out["why"] = "This Codex account isn't signed in any more. Remove it and add it again."
+        out["why"] = ("GapCode isn't signed in on this computer any more. Sign in with `gapcode login`." if kind == "gapcode-default"
+                      else "This Codex account isn't signed in any more. Remove it and add it again.")
         return out
     out.update(ok=True, meters=got["meters"], email=got["email"], plan=got["plan"])
     return out
@@ -241,8 +243,8 @@ class Usage:
                 who = PROVIDERS.get(entry.get("provider", ""), {}).get("label", "the service")
                 r = {"ok": False, "at": time.time(), "why": f"Pay as you go with your own key: {who} bills you directly. "
                      "Alfred's own costs are under Activity and cost."}
-            elif entry["kind"] in ("codex", "codex-default"):
-                r = await codex_report(name, self.accounts.env(name))
+            elif entry["kind"] in ("codex", "codex-default", "gapcode-default"):
+                r = await codex_report(name, self.accounts.env(name), entry["kind"])
             elif entry["kind"] == "agy-default":
                 from .antigravity import usage_report
                 r = await usage_report(name)

@@ -749,17 +749,51 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
         </div>`;
     return `<li class="acct ${a.active ? "in-use" : ""}">
         <div class="acct-head">
-          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" || a.engine === "antigravity" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : ENGINE[a.engine] || (a.kind === "apikey" ? "Claude API" : "Claude")}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
+          <div><span class="what">${esc(a.label)}</span> <small class="pill engine ${a.engine === "codex" || a.engine === "antigravity" ? "codex" : a.engine === "api" ? "free" : ""}">${a.kind === "hub" ? "Free" : a.kind === "gapcode-default" ? "GapCode" : ENGINE[a.engine] || (a.kind === "apikey" ? "Claude API" : "Claude")}</small>${a.active ? ` <small class="pill">in use</small>` : ""}
             ${who ? `<div class="how" dir="ltr">${esc(who)}</div>` : ""}</div>
           <div class="acct-actions">
             ${a.active ? "" : `<button class="link" data-use="${esc(a.name)}" type="button">Use this</button>`}
             ${reSign}
-            ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" && a.kind !== "hub" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
+            ${isDesktop && !a.active && a.name !== "default" && a.kind !== "codex-default" && a.kind !== "gapcode-default" && a.kind !== "hub" ? `<button class="link danger" data-remove="${esc(a.name)}" type="button">Remove</button>` : ""}
           </div>
         </div>
         ${brainBox}
+        ${a.kind === "gapcode-default" ? gapBox : ""}
         ${body}
       </li>`;
+  }
+  // Open in GapCode: the person's own session in a terminal window on the computer, with every model GapCode has.
+  const gapBox = `<div class="acct-brain acct-gap" data-gap hidden>
+          <div class="acct-brain-controls">
+            <select class="acct-model-sel" id="gap-project" aria-label="Project to open in GapCode"></select>
+            <select class="acct-model-sel" id="gap-model" aria-label="Model to open GapCode with"></select>
+          </div>
+          <button class="link" id="gap-open" type="button">Open in GapCode</button>
+          <small id="gap-status" role="status">Opens GapCode itself in a terminal on the computer, for you to use. GPT and Claude work there.</small>
+        </div>`;
+  async function bindGap() {
+    const box = body.querySelector("[data-gap]");
+    if (!box) return;
+    const r = await api("/api/gapcode").catch(() => null);
+    if (!r || !r.ok || !box.isConnected) return;
+    const got = await r.json();
+    const P = $("gap-project"), M = $("gap-model"), say = $("gap-status"), go = $("gap-open");
+    const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+    P.innerHTML = opt("", "All projects") + got.projects.map((n) => opt(n, n)).join("");
+    M.innerHTML = opt("", "GapCode's default") + got.models.map((m) => opt(m.id, m.label)).join("");
+    const keep = (sel, key) => {
+      const was = localStorage.getItem(key);
+      if (was && [...sel.options].some((o) => o.value === was)) sel.value = was;
+      sel.onchange = () => localStorage.setItem(key, sel.value);
+    };
+    keep(P, "alfred.gap.project"); keep(M, "alfred.gap.model");
+    box.hidden = false;
+    go.onclick = async () => {
+      go.disabled = true; say.textContent = "Opening…";
+      const res = await api("/api/gapcode/open", { method: "POST", body: JSON.stringify({ project: P.value, model: M.value }) }).catch(() => null);
+      go.disabled = false;
+      say.textContent = res && res.ok ? "GapCode is open in a terminal on the computer." : res ? await detail(res, "Couldn't open it.") : "Couldn't reach the computer.";
+    };
   }
   const ENGINE = { codex: "Codex", antigravity: "Antigravity", api: "API" };
   const EFFORT = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent", minimal: "Minimal", none: "None" };
@@ -865,6 +899,7 @@ export function makePanels({ api, say, isDesktop, onRituals, computers = null, m
       ${inWelcome() ? `<button class="btn solid" id="acc-welcome" type="button">Continue setup</button>` : ""}</div>`);
     accountsOpen = true;
     hydrateInlineBrains(view, forceBrains);
+    bindGap();
     if ($("acc-welcome")) $("acc-welcome").onclick = () => welcome("phone");
     $("acc-add").onclick = () => addAccount();
     $("acc-refresh").onclick = () => accounts("", true);

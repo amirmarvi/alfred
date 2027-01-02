@@ -1764,7 +1764,7 @@ function setAccount(pub) {
     if (!seen && a.kind === "hub" && !a.has_key) panels.welcome();
     else if (seen && seen !== "done") panels.welcome(seen);
   }
-  engineName = a.kind === "hub" ? "Alfred's free brain" : a.engine === "api" ? a.label : engineOf(a.engine);
+  engineName = a.kind === "gapcode-default" ? "GapCode" : a.kind === "hub" ? "Alfred's free brain" : a.engine === "api" ? a.label : engineOf(a.engine);
   if (a.usage) lastUsage[a.name] = a.usage;
   const u = lastUsage[a.name];
   const worst = u?.meters?.filter((m) => m.key === "five_hour" || m.key === "seven_day" || m.key === "daily").sort((x, y) => y.pct - x.pct)[0];
