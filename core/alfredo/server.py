@@ -459,7 +459,7 @@ def _agent_info() -> dict:
     """What this Alfred tells the others about itself."""
     import sys as _sys
     return {"id": reminders.me["id"], "name": reminders.me["name"], "host": socket.gethostname().split(".")[0],
-            "machine": "Mac" if _sys.platform == "darwin" else "Linux PC", "busy": butler.busy,
+            "machine": {"darwin": "Mac", "win32": "Windows PC"}.get(_sys.platform, "Linux PC"), "busy": butler.busy,
             "doing": (butler.progress or {}).get("text", ""),
             "tasks_running": sum(1 for t in agents.tasks.values() if t["to"]["id"] == reminders.me["id"] and t["state"] in ("working", "waiting")),
             "projects": _project_names(), "workdir": str(WORKDIR), "access": records.access()}

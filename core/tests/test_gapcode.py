@@ -127,3 +127,17 @@ def test_open_in_gapcode(tmp_path, gap, monkeypatch):
     monkeypatch.setenv("ALFREDO_GAPCODE", "")
     with pytest.raises(RuntimeError, match="isn't installed"):
         asyncio.run(gapopen.open_window(folder))
+
+
+def test_open_in_gapcode_on_windows(tmp_path):
+    """The Windows terminal script: GapCode in the project, the chosen model, a shell left open."""
+    from alfredo import gapopen
+    folder = tmp_path / "my project"
+    folder.mkdir()
+    exe = r"C:\Users\me\.gapcode\bin\gapcode.cmd"
+    lines = gapopen.script_win(exe, folder, "glm-5.3").splitlines()
+    assert lines[0] == "@echo off"
+    assert lines[1] == f'cd /d "{folder}"'
+    assert lines[2] == f'"{exe}" --model "glm-5.3"'
+    assert lines[3] == "cmd /k"
+    assert gapopen.script_win(exe, folder).splitlines()[2] == f'"{exe}"'

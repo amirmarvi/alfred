@@ -38,6 +38,15 @@ def script(exe: str, folder: Path, model: str = "") -> str:
             'exec "${SHELL:-/bin/bash}" -l\n')
 
 
+def script_win(exe: str, folder: Path, model: str = "") -> str:
+    """The Windows terminal's script: GapCode in the project, then a shell left open."""
+    cmd = f'"{exe}"' + (f' --model "{model}"' if model else "")
+    return ("@echo off\r\n"
+            f'cd /d "{folder}"\r\n'
+            f"{cmd}\r\n"
+            "cmd /k\r\n")
+
+
 async def open_window(folder: Path, model: str = "") -> None:
     exe = find_gapcode()
     if not exe:
@@ -46,17 +55,24 @@ async def open_window(folder: Path, model: str = "") -> None:
         raise ValueError("That project isn't on this computer.")
     if model and model not in {m["id"] for m in models()}:
         raise ValueError("GapCode doesn't offer that model.")
-    if sys.platform == "darwin":
-        start = ["open", "-a", "Terminal"]  # a .command file needs no Automation permission, unlike AppleScript
+    if sys.platform == "win32":
+        fd, path = tempfile.mkstemp(prefix="gapcode-", suffix=".cmd")
+        with os.fdopen(fd, "w", newline="") as f:
+            f.write(script_win(exe, folder, model))
+        os.chmod(path, 0o700)
+        start = ["cmd.exe", "/c", "start", "", path]
     else:
-        term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or shutil.which("konsole")
-        if not term:
-            raise RuntimeError("Couldn't find a terminal program on this computer.")
-        start = [term, "--"] if term.endswith("gnome-terminal") else [term, "-e"]
-    fd, path = tempfile.mkstemp(prefix="gapcode-", suffix=".command")
-    with os.fdopen(fd, "w") as f:
-        f.write(script(exe, folder, model))
-    os.chmod(path, 0o700)
+        if sys.platform == "darwin":
+            start = ["open", "-a", "Terminal"]  # a .command file needs no Automation permission, unlike AppleScript
+        else:
+            term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or shutil.which("konsole")
+            if not term:
+                raise RuntimeError("Couldn't find a terminal program on this computer.")
+            start = [term, "--"] if term.endswith("gnome-terminal") else [term, "-e"]
+        fd, path = tempfile.mkstemp(prefix="gapcode-", suffix=".command")
+        with os.fdopen(fd, "w") as f:
+            f.write(script(exe, folder, model))
+        os.chmod(path, 0o700)
     proc = await asyncio.create_subprocess_exec(*start, path, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     try:
